@@ -231,7 +231,8 @@ def _translate_piece(text, depth=0):
         capital = core[:1].upper() + core[1:]
         found = _translate_core(capital, depth)
         if found != capital:
-            translated = found if found[1:2].isupper() else found[:1].lower() + found[1:]
+            first = found.split(" ", 1)[0]  # (as outcome._lowercase: 'IL2CPP', 'BepInEx' keep their capital)
+            translated = found if any(c.isupper() for c in first[1:]) else found[:1].lower() + found[1:]
     if translated == core and core.endswith(("…", "...")):
         # an operation in progress ("Analysis and translation…" under the log): the file has its name without the dots
         stem = core.rstrip(".…")

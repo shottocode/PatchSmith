@@ -65,13 +65,17 @@ def test_translation():
     # the "not supported" window: the reason goes after a colon with a lowercase initial, and the paragraph after it
     # must not end up inside it (with Oodle's and the consoles' reasons, of two sentences, both stayed in English)
     from patchsmith import adapter_unreal, auto as automatic, outcome
+    from patchsmith import adapter_unity
+    too_new = "its IL2CPP metadata is version 107 (Unity 6000.5.5f1), BepInEx 6 reads versions 23-106 for now"
     reasons = [adapter_unreal.REASON_OODLE % "D:\\PatchSmith\\components\\oodle", automatic.REASON_CONSOLE % "Xbox",
-               automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell"]
+               automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell",
+               adapter_unity.REASON_BEPINEX6 % (too_new, adapter_unity.RESTORE_BEPINEX6),
+               adapter_unity.REASON_BEPINEX6 % (too_new, "")]
     untranslated = []
     for reason in reasons:
         text = t(outcome.window(outcome.Outcome("NOT_SUPPORTED", reason, actions=["create_report"]))["text"])
         translated_reason = t(reason)
-        expected = translated_reason[:1].lower() + translated_reason[1:]
+        expected = outcome._lowercase(translated_reason)  # ('BepInEx' keeps its capital)
         if expected not in text or "I haven't made" in text or reason[:30].lower() in text.lower():
             untranslated.append(reason[:40])
     check("'not supported' window: the reason after the colon (lowercase) and the paragraph after it translated, "

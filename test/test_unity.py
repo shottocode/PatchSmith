@@ -179,6 +179,29 @@ def test_il2cpp(base):
     check("IL2CPP 32-bit: not supported, said, nothing installed",
           code == "NOT_SUPPORTED" and not adapter_unity.manifest_present(x86))
 
+    # metadata that BepInEx 6 cannot read (Unity 6.5.1+, version 107; encrypted): it would install but could not
+    # start in the game, so nothing is installed and the reason is said
+    entry = components.CATALOG["bepinex6_il2cpp_x64"]
+    entry["metadata"] = (23, 106)
+    try:
+        refused = []
+        for name, head, words in (("il2cpp-107", b"\xaf\x1b\xb1\xfa" + struct.pack("<i", 107), "version 107"),
+                                  ("il2cpp-encrypted", b"\x12\x34\x56\x78" + struct.pack("<i", 31), "encrypted")):
+            folder = os.path.join(base, name)
+            create_il2cpp_game(folder)
+            open(os.path.join(folder, "Game_Data", "il2cpp_data", "Metadata", "global-metadata.dat"), "wb").write(
+                head + b"\x00" * 64)
+            try:
+                adapter_unity.install(folder, "en", "it", NAME + "-il2cpp", silent)
+            except adapter_unity.UnityError as e:
+                refused.append(e.code == "NOT_SUPPORTED" and words in str(e) and "BepInEx 6" in str(e)
+                               and not adapter_unity.manifest_present(folder)
+                               and not os.path.exists(os.path.join(folder, "BepInEx")))
+        check("IL2CPP with metadata BepInEx 6 cannot read (version 107, encrypted): nothing installed, the reason said",
+              refused == [True, True])
+    finally:
+        entry.pop("metadata")
+
 
 def config(folder):
     return open(os.path.join(folder, "BepInEx", "config", "AutoTranslatorConfig.ini"), encoding="utf-8").read()

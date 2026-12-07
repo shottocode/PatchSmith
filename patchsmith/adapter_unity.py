@@ -67,6 +67,12 @@ CREATED_BY_THEM = [
 ]
 # Files that BepInEx can create in the game's root while running.
 ROOT_ARTIFACTS = re.compile(r"^(preloader_.*\.log|doorstop_.*\.log|output_log\.txt|BepInEx_Shim_Backup)$", re.I)
+# (the last %s: RESTORE_BEPINEX6 if it was already installed, otherwise empty)
+REASON_BEPINEX6 = ("BepInEx 6, which loads the translation in Unity IL2CPP games, cannot start in this game yet: %s. "
+                   "PatchSmith doesn't install it; when a BepInEx 6 that can read it comes out, PatchSmith will use "
+                   "it.%s")
+RESTORE_BEPINEX6 = (" It was already installed by an earlier version of PatchSmith, without effect: \"Restore "
+                    "originals\" removes it.")
 
 
 class UnityError(Exception):
@@ -532,10 +538,11 @@ def _csc():
 
 
 # IL2CPP: the plugin is compiled against BepInEx 6 and the .NET it brings (dotnet/), where it then runs
-_IL2CPP_REFERENCES = ["dotnet/" + n for n in ("System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll",
-                                              "System.Diagnostics.Process.dll", "System.ComponentModel.Primitives.dll")] + \
-    ["BepInEx/core/" + n for n in ("BepInEx.Core.dll", "BepInEx.Unity.IL2CPP.dll", "Il2CppInterop.Runtime.dll",
-                                   "Il2CppInterop.Common.dll")]
+_IL2CPP_REFERENCES = (
+    ["dotnet/" + n for n in ("System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll",
+                             "System.Diagnostics.Process.dll", "System.ComponentModel.Primitives.dll")]
+    + ["BepInEx/core/" + n for n in ("BepInEx.Core.dll", "BepInEx.Unity.IL2CPP.dll", "Il2CppInterop.Runtime.dll",
+                                     "Il2CppInterop.Common.dll")])
 
 
 def _compile_plugin(folder, info):
@@ -1230,6 +1237,26 @@ def package_names(info):
     return "bepinex5_%s" % info["architecture"], "xunity_bepinex5"
 
 
+def il2cpp_problem(info):
+    """Why BepInEx 6 cannot start in this IL2CPP game (None if it can): it reads the game's metadata
+    (global-metadata.dat) to prepare itself, and its version must be among those it knows ("metadata" in the
+    component's catalog entry); encrypted or hidden metadata cannot be read either."""
+    path = os.path.join(info.get("data_folder") or "", "il2cpp_data", "Metadata", "global-metadata.dat")
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return "its IL2CPP metadata (global-metadata.dat) is not in the usual place"
+    if len(head) < 8 or struct.unpack("<I", head[:4])[0] != 0xFAB11BAF:
+        return "its IL2CPP metadata is encrypted or in an unknown format"
+    version = struct.unpack("<i", head[4:])[0]
+    low, high = components.CATALOG.get(package_names(info)[0], {}).get("metadata", (0, 1 << 30))
+    if not low <= version <= high:
+        return "its IL2CPP metadata is version %d (Unity %s), BepInEx 6 reads versions %d-%d for now" % (
+            version, info.get("unity_version") or "?", low, high)
+    return None
+
+
 def _packages(info, log):
     names = package_names(info)
     return names, [components.obtain(n, log) for n in names]
@@ -1264,6 +1291,10 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
     if info["backend"] == "il2cpp" and info["architecture"] != "x64":
         raise UnityError("32-bit Unity IL2CPP game: not supported yet (PatchSmith installs BepInEx 6 only for 64-bit "
                          "games).", "NOT_SUPPORTED")
+    problem = il2cpp_problem(info) if info["backend"] == "il2cpp" else None
+    if problem:
+        raise UnityError(REASON_BEPINEX6 % (problem, RESTORE_BEPINEX6 if manifest_present(folder) else ""),
+                         "NOT_SUPPORTED")
     _check_anticheat(folder)
     if is_running(folder, info["exe"]):
         raise UnityError("The game is open: close it and try again.", "GAME_OPEN")

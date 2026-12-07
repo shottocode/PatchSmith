@@ -474,8 +474,10 @@ def _problem_text(e, op, other=True):
 
 
 def _lowercase(text):
-    """The sentence after the colon: lowercase initial, except acronyms (e.g. 'IL2CPP')."""
-    return text if text[1:2].isupper() else text[:1].lower() + text[1:]
+    """The sentence after the colon: lowercase initial, except acronyms and names with other capitals in their first
+    word (e.g. 'IL2CPP', 'BepInEx', 'PatchSmith')."""
+    first = text.split(" ", 1)[0]
+    return text if any(c.isupper() for c in first[1:]) else text[:1].lower() + text[1:]
 
 
 def remaining_text(e):

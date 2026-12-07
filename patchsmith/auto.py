@@ -965,9 +965,17 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
                 engine="unity-localization", actions=["create_report"])
         if tables:
             return tables, outcome
-        if adapter_unity.analyze(root)["architecture"] != "x64":
+        info = adapter_unity.analyze(root)
+        if info["architecture"] != "x64":
             log("32-bit Unity IL2CPP game without Unity Localization tables: not supported yet.")
             return None, _mark(outcome, "NOT_SUPPORTED", REASON_IL2CPP, engine="unity", actions=["create_report"])
+        problem = adapter_unity.il2cpp_problem(info)
+        if problem:  # e.g. a Unity too new for BepInEx 6: it would install, but it could not start in the game
+            installed = adapter_unity.manifest_present(root)
+            reason = adapter_unity.REASON_BEPINEX6 % (problem, adapter_unity.RESTORE_BEPINEX6 if installed else "")
+            log("  " + reason)
+            return None, _mark(outcome, "NOT_SUPPORTED", reason, engine="unity",
+                               actions=(["restore"] if installed else []) + ["create_report"])
         log("  Unity IL2CPP without Unity Localization tables: BepInEx 6 and XUnity.AutoTranslator translate the texts "
             "inside the game")
     root = adapter_unity.find_root(folder)

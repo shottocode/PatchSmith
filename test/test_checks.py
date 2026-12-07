@@ -137,6 +137,12 @@ def prepare_components(folder):
         "xunity_bepinex5": _zip(os.path.join(folder, "xu.zip"), {
             "BepInEx/core/XUnity.Common.dll": b"common",
             "BepInEx/plugins/XUnity.AutoTranslator/XUnity.AutoTranslator.Plugin.BepInEx.dll": b"plugin"}),
+        "bepinex6_il2cpp_x64": _zip(os.path.join(folder, "bep6.zip"), {
+            "winhttp.dll": b"proxy", "doorstop_config.ini": b"[General]\r\nenabled = true\r\n",
+            ".doorstop_version": b"4.6.0", "BepInEx/core/BepInEx.Unity.IL2CPP.dll": b"il2cpp",
+            "dotnet/coreclr.dll": b"clr"}),
+        "xunity_bepinex6_il2cpp": _zip(os.path.join(folder, "xu6.zip"), {
+            "BepInEx/plugins/XUnity.AutoTranslator/XUnity.AutoTranslator.Plugin.BepInEx-IL2CPP.dll": b"plugin"}),
     }
 
 
@@ -385,6 +391,44 @@ def test_crash_only(base):
     problems = checks.check(path, apply=True, log=silent)
     check("after the fix the earlier crash no longer counts (no 'doesn't accept mods') (%s)"
               % ", ".join(codes(problems)), problems == [])
+
+
+def test_il2cpp_not_started(base):
+    """IL2CPP game where BepInEx 6 could not prepare itself (like ForgeTax: metadata 107, which its Cpp2IL cannot
+    read): the game started without the translation. The check says so and proposes "Restore originals"; it does not
+    propose BepInEx 5's later start, not even for an incomplete log without that error."""
+    name = "il2cpp-not-started-test"
+    game = os.path.join(base, "games", "Forge")
+    create_unity_game(game, "Forge", "6000.5.5f1", "Forge Studio", "Forge")
+    shutil.rmtree(os.path.join(game, "Forge_Data", "Managed"))
+    write(os.path.join(game, "GameAssembly.dll"), "MZ")
+    metadata = os.path.join(game, "Forge_Data", "il2cpp_data", "Metadata", "global-metadata.dat")
+    os.makedirs(os.path.dirname(metadata))
+    open(metadata, "wb").write(b"\xaf\x1b\xb1\xfa" + (31).to_bytes(4, "little") + b"\x00" * 64)
+    path = unity_profile(name, game)
+    adapter_unity.install(game, "en", "it", name, silent, local=path)
+    before, after = time.time() - 600, time.time() - 120
+    for rel in (adapter_unity.MANIFEST, adapter_unity.SERVICE_PLUGIN, adapter_unity.SERVICE_CONFIG):
+        os.utime(os.path.join(game, *rel.split("/")), (before, before))
+    log = os.path.join(game, *adapter_unity.BEPINEX_LOG.split("/"))
+    write(log, "[Message: Preloader] BepInEx 6.0.0-be.785 - Forge\n"
+               "[Message:InteropManager] Running Cpp2IL to generate dummy assemblies\n"
+               "[Error  :InteropManager] Failed to generate Il2Cpp interop assemblies: Cpp2IL.Core.Exceptions."
+               "LibCpp2ILInitializationException: Fatal Exception initializing LibCpp2IL!\n"
+               " ---> System.FormatException: Unsupported metadata version found! We support 23-106, got 107\n"
+               "[Fatal  :   BepInEx] Unable to execute IL2CPP chainloader, no plugins will be loaded\n", after)
+    problems = checks.check(path, apply=False, log=silent, events=[])
+    failed = by_code(problems, "BEPINEX_NOT_STARTED")
+    check("IL2CPP, BepInEx 6 could not prepare itself: said (the Unity version), 'Restore originals', no crash and no "
+          "later start (%s)" % ", ".join(codes(problems)),
+          failed and failed.action == "restore" and "version of Unity" in failed.message
+          and not {"STARTUP_CRASH", "INCOMPLETE_STARTUP", "MOD_CRASH"} & set(codes(problems)))
+    write(log, "[Message: Preloader] BepInEx 6.0.0-be.785 - Forge\n[Message:   BepInEx] Chainloader initialized\n",
+          after + 10)
+    problems = checks.check(path, apply=False, log=silent, events=[])
+    check("IL2CPP, incomplete log without that error: no BepInEx 5 later start (%s)" % ", ".join(codes(problems)),
+          not by_code(problems, "STARTUP_CRASH") and not by_code(problems, "BEPINEX_NOT_STARTED"))
+    adapter_unity.uninstall(game, name, silent)
 
 
 def test_old_version(base):
@@ -929,6 +973,7 @@ def main(base):
     prepare_components(os.path.join(base, "components"))
     test_unity(base)
     test_crash_only(base)
+    test_il2cpp_not_started(base)
     test_old_version(base)
     test_file(base)
     test_gamemaker(base)

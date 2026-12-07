@@ -538,6 +538,18 @@ def _verify_unity(c):
     bepinex_log_path = os.path.join(folder, *adapter_unity.BEPINEX_LOG.split("/"))
     t_log = _mtime(bepinex_log_path)
     log_text = _read(bepinex_log_path) if t_log and t_log > ref else ""
+    il2cpp = adapter_unity.analyze(folder)["backend"] == "il2cpp"
+
+    # 0) BepInEx 6 (IL2CPP) could not prepare itself for the game: the game runs, without the translation
+    if re.search(r"Unable to execute IL2CPP chainloader|Failed to generate Il2Cpp interop assemblies", log_text):
+        why = (" (it can't read this game's version of Unity yet)" if "Unsupported metadata version" in log_text
+               else "")
+        problems.append(Problem(
+            "BEPINEX_NOT_STARTED", "error", "In the last session BepInEx, the program that loads the translation, "
+                                            "couldn't start in this game%s: the game stays in its language. Press "
+                                            '"Restore originals" to remove it and create a report.' % why,
+            signal="bepinex-il2cpp:%d" % int(t_log), action="restore"))
+        log_text = ""  # not a crash: the game started without it
 
     # 1) crashes after PatchSmith's last write (only those of this copy of the game)
     recent = []
@@ -559,7 +571,8 @@ def _verify_unity(c):
         signature = "Chainloader:Start" in text and "Application:.cctor" in text
         signal = "crash:%s" % most_recent[1] if most_recent else "bepinex:%d" % int(t_log)
         forced = bool(c.state.get("forced_entrypoint"))  # already fixed once by a check
-        if (signature or not most_recent) and adapter_unity.current_entrypoint(folder) != "MonoBehaviour":
+        # (starting later is a setting of BepInEx 5: not for IL2CPP games, where BepInEx 6 starts in its own way)
+        if (signature or not most_recent) and not il2cpp and adapter_unity.current_entrypoint(folder) != "MonoBehaviour":
             problems.append(Problem(
                 "STARTUP_CRASH", "error", "The game crashed at startup (%s) while BepInEx was loading, the program "
                                          "that loads the translation. This happens with some Unity games. I'll start "

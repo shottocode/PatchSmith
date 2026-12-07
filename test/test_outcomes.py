@@ -252,6 +252,30 @@ def test_unity_games(base):
               and fingerprints(il2cpp_x86) == before
               and ("Create report", "create_report") in f["buttons"] and "I haven't made any changes" in f["text"])
 
+    # a Unity too new for BepInEx 6 (metadata 107, like ForgeTax on Unity 6000.5): nothing installed; if an earlier
+    # version had already installed it (the 64-bit game above), "Restore originals" is proposed
+    from patchsmith import components
+    components.CATALOG["bepinex6_il2cpp_x64"]["metadata"] = (23, 106)
+    try:
+        too_new = os.path.join(base, "il2cpp-107", "Game")
+        unity_il2cpp_game(too_new)
+        results = []
+        for game in (too_new, il2cpp):
+            metadata = os.path.join(game, "Game_Data", "il2cpp_data", "Metadata", "global-metadata.dat")
+            open(metadata, "wb").write(b"\xaf\x1b\xb1\xfa" + (107).to_bytes(4, "little") + b"\x00" * 64)
+            before = fingerprints(game)
+            path, _, d = automatic.analyze_and_translate(game, "auto", "it", "fake", silent)
+            results.append((path, outcome_of(d), fingerprints(game) == before))
+        (path, e, same), (path2, e2, same2) = results
+        check("Unity IL2CPP with metadata 107: NOT_SUPPORTED, BepInEx 6 and the version in the reason, nothing "
+              "installed, no 'Restore originals'", not path and e.code == "NOT_SUPPORTED" and "BepInEx 6" in e.reason
+              and "version 107" in e.reason and same and "restore" not in e.actions)
+        check("...already installed by an earlier version: 'Restore originals' proposed, nothing touched",
+              not path2 and e2.code == "NOT_SUPPORTED" and "Restore originals" in e2.reason
+              and e2.actions[:1] == ["restore"] and same2)
+    finally:
+        components.CATALOG["bepinex6_il2cpp_x64"].pop("metadata")
+
     crc = os.path.join(base, "crc", "Game")
     unity_il2cpp_game(crc, tables=True, crc=2737410034)
     before = fingerprints(crc)

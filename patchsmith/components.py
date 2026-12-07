@@ -39,12 +39,14 @@ CATALOG = {
     },
     # Unity IL2CPP games: BepInEx 6 exists only as builds of the official build server (no GitHub release supports
     # Unity 6); build 785 is the one already used with XUnity on Unity 6 games. Its fingerprint was computed on the
-    # file downloaded on 2026-10-31 (the server does not publish one).
+    # file downloaded on 2026-10-31 (the server does not publish one). metadata: the IL2CPP metadata versions its
+    # Cpp2IL (2022.1.0-development.1452) can read: with a newer one (Unity 6.5.1+: 107) BepInEx cannot start.
     "bepinex6_il2cpp_x64": {
         "url": "https://builds.bepinex.dev/projects/bepinex_be/785/"
                "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.785%2B6abdba4.zip",
         "file": "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.785+6abdba4.zip", "size": 34335572, "version": "6.0.0-be.785",
         "sha256": "2a7cbf74d26abe4765c3e662db1721b923bac39849ebfef2ca5dc7de7e2d9b7f", "license": "LGPL-2.1",
+        "metadata": (23, 106),
     },
     "xunity_bepinex6_il2cpp": {
         "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
