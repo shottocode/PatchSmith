@@ -232,6 +232,12 @@ def _translate_piece(text, depth=0):
         found = _translate_core(capital, depth)
         if found != capital:
             translated = found if found[1:2].isupper() else found[:1].lower() + found[1:]
+    if translated == core and core.endswith(("…", "...")):
+        # an operation in progress ("Analysis and translation…" under the log): the file has its name without the dots
+        stem = core.rstrip(".…")
+        found = _translate_core(stem, depth)
+        if found != stem:
+            translated = found + core[len(stem):]
     return prefix + translated + tail
 
 

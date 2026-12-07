@@ -42,6 +42,9 @@ def test_translation():
               and t("English (en)") == "Inglese (en)"
               and t("A sentence that is not in the file") == "A sentence that is not in the file"
               and t("Create report\nCreate report") == "Crea rapporto\nCrea rapporto")
+    check("operation in progress under the log: its name with the dots after it (… or ...) translated, the dots kept",
+              t("Analysis and translation…") == "Analisi e traduzione…" and t("Reapply...") == "Riapplica..."
+              and t("A sentence that is not in the file…") == "A sentence that is not in the file…")
     # a message made of several entries of the file one after the other (also an entry of two sentences): in groups
     # of sentences
     entries = ui._state["texts"]
