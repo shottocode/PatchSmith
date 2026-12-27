@@ -1,0 +1,59 @@
+name: How a game went
+description: It worked, it worked in part, it didn't. A line is enough, and it is useful in every case.
+title: "Result: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Knowing which games work is as useful as knowing which ones don't.
+        You can write in English or Italian (*puoi scrivere in italiano*).
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its name, and the store and version if you know them.
+      placeholder: "Rubinite, Steam, 1.2.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did it work?
+      options:
+        - "Yes: the game is translated"
+        - "In part: some texts stay in the original language, or something looks wrong"
+        - "No: the game is still in the original language"
+        - "No: the game doesn't start or crashes"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you saw
+      description: Optional. What stays untranslated, wrong translations, letters that are missing... Screenshots help.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: If something went wrong, drag here the zip made by **Create report** (without your DeepL key or email).
+  - type: input
+    id: engine
+    attributes:
+      label: Engine
+      description: Filled in by PatchSmith.
+  - type: input
+    id: languages
+    attributes:
+      label: Languages
+      placeholder: "English -> Italian"
+  - type: input
+    id: version
+    attributes:
+      label: PatchSmith version
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Before sending
+      options:
+        - label: I have a legitimate copy of the game.
+          required: true

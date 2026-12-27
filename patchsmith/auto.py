@@ -97,15 +97,20 @@ def find_profile(folder):
     return neighbors[0] if len(neighbors) == 1 else None
 
 
-def _base_name(folder):
-    """The game profile's name for the folder, without the number that tells it apart from existing ones ('-2')."""
+def game_title(folder):
+    """The game's name for people: that of its folder, or of the first one above that is not a generic one ("bin")."""
     parts = [p for p in os.path.abspath(folder).replace("\\", "/").split("/") if p]
     name = parts[-1] if parts else "gioco"
     for p in reversed(parts):
         if p.lower() not in GENERIC_NAMES:
             name = p
             break
-    return slug(name)
+    return name
+
+
+def _base_name(folder):
+    """The game profile's name for the folder, without the number that tells it apart from existing ones ('-2')."""
+    return slug(game_title(folder))
 
 
 def name_for_folder(folder):
@@ -1527,6 +1532,16 @@ def installed_translation(folder):
         return bool(translated_items or adapter_unity.manifest_present(folder) or
                     (root and adapter_unity.manifest_present(root)) or adapter_unreal.manifest_present(folder)
                     or adapter_xna.installed(folder))
+    except (OSError, ValueError):
+        return False
+
+
+def translation_in_game(folder):
+    """True if there is a translation of PatchSmith's to try in the game, for every engine (also Godot and the web games
+    translated while playing, which add files without changing the game's)."""
+    try:
+        return installed_translation(folder) or adapter_godot.manifest_present(folder) or \
+            adapter_web_live.installed(folder)
     except (OSError, ValueError):
         return False
 

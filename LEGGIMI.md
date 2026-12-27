@@ -1,8 +1,10 @@
-# PatchSmith (v0.1.0)
+# PatchSmith (v0.2.0)
 
 *English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
+
+**[Scarica PatchSmith 0.2.0 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.0/PatchSmith-0.2.0-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -18,13 +20,15 @@ Solo per Windows. L'interfaccia è in italiano e in inglese (si cambia con la ba
 
 ## Scarica e avvia
 
-1. Scarica `PatchSmith-0.1.0-windows.zip` dalla [pagina delle Release](https://github.com/shottocode/PatchSmith/releases) ed estrailo dove vuoi (Python è incluso: niente da installare).
+1. Scarica [`PatchSmith-0.2.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.0/PatchSmith-0.2.0-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile).
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.
 5. Avvia il gioco.
 
 **Ripristina originali** rimette i file originali, identici byte per byte; le traduzioni restano salvate, quindi **Analizza e traduci** le rimette in un attimo. **Correggi traduzioni…** elenca tutte le righe tradotte, con quelle da guardare (rimaste in originale, troppo lunghe, sospette), e scrive le tue correzioni nel gioco. **Crea rapporto** prepara uno zip da inviare a chi ti aiuta (senza la chiave DeepL né l'email).
+
+**Per aggiornare**, estrai il nuovo zip sopra la vecchia cartella: traduzioni e impostazioni restano. PatchSmith ti avvisa quando esce una versione nuova: una volta al giorno chiede a GitHub il numero dell'ultima release, senza inviare nulla su di te o sui tuoi giochi, e non scarica niente da solo. **Non controllare più** lo spegne.
 
 Dal sorgente serve **Python 3.10+** con Tkinter (nessun'altra libreria): avvia `PatchSmith.pyw`, oppure `python -I smith.py gui`; `python -I smith.py -h` elenca i comandi della riga di comando (per esempio `python -I smith.py auto "D:\giochi\MioGioco"`).
 
@@ -79,6 +83,7 @@ Lo zip di ogni release lo costruisce GitHub Actions ([.github/workflows/release.
 
 ## Contatti
 
+- **Ha funzionato con il tuo gioco?** Diccelo con il pulsante **Ha funzionato?** o con [questo modulo](https://github.com/shottocode/PatchSmith/issues/new?template=4-result.yml), anche se è andato tutto bene: aiuta chi ha lo stesso gioco.
 - **Problemi o proposte:** apri una segnalazione nelle [Issues](https://github.com/shottocode/PatchSmith/issues), anche in italiano. Allega lo zip di **Crea rapporto**: non contiene la chiave DeepL né l'email.
 - **Domande e idee:** [Discussions](https://github.com/shottocode/PatchSmith/discussions).
 - **Problemi di sicurezza:** in privato, con [Report a vulnerability](https://github.com/shottocode/PatchSmith/security/advisories/new).

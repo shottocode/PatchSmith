@@ -77,6 +77,7 @@ def environment(folder):
         os.makedirs(test_env[env_var], exist_ok=True)
     # the tests check the texts of the code (test_ui_language chooses Italian)
     test_env["PATCHSMITH_INTERFACE"] = "en"
+    test_env["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask GitHub for a newer version
     return test_env
 
 

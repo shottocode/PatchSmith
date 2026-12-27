@@ -7,6 +7,8 @@ report" puts them in a zip on the Desktop (report.py).
 On opening, the games with new signals after the last session (crash, translator stopped, files put back by the
 game...) are checked on their own (checks.py): the result is in the line under the folder, with "Details" (and
 "Re-translate" for the lines translated while playing that need redoing).
+Once a day, on opening, GitHub is asked whether a newer version exists (github.py): if so, a line at the bottom says
+it, with the button for the page to download it from. "Did it work?" opens the form to tell how the game went.
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
@@ -22,9 +24,10 @@ import sys
 import threading
 import tkinter as tk
 import traceback
+import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, auto as automatic, checks, outcome as outcomes, icon,
+from . import (__version__, auto as automatic, checks, detection, github, outcome as outcomes, icon,
                interruption, language, report, xunity_service)
 from . import ui_language as ui, legacy, music, project, sounds, theme
 from .backend import verify_translator
@@ -56,6 +59,7 @@ PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": (
                         "SAME_GAME": ("Same game already translated?", "question")}
 _STOPPED = object()  # result of a work stopped with the "Stop" button
 MAX_LOGS = 30  # operation logs kept on disk (the oldest are deleted)
+MAX_TOLD = 500  # games whose result was already told, remembered in the settings
 
 
 def _settings():
@@ -85,6 +89,29 @@ def show_file(path):
         subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
     else:
         _open(os.path.dirname(path))
+
+
+def open_page(address):
+    """Opens a web page in the user's browser; False if it does not work."""
+    try:
+        return webbrowser.open(address)
+    except (OSError, webbrowser.Error):
+        return False
+
+
+def _result_details(folder):
+    """What goes into the form of "Did it work?": the game's name (its folder's), the engine and the languages; key:
+    what remembers that the result of this game was told."""
+    path = automatic.find_profile(folder)
+    profile = {}
+    if path:
+        with open(path, encoding="utf-8") as f:
+            profile = legacy.load(f)
+    name = automatic.game_title(profile.get("game_folder") or folder)
+    codes = [profile.get("source_language"), profile.get("target_language")]
+    return {"key": profile.get("name") or name, "game": name,
+            "engine": profile.get("engine") or detection.detect(folder).get("main_engine") or "",
+            "languages": " -> ".join(language.NAMES.get(c, c) for c in codes) if all(codes) else ""}
 
 
 def logs_folder():
@@ -178,6 +205,12 @@ class App:
         self.theme_choice = prefs.get("theme", "auto")  # auto (like Windows) / dark / light
         self.sounds_on = bool(prefs.get("sounds", False))  # off by default (button with the speaker)
         self.music_on = bool(prefs.get("music", False))  # off by default (button with the note)
+        self.updates_on = prefs.get("updates") is not False  # the daily check for a newer version (github.py)
+        self._updates_checked = prefs.get("updates_checked")  # the day of the last answer (YYYY-MM-DD)
+        self._latest_version = prefs.get("latest_version")  # ... and the version it gave
+        told = prefs.get("told")  # games whose result was already told ("Did it work?"): the button is not needed
+        self._told = [str(n) for n in told] if isinstance(told, list) else []
+        self._result = None  # what goes into the form (see _result_details), if the chosen game has a translation
         self._sound_pending = False  # true at the end of an operation, until the first dialog (_dialog_sound)
         self._forced_sound = None  # the sound to use for the next dialog instead of the one of its type
         theme.ON_SHOW = self._dialog_sound
@@ -301,6 +334,8 @@ class App:
         self.btn_translate.pack(side="left")
         self.btn_fix = ttk.Button(buttons, text="Fix translations…", command=self._fix)
         self.btn_fix.pack(side="left", padx=6)
+        # only with a translation in the chosen game (see _show_result_button)
+        self.btn_result = ttk.Button(buttons, text="Did it work?", command=self._tell_result)
         self.btn_restore = ttk.Button(buttons, text="Restore originals", command=self._restore)
         self.btn_restore.pack(side="right")
         # enabled only while an operation is running: it stops at the first safe point (translations saved)
@@ -310,7 +345,7 @@ class App:
         # disabled while a work is running: never two works at once (nor translator changes halfway)
         self.buttons = [self.btn_translate, self.btn_fix, self.btn_restore,
                          self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
-                         self.btn_retranslate]
+                         self.btn_retranslate, self.btn_result]
 
         # progress bar: visible only while an operation is running
         self.bar = ttk.Progressbar(frame, mode="indeterminate")
@@ -340,10 +375,18 @@ class App:
         self.btn_report.grid(row=7, column=2, sticky="e", pady=(6, 0))
         self.buttons.append(self.btn_report)
 
+        # last row, only when there is a newer version (see _show_update)
+        self.news = ttk.Frame(frame)
+        self.news_text = ui.TextVar(value="")
+        ttk.Label(self.news, textvariable=self.news_text).pack(side="left")
+        self.btn_update = ttk.Button(self.news, text="Open the download page", command=self._open_download_page)
+        self.btn_updates_off = ttk.Button(self.news, text="Don't check again", command=self._change_updates)
+
         self.root.after(100, self._drain_queue)
         self.root.after(3000, self._watch_live)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.after(500, self._initial_check)
+        self.root.after(1000, self._check_updates)
         if self.music_on:  # on last time: it starts again
             music.launch()
 
@@ -552,7 +595,9 @@ class App:
                 "theme": self.theme_choice, "sounds": getattr(self, "sounds_on", False),
                 "music": getattr(self, "music_on", False),
                 "deepl_key": self.deepl_key, "email_mymemory": self.email_mymemory,
-                "local_model": self._model_key(), "interface": getattr(self, "ui_lang", ui.current())}
+                "local_model": self._model_key(), "interface": getattr(self, "ui_lang", ui.current()),
+                "updates": self.updates_on, "updates_checked": self._updates_checked,
+                "latest_version": self._latest_version, "told": self._told[-MAX_TOLD:]}
         try:
             os.makedirs(os.path.dirname(_settings()), exist_ok=True)
             with open(_settings(), "w", encoding="utf-8") as f:
@@ -805,6 +850,10 @@ class App:
                     self._suggest_model(value_)
                 elif kind == "verify":
                     self._finish_verify(*value_)
+                elif kind == "update":
+                    self._finish_updates(value_)
+                elif kind == "result":
+                    self._show_result_button(*value_)
         except queue.Empty:
             pass
         finally:  # even if an end-of-operation dialog fails, the window keeps reading the queue
@@ -897,6 +946,8 @@ class App:
         for b in self.buttons:
             b.state(["!disabled"])
         operation = self._operation
+        if operation not in outcomes.OUTSIDE_GAME:  # translated or put back: "Did it work?" appears or goes away
+            self._look_for_result(is_new=operation == "translate" and isinstance(result, Outcome) and result.written)
         then = None  # the operation that was waiting for the local translator's installation (only if it succeeded)
         if operation == "install":
             then, self._then = self._then, None
@@ -1203,6 +1254,7 @@ class App:
         choice = filedialog.askdirectory(title="Game folder", initialdir=self.folder.get() or None)
         if choice:
             self.folder.set(os.path.normpath(choice))
+            self._look_for_result()
 
     def _preflight(self, operation, repeat, backend=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
@@ -1358,6 +1410,7 @@ class App:
             self.tail.put(("checks", found))
 
         threading.Thread(target=search, daemon=True).start()
+        self._look_for_result()
 
     def _start_initial_check(self, found, window_open=False):
         modal_open = bool(found) and self.work is None and bool(str(self.root.tk.call("grab", "current")))
@@ -1522,6 +1575,103 @@ class App:
             theme.warn(self.root, self.colors, "PatchSmith has been updated",
                         "PatchSmith has been updated while this window was open: please close and reopen PatchSmith, "
                         "otherwise you will continue to use the older version.")
+
+    # --- a newer version (github.py) -------------------------------------------------------------
+
+    def _check_updates(self):
+        """On opening, at most once a day: which is the latest version (in the background). Without an answer (no
+        connection) nothing is said, and it is asked again on the next opening."""
+        if not self.updates_on or not github.updates_allowed():
+            return
+        self._show_update()  # what the last check found
+        if self._updates_checked != datetime.date.today().isoformat():
+            threading.Thread(target=lambda: self.tail.put(("update", github.latest_version())), daemon=True).start()
+
+    def _finish_updates(self, version):
+        if not version or not self.updates_on:
+            return
+        self._latest_version, self._updates_checked = version, datetime.date.today().isoformat()
+        self._save_settings()
+        self._show_update()
+
+    def _show_update(self):
+        """The line at the bottom, only if the latest version known is newer than this one."""
+        for w in (self.btn_update, self.btn_updates_off):
+            w.pack_forget()
+        if not github.is_newer(self._latest_version):
+            self.news.grid_remove()
+            return
+        self.news_text.set("PatchSmith %s is out (you have %s)." % (self._latest_version.lstrip("v"), __version__))
+        self.btn_updates_off.configure(text="Don't check again")
+        self.btn_update.pack(side="left", padx=(8, 0))
+        self.btn_updates_off.pack(side="left", padx=(6, 0))
+        self.news.grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    def _open_download_page(self):
+        self._open_address(github.DOWNLOAD_PAGE)
+
+    def _change_updates(self):
+        """"Don't check again": from now on GitHub is not asked anymore; the same button turns it back on."""
+        self.updates_on = not self.updates_on
+        if self.updates_on:
+            self._check_updates()
+        else:
+            self.btn_update.pack_forget()
+            self.news_text.set("PatchSmith will no longer check for new versions.")
+            self.btn_updates_off.configure(text="Check again")
+        self._save_settings()
+
+    def _open_address(self, address):
+        if not open_page(address):  # no browser: the address can be copied from the log
+            self._log("I couldn't open the browser. The address is: %s" % address)
+
+    # --- "Did it work?" ----------------------------------------------------------------------------
+
+    def _look_for_result(self, is_new=False):
+        """Looks (in the background: it reads the game's folder) whether the chosen game has a translation to tell
+        about. is_new: just translated, so its result can be told again."""
+        folder = self.folder.get().strip().strip('"')
+
+        def search():
+            try:
+                details = _result_details(folder) if folder and os.path.isdir(folder) and \
+                    automatic.translation_in_game(folder) else None
+            except Exception as e:  # noqa: BLE001 - only a button: it must never disturb the window
+                self._write_log("(result to tell: %s: %s)" % (type(e).__name__, e))
+                details = None
+            self.tail.put(("result", (folder, details, is_new)))
+
+        threading.Thread(target=search, daemon=True).start()
+
+    def _show_result_button(self, folder, details, is_new):
+        if folder != self.folder.get().strip().strip('"'):  # another game was chosen in the meantime
+            return
+        if is_new and details:
+            self._told = [n for n in self._told if n != details["key"]]
+        self._result = details
+        if details and details["key"] not in self._told:
+            self.btn_result.pack(side="left", after=self.btn_fix)
+        else:
+            self.btn_result.pack_forget()
+
+    def _tell_result(self):
+        """The "Did it work?" button: explains what happens, then opens the form on GitHub, already filled in."""
+        details = self._result
+        choice = theme.choose(
+            self.root, self.colors, "Did it work?",
+            "Tell us how %s went: knowing which games work is as useful as knowing which ones don't.\n\nA page of "
+            "PatchSmith on GitHub opens in the browser, with the game, the engine, the languages and the version "
+            "already filled in: choose the result and send it from there. You need a free GitHub account, and what you "
+            "write is public.\n\nIf something went wrong, create a report first and attach it to the page."
+            % details["game"],
+            [("Open the page", "open"), ("Create report", "create_report"), ("Cancel", None)], "question")
+        if choice == "create_report":
+            self._create_report()
+        elif choice == "open":
+            self._open_address(github.result_page(details["game"], details["engine"], details["languages"]))
+            self._told = [n for n in self._told if n != details["key"]] + [details["key"]]
+            self.btn_result.pack_forget()
+            self._save_settings()
 
     # --- fix translations (gui_corrections.py) ---------------------------------------------------------------
 

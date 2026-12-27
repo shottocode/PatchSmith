@@ -19,6 +19,7 @@ import time
 import tkinter as tk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
 
 from patchsmith import (gui, icon, ui_language as ui, language,  # noqa: E402
                         project)

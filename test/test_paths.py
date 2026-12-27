@@ -31,6 +31,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
 
 import tkinter as tk  # noqa: E402
 

@@ -254,6 +254,9 @@ def window(e, operation="translate", local_ready=False, current=None):
         lines += _problem_text(e, op, other)
     if e.extra.get("retranslation") and operation == "retranslate":
         lines.insert(0, _retranslation_text(e.extra["retranslation"]))
+    if operation == "translate" and e.written and e.code in ("OK", "PARTIAL"):
+        lines.append('After playing, tell us how it went with the "Did it work?" button: it also helps those who have '
+                     "the same game.")
     buttons = [("OK", None)]
     for action in e.actions:
         if action in ("use_local", "install_local"):

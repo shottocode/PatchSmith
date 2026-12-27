@@ -11,26 +11,30 @@ install" with "Install…" and the model suited to the (simulated) graphics card
 copy of the game in another folder that reuses its translations; the "Re-translate" button after the check at
 startup. From step 6: "Fix translations…" (a line fixed in the window and saved: valid translation memory, Reapply on
 its own) and the "Fix translations" button in the end dialog (the rest in test/test_corrections.py).
+Also the notice of a newer version (once a day, turned off and on again) and the "Did it work?" button.
 Game profile, translation memory and settings go to the PATCHSMITH_DATA folder (test/run_all.py creates a temporary
 one); without it, to "data-gui-test" next to the test game: never among PatchSmith's real data. The settings that
 were already in that folder are put back as they were at the end (even if PATCHSMITH_DATA points to the real data).
 """
 import glob
+import datetime
 import json
 import os
 import shutil
 import sys
 import time
+import urllib.parse
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
 
 import tkinter as tk  # noqa: E402
 from tkinter import ttk  # noqa: E402
 
 import fake_web_game  # noqa: E402
-from patchsmith import (auto as automatic, outcome, gui, ollama, project, report,
+from patchsmith import (auto as automatic, github, outcome, gui, ollama, project, report,
                         theme)  # noqa: E402
 
 # the expected title of the "Analyze and translate" end dialog for each outcome
@@ -90,6 +94,7 @@ def main(folder):
         path, outcome_ok = _trial(folder, reports)
         _trial_saved_languages()
         _trial_live_journal()
+        _trial_updates()
     finally:  # even if the test stops halfway
         if settings_before is None:
             if os.path.exists(gui._settings()):
@@ -189,6 +194,109 @@ def _trial_live_journal():
         os.remove(journal)
 
 
+def _pump(root, until, seconds=5):
+    """Lets the window work until the condition is true (or the time is up); then a little more."""
+    start = time.time()
+    while not until() and time.time() - start < seconds:
+        root.update()
+        time.sleep(0.02)
+    for _ in range(10):
+        root.update()
+        time.sleep(0.02)
+
+
+def _trial_updates():
+    """The notice of a newer version: asked once a day, shown only if newer, turned off and on again."""
+    answers, asked, opened = ["99.0"], [], []
+    real_latest, real_open = github.latest_version, gui.open_page
+    github.latest_version = lambda timeout=10: asked.append(1) or answers[0]
+    gui.open_page = lambda address: opened.append(address) or True
+    today = datetime.date.today().isoformat()
+
+    def settings():
+        return json.loads(_read_text(gui._settings()))
+
+    def window(saved, ready):
+        """A new window with these settings; the notice's text (empty if it is not there)."""
+        with open(gui._settings(), "w", encoding="utf-8") as f:
+            json.dump(dict({"version": 2, "backend": "deepl"}, **saved), f)
+        asked.clear()
+        root = tk.Tk()
+        app = gui.App(root)
+        _pump(root, lambda: ready(app), seconds=2)  # (the check starts a second after opening)
+        return root, app, app.news_text.get() if app.news.winfo_manager() else ""
+
+    try:
+        root, app, text = window({}, lambda a: a.news.winfo_manager())
+        root.destroy()
+        check("newer version: with PATCHSMITH_UPDATES=0 the window asks nothing", not asked and not text)
+        os.environ["PATCHSMITH_UPDATES"] = "1"
+        root, app, text = window({}, lambda a: a.news.winfo_manager())
+        check("newer version: line with both numbers, and the answer remembered (%s)" % text,
+              text == "PatchSmith 99.0 is out (you have %s)." % gui.__version__ and len(asked) == 1
+              and settings()["updates_checked"] == today and settings()["latest_version"] == "99.0")
+        app.btn_update.invoke()
+        check("newer version: 'Open the download page' opens the latest release", opened == [github.DOWNLOAD_PAGE])
+        app.btn_updates_off.invoke()
+        off = (settings()["updates"], app.news_text.get(), app.btn_update.winfo_manager())
+        app.btn_updates_off.invoke()
+        _pump(root, lambda: app.btn_update.winfo_manager())
+        check("newer version: 'Don't check again' turns it off, the same button turns it back on",
+              off == (False, "PatchSmith will no longer check for new versions.", "") and settings()["updates"] is True
+              and app.btn_update.winfo_manager() == "pack" and "99.0" in app.news_text.get())
+        root.destroy()
+        seen = {"updates_checked": today, "latest_version": "99.0"}
+        root, app, text = window(seen, lambda a: a.news.winfo_manager())
+        root.destroy()
+        check("newer version: already asked today, the line is there without asking again", "99.0" in text and not asked)
+        root, app, text = window(dict(seen, updates=False), lambda a: a.news.winfo_manager())
+        root.destroy()
+        check("newer version: turned off, nothing is asked nor shown", not text and not asked)
+        answers[0] = gui.__version__
+        root, app, text = window({"updates_checked": "2020-01-01"}, lambda a: a._updates_checked == today)
+        root.destroy()
+        check("newer version: with the latest one no line", not text and len(asked) == 1)
+        answers[0] = None
+        root, app, text = window({}, lambda a: False)
+        root.destroy()
+        check("newer version: no answer, no line and it will be asked again", not text and len(asked) == 1
+              and not settings().get("updates_checked"))
+    finally:
+        github.latest_version, gui.open_page = real_latest, real_open
+        os.environ["PATCHSMITH_UPDATES"] = "0"
+
+
+def _trial_result(app, root, folder):
+    """"Did it work?": there after a translation, opens the form filled in, goes away once told, comes back with a new
+    translation."""
+    opened, real_choose, real_open = [], theme.choose, gui.open_page
+    _pump(root, lambda: app.btn_result.winfo_manager())
+    check("after a translation: 'Did it work?' in the window and in the end dialog",
+          app.btn_result.winfo_manager() == "pack" and "Did it work?" in WINDOWS[-1][1])
+    gui.open_page = lambda address: opened.append(address) or True
+    try:
+        app.btn_result.invoke()
+        closed = list(opened)  # (dialog closed without choosing)
+        theme.choose = lambda *a, **k: "open"
+        app.btn_result.invoke()
+    finally:
+        theme.choose, gui.open_page = real_choose, real_open
+    fields = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(opened[0]).query)) if opened else {}
+    print("form:", fields)
+    check("'Did it work?': nothing opens without a yes, then the form with the game, the engine and the languages",
+          closed == [] and len(opened) == 1 and fields.get("game") == os.path.basename(os.path.normpath(folder))
+          and fields.get("languages") == "auto -> Italian" and fields.get("engine")
+          and fields.get("version") == gui.__version__)
+    app._look_for_result()
+    _pump(root, lambda: False, seconds=1)
+    check("'Did it work?': already told, the button is not needed anymore (also after reopening)",
+          not app.btn_result.winfo_manager() and len(json.loads(_read_text(gui._settings()))["told"]) == 1)
+    app._translate()
+    _wait_for(app, root)
+    _pump(root, lambda: app.btn_result.winfo_manager())
+    check("'Did it work?': back after a new translation", app.btn_result.winfo_manager() == "pack")
+
+
 def _trial(folder, reports):
     root = tk.Tk()
     app = gui.App(root)
@@ -225,6 +333,8 @@ def _trial(folder, reports):
     check("log saved to disk (logs/YYYYMMDD-HHMMSS-<game>.log) with the operation and the outcome",
               saved_items and "Analysis and translation" in text and "Done. Start the game" in text
               and "Result: OK" in text and os.path.basename(saved_items[-1])[:8].isdigit())
+
+    _trial_result(app, root, folder)
 
     # a dialog for each outcome, with its title
     app._operation = "translate"
@@ -338,6 +448,10 @@ def _trial(folder, reports):
     app._restore(ask=False)
     _wait_for(app, root)
     check("restore: 'Originals restored' dialog", WINDOWS[-1][0] == "Originals restored")
+    app._told = []
+    app._look_for_result()
+    _pump(root, lambda: not app.btn_result.winfo_manager())
+    check("restore: 'Did it work?' goes away with the translation", not app.btn_result.winfo_manager())
 
     # Create report: zip in the test folder (instead of the Desktop) with the operation's log
     already_present = set(glob.glob(os.path.join(glob.escape(reports), "*.zip")))  # from a previous run

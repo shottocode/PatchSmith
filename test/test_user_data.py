@@ -186,7 +186,8 @@ def test_gui_settings(base):
         mock = types.SimpleNamespace(
             _chosen="local", folder=types.SimpleNamespace(get=lambda: "C:/Games/Fake"),
             src_lang=types.SimpleNamespace(get=lambda: "auto"), _target_lang=lambda: "it", theme_choice="auto",
-            deepl_key="", email_mymemory="", _model_key=lambda: "4b")
+            deepl_key="", email_mymemory="", _model_key=lambda: "4b", updates_on=True, _updates_checked=None,
+            _latest_version=None, _told=[])
         gui.App._save_settings(mock)
         with open(os.path.join(project.DATA_ROOT, "settings.json"), encoding="utf-8") as f:
             saved_count = json.load(f)
