@@ -1,6 +1,6 @@
 # PatchSmith (v0.2.1)
 
-*Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
+*Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 

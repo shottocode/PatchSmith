@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchSmith: translate PC games into your language, free</title>
+<meta name="description" content="Free program for Windows that translates PC games into your language: menus and dialogue change inside the game. Works offline, undo with one click.">
+<link rel="canonical" href="https://shottocode.github.io/PatchSmith/">
+<link rel="alternate" hreflang="en" href="https://shottocode.github.io/PatchSmith/">
+<link rel="alternate" hreflang="it" href="https://shottocode.github.io/PatchSmith/it/">
+<link rel="alternate" hreflang="x-default" href="https://shottocode.github.io/PatchSmith/">
+<link rel="icon" type="image/png" sizes="32x32" href="img/icon-32.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="stylesheet" href="style.css">
+<meta name="theme-color" content="#0b1026">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="PatchSmith">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="it_IT">
+<meta property="og:url" content="https://shottocode.github.io/PatchSmith/">
+<meta property="og:title" content="Game not in your language? Translate it yourself.">
+<meta property="og:description" content="PatchSmith translates menus and dialogue inside the game. Free, open source, works offline.">
+<meta property="og:image" content="https://shottocode.github.io/PatchSmith/img/social-en.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="A demo game in English and then in Italian, translated with PatchSmith">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "PatchSmith",
+  "url": "https://shottocode.github.io/PatchSmith/",
+  "description": "Translates the text of PC games inside the game itself, between 29 languages.",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows",
+  "softwareVersion": "{{version}}",
+  "downloadUrl": "https://github.com/shottocode/PatchSmith/releases/download/v{{version}}/PatchSmith-{{version}}-windows.zip",
+  "license": "https://github.com/shottocode/PatchSmith/blob/main/LICENSE",
+  "inLanguage": ["en", "it"],
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header>
+  <div class="wrap bar">
+    <a class="name" href="./"><img src="img/icon-96.png" alt="" width="96" height="96">PatchSmith</a>
+    <a href="#games">Games</a>
+    <a href="#questions">Questions</a>
+    <a href="https://github.com/shottocode/PatchSmith">GitHub</a>
+    <a href="it/" hreflang="it" lang="it">Italiano</a>
+  </div>
+</header>
+<main id="content">
+<div class="sky">
+  <div class="wrap">
+    <div class="hero">
+      <h1>Game not in your language? <em>Translate it yourself.</em></h1>
+      <div>
+        <p class="lead">Choose the game's folder: PatchSmith finds the menus and dialogue and translates them inside the game, with no overlay. One click brings the original files back.</p>
+        <div class="choices">
+          <a class="choice main" href="https://github.com/shottocode/PatchSmith/releases/download/v{{version}}/PatchSmith-{{version}}-windows.zip">Download PatchSmith {{version}}</a>
+          <a class="choice" href="#games">Will it work with my game?</a>
+        </div>
+        <p class="fine">For Windows, 17&nbsp;MB zip. Free and open source.</p>
+      </div>
+    </div>
+    <figure class="compare">
+      <div class="screen">
+        <img src="img/lantern-en.webp" width="1920" height="1080" alt="Title screen of Lantern Keeper in English: the menu starts with “Start a new game”">
+        <img class="after" src="img/lantern-it.webp" width="1920" height="1080" alt="The same screen in Italian: the menu starts with “Inizia una nuova partita”">
+        <div class="line"></div>
+        <input type="range" min="0" max="100" value="24" aria-label="How much of the screen is translated">
+      </div>
+      <figcaption>
+        <div class="sides"><b>After PatchSmith</b><span>Original</span></div>
+        <p>Drag the line. Lantern Keeper is a small demo game made to try PatchSmith, here translated into Italian.</p>
+      </figcaption>
+    </figure>
+  </div>
+  <div class="hills"></div>
+</div>
+
+<section id="games">
+  <div class="wrap">
+    <h2>Will it work with my game?</h2>
+    <p class="intro">It depends on the engine, the software the game was made with. PatchSmith recognizes it on its own and tells you if it can't translate that game. To find out beforehand, look in the game's folder.</p>
+    <table role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Engine</th><th scope="col" role="columnheader">In the folder you find</th><th scope="col" role="columnheader">Can it be translated?</th><th scope="col" role="columnheader">Tested on</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row"><th scope="row" role="rowheader">Unity</th><td role="cell" data-label="In the folder:"><code>UnityPlayer.dll</code></td><td role="cell"><span class="yes">Yes</span></td><td role="cell" data-label="Tested on:">Rubinite, Big Dig</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Unity IL2CPP</th><td role="cell" data-label="In the folder:">also <code>GameAssembly.dll</code></td><td role="cell"><span class="yes">Yes (new)</span>, 64-bit. Not yet with Unity 6.5.1 and later</td><td role="cell" data-label="Tested on:">SWORN</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Unreal Engine 4 and 5</th><td role="cell" data-label="In the folder:">an <code>Engine</code> folder and <code>.pak</code> files</td><td role="cell"><span class="yes">Yes</span>, if the text is in <code>.locres</code> files and the <code>.pak</code> files aren't encrypted or signed</td><td role="cell" data-label="Tested on:">Dungeon Defenders: Awakened</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">GameMaker</th><td role="cell" data-label="In the folder:"><code>data.win</code></td><td role="cell"><span class="yes">Yes</span>, if the text is in separate files</td><td role="cell" data-label="Tested on:">Dokimon, Forager, Another Door, Megaloot</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Godot 4</th><td role="cell" data-label="In the folder:">a <code>.pck</code> file</td><td role="cell"><span class="yes">Yes</span>, if it uses translation tables</td><td role="cell" data-label="Tested on:">You Know The Drill</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Electron, NW.js, HTML5</th><td role="cell" data-label="In the folder:"><code>index.html</code>, often in <code>resources\app</code></td><td role="cell"><span class="yes">Yes</span>, if the files aren't packed in <code>app.asar</code></td><td role="cell" data-label="Tested on:">Sudoku Mansion, Now That's a Big Dragon</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">XNA, FNA, MonoGame</th><td role="cell" data-label="In the folder:"><code>.xnb</code> files in <code>Content</code>, or else <code>FNA.dll</code> or <code>MonoGame.Framework.dll</code></td><td role="cell"><span class="yes">Yes</span>, if it uses .NET language resources</td><td role="cell" data-label="Tested on:">Rogue Legacy</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">RPG Maker MV and MZ</th><td role="cell" data-label="In the folder:"><code>rpg_core.js</code> or <code>rmmz_core.js</code></td><td role="cell"><span class="trial">Experimental</span>: PatchSmith asks you first</td><td role="cell"></td></tr>
+      </tbody>
+    </table>
+    <div class="not">
+      <p><strong>Not yet</strong> Ren'Py, Godot 3, KiriKiri, Wolf RPG Editor, 32-bit Unity IL2CPP, and GameMaker with the text inside <code>data.win</code>.</p>
+      <p><strong>No</strong> Online games or games with anti-cheat, and console games in an emulator.</p>
+    </div>
+    <p class="intro">Every case, one by one, is in the <a href="https://github.com/shottocode/PatchSmith#supported-games">full table on GitHub</a>.</p>
+  </div>
+</section>
+
+<section class="night" id="how">
+  <div class="wrap">
+    <h2>From download to translated game</h2>
+    <div class="steps">
+      <ol>
+        <li><h3>Download and extract</h3>Extract the zip anywhere and open <code>PatchSmith.exe</code>. It starts right away, with no setup.</li>
+        <li><h3>Choose the game's folder</h3>It's the one that contains the game's <code>.exe</code> file. On Steam: right-click the game, Manage, Browse local files.</li>
+        <li><h3>Press “Analyze and translate”</h3>The first time, it offers to install the free local translator. Then it finds the text, makes a copy of the original files and writes the translation. When it's done, start the game.</li>
+      </ol>
+      <img src="img/window-en.png" width="902" height="652" loading="lazy" alt="PatchSmith's window after translating the 23 texts of Lantern Keeper">
+    </div>
+    <p class="dialogue"><b>Good to know</b>It's machine translation: it doesn't know the context, so some lines will sound odd. With “Fix translations…” you correct them, and your version goes into the game.</p>
+  </div>
+</section>
+
+<section id="translators">
+  <div class="wrap">
+    <h2>Choose who translates</h2>
+    <dl class="translators">
+      <div><dt>Local translator</dt><dd>The recommended one: it runs on your PC, with no account and no limits, and afterwards it also works offline. It installs once, if you say yes: it uses Ollama (1.5&nbsp;GB) and one of Google's TranslateGemma models (3.3 or 8.1&nbsp;GB). It works best with an NVIDIA graphics card.</dd></div>
+      <div><dt>DeepL</dt><dd>With your own free “DeepL API Free” key: 500,000 characters a month.</dd></div>
+      <div><dt>MyMemory</dt><dd>No sign-up: 5,000 characters a day, 50,000 if you give an email.</dd></div>
+      <div><dt>Google</dt><dd>Free but unofficial: it often blocks requests. PatchSmith keeps what it has already translated.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="night" id="questions">
+  <div class="wrap">
+    <h2>Questions</h2>
+    <div class="questions">
+      <details><summary>Windows says “Windows protected your PC”. Is that normal?</summary>
+        <p>Yes, it can happen the first time. PatchSmith is free and isn't signed with a paid certificate, so Windows doesn't know it. Click “More info”, then “Run anyway”.</p>
+        <p>The code is <a href="https://github.com/shottocode/PatchSmith">all public on GitHub</a>, and GitHub itself builds the zip from that code. The <a href="https://github.com/shottocode/PatchSmith/releases/latest">release page</a> also shows its SHA-256, to check that the file you downloaded is the original one.</p></details>
+      <details><summary>Can it break my game?</summary>
+        <p>Before changing a file, PatchSmith makes a copy of it. “Restore originals” puts back identical files and removes what it added. Your translations stay saved, so you can bring them back whenever you want.</p></details>
+      <details><summary>Which languages can I choose?</summary>
+        <p>29, both for the original and for the translation. PatchSmith's own window is in English and Italian.</p></details>
+      <details><summary>What leaves my PC?</summary>
+        <p>With the local translator, “Analyze and translate” sends nothing out. But if you keep translation on while you play, a new line that the local translator can't handle may be sent to Google.</p>
+        <p>With DeepL, MyMemory or Google, the text is sent to that service. MyMemory also receives your email, if you give one.</p>
+        <p>Once a day PatchSmith asks GitHub whether there is a newer version, without sending anything about you or your games. You can turn it off.</p></details>
+      <details><summary>Do I have to start over when a new version comes out?</summary>
+        <p>No. PatchSmith tells you, and updates itself when you press “Update”. Your translations and settings stay.</p></details>
+      <details><summary>A game doesn't work. What do I do?</summary>
+        <p>First press “Create report” and attach the zip to an <a href="https://github.com/shottocode/PatchSmith/issues">issue on GitHub</a>: it doesn't contain your DeepL key or your email. Then press “Restore originals” to go back to how it was.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="last">
+  <div class="wrap">
+    <h2>Which game were you waiting to play?</h2>
+    <p class="intro">Try it, then <a href="https://github.com/shottocode/PatchSmith/issues/new?template=4-result.yml">tell us how it went</a>: it helps people who have the same game.</p>
+    <div class="choices">
+      <a class="choice main" href="https://github.com/shottocode/PatchSmith/releases/download/v{{version}}/PatchSmith-{{version}}-windows.zip">Download PatchSmith {{version}}</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="https://github.com/shottocode/PatchSmith">Code on GitHub</a></li>
+      <li><a href="https://github.com/shottocode/PatchSmith/blob/main/CHANGELOG.md">What's new</a></li>
+      <li><a href="https://github.com/shottocode/PatchSmith/discussions">Questions and ideas</a></li>
+      <li><a href="https://github.com/shottocode/PatchSmith/issues">Report a problem</a></li>
+    </ul>
+    <p>PatchSmith is open source under the MIT License. Use it only on legitimate copies, for personal use. It isn't connected to the makers of the games, engines and services mentioned, whose names belong to their owners.</p>
+  </div>
+</footer>
+<script src="compare.js"></script>
+</body>
+</html>
