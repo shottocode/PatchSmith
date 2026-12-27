@@ -53,7 +53,6 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
 .choice.main { background: var(--amber); border-color: #ffefc0; color: var(--ink); font-weight: 700; }
 .choice.main::before { content: "\25B6\FE0E"; position: absolute; left: 1rem; font-size: .85em; line-height: 1.65; }
 .choice.main:hover { background: #ffdf9e; }
-.fine { margin-top: .8rem; font-size: .95rem; color: var(--soft); }
 @media (max-width: 30rem) {
   .name { flex-basis: 100%; }
   .bar { row-gap: 0; }
