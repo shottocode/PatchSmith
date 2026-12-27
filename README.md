@@ -91,7 +91,6 @@ The zip of each release is built by GitHub Actions ([.github/workflows/release.y
 
 ## Legal notes
 
-- Use it only on legitimate copies, for personal use.
 - If you share a translation, share only PatchSmith's translation memory (`memory/*.json`) and profile, never the game's files.
 - Do not use it on online games or games with anti-cheat.
 - The free Google endpoint is not an official service.

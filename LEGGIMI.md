@@ -91,7 +91,6 @@ Lo zip di ogni release lo costruisce GitHub Actions ([.github/workflows/release.
 
 ## Note legali
 
-- Usa PatchSmith solo su copie legittime, per uso personale.
 - Se condividi una traduzione, condividi solo la memoria delle traduzioni di PatchSmith (`memory/*.json`) e il profilo, mai i file del gioco.
 - Non usarlo su giochi online o con anti-cheat.
 - L'endpoint gratuito di Google non è un servizio ufficiale.
