@@ -8,7 +8,8 @@ On opening, the games with new signals after the last session (crash, translator
 game...) are checked on their own (checks.py): the result is in the line under the folder, with "Details" (and
 "Re-translate" for the lines translated while playing that need redoing).
 Once a day, on opening, GitHub is asked whether a newer version exists (github.py): if so, a line at the bottom says
-it, with the button for the page to download it from. "Did it work?" opens the form to tell how the game went.
+it, with the "Update" button (updater.py: PatchSmith closes, its files are replaced and it opens again; from the
+source code, the button of the page to download it from). "Did it work?" opens the form to tell how the game went.
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
@@ -28,7 +29,7 @@ import webbrowser
 from tkinter import filedialog, ttk
 
 from . import (__version__, auto as automatic, checks, detection, github, outcome as outcomes, icon,
-               interruption, language, report, xunity_service)
+               interruption, language, report, updater, xunity_service)
 from . import ui_language as ui, legacy, music, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -379,7 +380,9 @@ class App:
         self.news = ttk.Frame(frame)
         self.news_text = ui.TextVar(value="")
         ttk.Label(self.news, textvariable=self.news_text).pack(side="left")
-        self.btn_update = ttk.Button(self.news, text="Open the download page", command=self._open_download_page)
+        self.btn_update = ttk.Button(self.news, text="Update", command=self._update)
+        self.btn_news = ttk.Button(self.news, text="What's new", command=self._open_download_page)
+        self.buttons.append(self.btn_update)
         self.btn_updates_off = ttk.Button(self.news, text="Don't check again", command=self._change_updates)
 
         self.root.after(100, self._drain_queue)
@@ -387,13 +390,19 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.after(500, self._initial_check)
         self.root.after(1000, self._check_updates)
+        self.root.after(1200, self._show_update_result)
         if self.music_on:  # on last time: it starts again
             music.launch()
 
     def _close(self):
         """Do not close halfway through an installation or a write to the game's files."""
         if self.work is not None and self.work.is_alive():
-            if not theme.ask(self.root, self.colors, "Operation in progress",
+            if self._operation == "update":
+                if not theme.ask(self.root, self.colors, "Update in progress",
+                                 "PatchSmith is preparing its update.\nIf you close now, the version you have stays. "
+                                 "Close anyway?"):
+                    return
+            elif not theme.ask(self.root, self.colors, "Operation in progress",
                                "PatchSmith is still working on the game files.\nIf you close now, the operation is "
                                "left half-done. Close anyway?"):
                 return
@@ -908,7 +917,7 @@ class App:
         if keep_log:
             self._open_log(folder if needs_folder else "", description,
                                 log_name or ("traduttore-locale" if operation == "install" else None))
-        self._log("\n" + "=" * 70 + "\n" + description + ": " + folder)
+        self._log("\n" + "=" * 70 + "\n" + description + (": " + folder if needs_folder else ""))
 
         def _run():
             try:
@@ -952,7 +961,9 @@ class App:
         if operation == "install":
             then, self._then = self._then, None
         if result is _STOPPED:
-            if description.startswith("Installing"):
+            if operation == "update":
+                self.state.set("Update stopped: PatchSmith hasn't changed.")
+            elif description.startswith("Installing"):
                 self.state.set(description + ": stopped. 'Install…' resumes the download where it left off.")
             else:
                 self.state.set(description + ": stopped. The translations done are saved: 'Analyze and translate' "
@@ -1004,6 +1015,10 @@ class App:
                 if "report" not in text:
                     text += "\n\nIf it happens again, create a report (button in the bottom right)."
                 theme.warn(self.root, self.colors, "Local translator test failed", text)
+            return
+        if operation == "update":
+            self._close_log()
+            self._finish_update(result)
             return
         if operation == "report" and result:
             self.state.set("Report created: %s" % result)
@@ -1413,8 +1428,8 @@ class App:
         self._look_for_result()
 
     def _start_initial_check(self, found, window_open=False):
-        modal_open = bool(found) and self.work is None and bool(str(self.root.tk.call("grab", "current")))
-        if modal_open or (found and self.work is None and window_open):
+        modal_open = bool(found) and not self._busy() and bool(str(self.root.tk.call("grab", "current")))
+        if modal_open or (found and not self._busy() and window_open):
             # a dialog is open (e.g. the checks before "Analyze and translate" or "Install the local
             # translator?"): wait for it to close, and a moment more (the choice made there, e.g. "Try again", starts
             # right after), otherwise the chosen operation would not start (one work at a time)
@@ -1423,7 +1438,7 @@ class App:
         if not found:
             self._show_last_check()
             return
-        if self.work is not None:  # meanwhile you already started an operation: the check starts afterwards
+        if self._busy():  # meanwhile you already started an operation: the check starts afterwards
             if not self.check_status.get().startswith("There's something new"):  # (only one line in the log)
                 self._log("There's something new after the last session (%s): I'll check it as soon as the current "
                           "operation finishes." % _fixed_label(len(found), "game", "games"))
@@ -1596,7 +1611,7 @@ class App:
 
     def _show_update(self):
         """The line at the bottom, only if the latest version known is newer than this one."""
-        for w in (self.btn_update, self.btn_updates_off):
+        for w in (self.btn_update, self.btn_news, self.btn_updates_off):
             w.pack_forget()
         if not github.is_newer(self._latest_version):
             self.news.grid_remove()
@@ -1604,6 +1619,11 @@ class App:
         self.news_text.set("PatchSmith %s is out (you have %s)." % (self._latest_version.lstrip("v"), __version__))
         self.btn_updates_off.configure(text="Don't check again")
         self.btn_update.pack(side="left", padx=(8, 0))
+        if updater.possible():
+            self.btn_update.configure(text="Update", command=self._update)
+            self.btn_news.pack(side="left", padx=(6, 0))
+        else:  # from the source code, or in a folder that cannot be written to
+            self.btn_update.configure(text="Open the download page", command=self._open_download_page)
         self.btn_updates_off.pack(side="left", padx=(6, 0))
         self.news.grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
@@ -1617,9 +1637,82 @@ class App:
             self._check_updates()
         else:
             self.btn_update.pack_forget()
+            self.btn_news.pack_forget()
             self.news_text.set("PatchSmith will no longer check for new versions.")
             self.btn_updates_off.configure(text="Check again")
         self._save_settings()
+
+    def _update(self):
+        """The "Update" button: downloads and tests the new version (updater.prepare), then PatchSmith closes and
+        opens again updated. Without asking: whoever presses it has already chosen, and there is "Stop"."""
+        self._start("Updating PatchSmith", lambda _c: updater.prepare(self._log), stoppable=True,
+                    needs_folder=False, operation="update", log_name="update")
+
+    def _finish_update(self, version):
+        """The new version is ready: PatchSmith closes, update_swap.py replaces the files and opens it again."""
+        if not version:
+            self.state.set("PatchSmith is already updated.")
+            self._latest_version = __version__
+            self._show_update()
+            return
+        for b in self.buttons:
+            b.state(["disabled"])
+        if getattr(self, "_pending_check", None):  # the check waiting for this operation: PatchSmith does it when it
+            self.root.after_cancel(self._pending_check)  # opens again
+            self._pending_check = None
+        self.state.set("PatchSmith closes and opens again updated…")
+        self.root.after(300, self._close_to_update)
+
+    def _close_to_update(self):
+        if str(self.root.tk.call("grab", "current")):  # a dialog is open: after the answer
+            self.root.after(300, self._close_to_update)
+            return
+        try:
+            updater.launch()
+        except OSError:  # (an antivirus...) PatchSmith stays open as it is, and _ui_error says it
+            for b in self.buttons:
+                b.state(["!disabled"])
+            self.state.set("")
+            raise
+        self._save_settings()
+        music.stop()
+        self.root.destroy()
+
+    def _show_update_result(self):
+        """On opening, after an update: how it went (once), then its folder is deleted (in the background)."""
+        try:
+            result = updater.take_result()
+        except Exception as e:  # noqa: BLE001 - it must never prevent using PatchSmith
+            self._log("  ! I couldn't check the last update (%s: %s)" % (type(e).__name__, e))
+            return
+        threading.Thread(target=lambda: updater.clean(15), daemon=True).start()
+        if result is None:
+            return
+        if result.get("ok"):
+            self._log("PatchSmith has been updated to version %s." % __version__)
+            self.state.set("PatchSmith has been updated to version %s." % __version__)
+            return
+        error, detail = result.get("error"), result.get("detail")
+        log_here = self._log_file is None  # (also on disk, for "Create report")
+        if log_here:
+            self._open_log("", "Updating PatchSmith", "update")
+        self._log("The update didn't succeed: %s %s" % (error, detail))
+        if log_here:
+            self._close_log()
+        if error == "broken":
+            text = ("The PatchSmith update stopped halfway. Download the zip from PatchSmith's page on GitHub and "
+                    "extract it over this folder: translations and settings are safe.\n\n%s" % detail)
+        else:
+            text = {
+                "in_use": "Windows didn't let me replace a file of PatchSmith that was in use. Close the documents, the "
+                          "folders and the terminals open in PatchSmith's folder, then press \"Update\" again.\n\n%s"
+                          % detail,
+                "others_open": "PatchSmith is also being used by another window or by a game open with its translator "
+                               "on: close them and press \"Update\" again.",
+                "still_open": "The previous PatchSmith took too long to close: press \"Update\" again."}.get(
+                error, "There was an unexpected error: the details are in the log below.")
+            text += "\n\nThe previous version is back in place, with nothing lost."
+        theme.warn(self.root, self.colors, "PatchSmith not updated", text)
 
     def _open_address(self, address):
         if not open_page(address):  # no browser: the address can be copied from the log

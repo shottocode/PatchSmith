@@ -1,6 +1,12 @@
 # Changelog
 
-What changes in each version of PatchSmith. To update, extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
+What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
+
+## 0.2.1
+
+- **Update** button, next to the notice of a newer version: PatchSmith downloads it from GitHub, checks that it is the published one (SHA-256) and that it starts on your PC, closes and opens again updated. Translations, settings and downloaded components are not touched; if something goes wrong, the version you have stays.
+- The check after playing that was waiting for another operation to finish now really starts.
+- To move from 0.2.0 to this version, extract the zip over the old folder one last time: the button is there from now on.
 
 ## 0.2.0
 

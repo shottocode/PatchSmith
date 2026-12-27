@@ -190,8 +190,9 @@ CHECK_GROUPS = (("fixed", "Fixed automatically:"),
 GROUP_STATES = {"fixed": "fixed", "failed": "to_do", "already_tried": "to_do", "to_do": "to_do",
                 "postponed": "postponed", "to_fix": "postponed", "info": "info"}
 # operations that do not touch the game's files (installation of the local translator, report, window
-# commands): no "Try again" (it would repeat the last operation on the game) nor advice about the open game
-OUTSIDE_GAME = ("install", "report", "interface")
+# commands, update of PatchSmith): no "Try again" (it would repeat the last operation on the game) nor advice about
+# the open game
+OUTSIDE_GAME = ("install", "report", "interface", "update")
 
 
 def title_text(e, operation="translate"):
@@ -199,6 +200,8 @@ def title_text(e, operation="translate"):
         return "Report not created"
     if e.extra.get("unexpected"):
         return "Unexpected error"
+    if operation == "update":
+        return "PatchSmith not updated"
     if e.code == "OK" and not e.written and operation == "translate":
         return "Done"
     return OPERATION_TITLES.get((operation, e.code)) or TITLES[e.code]

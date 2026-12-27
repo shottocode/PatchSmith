@@ -22,8 +22,8 @@ def https_context():
     return context
 
 
-def windows_processes():
-    """Full paths of the running executables (Windows, Unicode)."""
+def _running():
+    """[(process id, full path)] of the running executables (Windows, Unicode)."""
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -32,7 +32,7 @@ def windows_processes():
     if not psapi.EnumProcesses(ctypes.byref(ids), ctypes.sizeof(ids), ctypes.byref(used)):
         raise OSError("EnumProcesses failed")
     k32.OpenProcess.restype = wintypes.HANDLE
-    paths = []
+    found = []
     for pid in ids[: used.value // ctypes.sizeof(wintypes.DWORD)]:
         h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
@@ -41,10 +41,33 @@ def windows_processes():
             buffer = ctypes.create_unicode_buffer(32768)
             size = wintypes.DWORD(len(buffer))
             if k32.QueryFullProcessImageNameW(h, 0, buffer, ctypes.byref(size)):
-                paths.append(buffer.value)
+                found.append((pid, buffer.value))
         finally:
             k32.CloseHandle(h)
-    return paths
+    return found
+
+
+def windows_processes():
+    """Full paths of the running executables."""
+    return [path for _pid, path in _running()]
+
+
+def _inside(path, folder):
+    """True if the running executable is in the folder; also with the folder reached through a junction or a "subst"
+    drive (Windows gives the real path of the executables)."""
+    roots = {os.path.normcase(f).rstrip("\\/") + os.sep for f in (os.path.abspath(folder), os.path.realpath(folder))}
+    return os.path.normcase(path).startswith(tuple(roots))
+
+
+def processes_in(folder):
+    """[(process id, path)] of the running executables inside the folder. SysError if they cannot be read."""
+    if not sys.platform.startswith("win"):
+        return []
+    try:
+        found = _running()
+    except (OSError, AttributeError) as e:
+        raise SysError("I'm having trouble checking which programs are open (%s): try again." % e) from e
+    return [(pid, path) for pid, path in found if _inside(path, folder)]
 
 
 def game_open(folder):
@@ -56,5 +79,4 @@ def game_open(folder):
         paths = windows_processes()
     except (OSError, AttributeError) as e:
         raise SysError("I'm having trouble checking if the game is open (%s): close it and try again." % e) from e
-    root = os.path.normcase(os.path.abspath(folder)).rstrip("\\/") + os.sep
-    return any(os.path.normcase(p).startswith(root) for p in paths)
+    return any(_inside(p, folder) for p in paths)

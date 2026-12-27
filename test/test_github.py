@@ -4,6 +4,7 @@ Usage: python -I test/test_github.py <test_folder_that_does_not_exist>
 - comparison of the versions (0.10 is newer than 0.9, damaged numbers never are);
 - the latest version, asked to a fake GitHub on this PC: the right answer, answers that are not a version, errors, no
   connection; with PATCHSMITH_UPDATES=0 nothing is asked, and nothing about the user is in the request;
+- the zip of the latest release for "Update": only the right name, from PatchSmith's page, with size and SHA-256;
 - the address of the form: the fields it fills in are those of .github/ISSUE_TEMPLATE/4-result.yml;
 - README, LEGGIMI and CHANGELOG are about the current version, with the right link to its zip.
 """
@@ -69,6 +70,23 @@ def test_latest():
                  ask(b"\xff\xfe"), ask({"message": "rate limit"}, 403), ask({"message": "Not Found"}, 404),
                  ask({"tag_name": "v9.8.7"}, 500)]
         check("latest version: no answer to trust, no version (%s)" % wrong, wrong == [None] * len(wrong))
+        zip_, sha = "PatchSmith-9.8.7-windows.zip", "a" * 64
+        good = {"name": zip_, "size": 1000, "digest": "sha256:" + sha,
+                "browser_download_url": github.DOWNLOADS + "v9.8.7/" + zip_}
+        ask({"tag_name": "v9.8.7", "assets": [dict(good, name="other.zip"), good]})
+        check("latest release: address, size and SHA-256 of its zip", github.latest_release(timeout=5) == {
+            "version": "9.8.7", "url": good["browser_download_url"], "size": 1000, "sha256": sha})
+        refused = []
+        for change in ({"name": "PatchSmith-9.8.6-windows.zip"}, {"digest": None}, {"digest": "md5:123"},
+                       {"digest": "sha256:" + "A" * 64}, {"size": 0}, {"size": "1000"}, {"size": 10 ** 12},
+                       {"browser_download_url": "https://example.com/" + zip_},
+                       {"browser_download_url": "http://github.com/shottocode/PatchSmith/releases/download/" + zip_}):
+            ask({"tag_name": "v9.8.7", "assets": [dict(good, **change), None]})
+            release = github.latest_release(timeout=5)
+            if release != {"version": "9.8.7", "url": None, "size": None, "sha256": None}:
+                refused.append(change)
+        check("latest release: another zip, another site or no fingerprint: nothing to download (%s)" % refused,
+              not refused)
         headers = {k.lower(): v for k, v in REQUESTS[0][1].items()}
         check("the request says nothing about the user or the PC (%s)" % sorted(headers),
               headers.get("user-agent") == "PatchSmith" and REQUESTS[0][0] == "/latest"

@@ -28,8 +28,9 @@ from . import __version__, legacy
 SECRET_KEYS = ("key", "email", "password", "token", "key")  # parts of the setting names to remove
 MAX_BYTES = 512 * 1024  # of each log the end is kept
 MAX_LOGS = 5  # operation logs (the game's most recent)
-# logs that do not belong to a game: window errors, installation of the local translator, check at startup
-GENERAL_LOGS = ("interfaccia", "traduttore-locale", "controllo")
+# logs that do not belong to a game: window errors, installation of the local translator, check at startup, update of
+# PatchSmith
+GENERAL_LOGS = ("interfaccia", "traduttore-locale", "controllo", "update")
 REMOVED = "<removed>"
 MAX_FILES = 200000  # files.txt: beyond this the folder is not read further (e.g. a whole disk chosen by mistake)
 EXTENSION_LINES = 40
@@ -114,8 +115,7 @@ def _read(path, tail=True):
 def game_logs(names, maximum=MAX_LOGS, general=GENERAL_LOGS):
     """The logs of that game's most recent operations, recognized by the name of the game profile or of the folder
     at the end of the file name (if there are none: the most recent overall), plus the latest of each of the
-    general logs (window errors, installation of the local translator, check at startup): so the
-    general logs do not push out the game's, and vice versa."""
+    general logs (GENERAL_LOGS): so the general logs do not push out the game's, and vice versa."""
     from .project import data_folder
     names = [n for n in ([names] if isinstance(names, str) else names) if n and n not in general]
     all_ = sorted(glob.glob(os.path.join(glob.escape(data_folder("logs")), "*.log")), key=_date, reverse=True)

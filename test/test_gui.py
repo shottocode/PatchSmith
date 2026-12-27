@@ -11,7 +11,8 @@ install" with "Install…" and the model suited to the (simulated) graphics card
 copy of the game in another folder that reuses its translations; the "Re-translate" button after the check at
 startup. From step 6: "Fix translations…" (a line fixed in the window and saved: valid translation memory, Reapply on
 its own) and the "Fix translations" button in the end dialog (the rest in test/test_corrections.py).
-Also the notice of a newer version (once a day, turned off and on again) and the "Did it work?" button.
+Also the notice of a newer version (once a day, turned off and on again), the "Update" button and the "Did it
+work?" one.
 Game profile, translation memory and settings go to the PATCHSMITH_DATA folder (test/run_all.py creates a temporary
 one); without it, to "data-gui-test" next to the test game: never among PatchSmith's real data. The settings that
 were already in that folder are put back as they were at the end (even if PATCHSMITH_DATA points to the real data).
@@ -22,6 +23,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 import urllib.parse
 import zipfile
@@ -35,7 +37,7 @@ from tkinter import ttk  # noqa: E402
 
 import fake_web_game  # noqa: E402
 from patchsmith import (auto as automatic, github, outcome, gui, ollama, project, report,
-                        theme)  # noqa: E402
+                        theme, updater)  # noqa: E402
 
 # the expected title of the "Analyze and translate" end dialog for each outcome
 TITLES = {"OK": "Translation installed", "PARTIAL": "Translation partially installed",
@@ -95,6 +97,7 @@ def main(folder):
         _trial_saved_languages()
         _trial_live_journal()
         _trial_updates()
+        _trial_update_button()
     finally:  # even if the test stops halfway
         if settings_before is None:
             if os.path.exists(gui._settings()):
@@ -263,6 +266,113 @@ def _trial_updates():
               and not settings().get("updates_checked"))
     finally:
         github.latest_version, gui.open_page = real_latest, real_open
+        os.environ["PATCHSMITH_UPDATES"] = "0"
+
+
+def _trial_update_button():
+    """"Update": downloads (here for pretend) without asking, closes the window; stopped or failed, it stays open. On
+    opening, how the last update went. (The real update is in test/test_updater.py and test/test_package.py.)"""
+    names = ("possible", "prepare", "launch", "take_result", "clean")
+    real, real_ask = {n: getattr(updater, n) for n in names}, theme.ask
+    calls, asked, answers = [], [], {"prepare": lambda: "99.0", "result": None}
+
+    def prepare(log):
+        calls.append("prepare")
+        return answers["prepare"]()
+
+    def window(result=None):
+        answers["result"] = result
+        with open(gui._settings(), "w", encoding="utf-8") as f:
+            json.dump({"version": 2, "backend": "deepl", "updates_checked": datetime.date.today().isoformat(),
+                       "latest_version": "99.0"}, f)
+        calls.clear()
+        root = tk.Tk()
+        app = gui.App(root)
+        _pump(root, lambda: app.news.winfo_manager() and "clean" in calls, seconds=3)
+        return root, app
+
+    def alive(root):
+        try:
+            return bool(root.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def press(root, app):
+        calls.clear()
+        app.btn_update.invoke()
+        start = time.time()
+        while alive(root) and time.time() - start < 3 and (
+                app.work is None or app.work.is_alive() or app._operation != "update" or time.time() - start < 1):
+            root.update()
+            time.sleep(0.02)
+
+    updater.possible, updater.prepare = lambda: True, prepare
+    updater.launch = lambda: calls.append("launch")
+    updater.take_result = lambda: answers["result"]
+    updater.clean = lambda seconds=0: calls.append("clean")
+    os.environ["PATCHSMITH_UPDATES"] = "1"
+    try:
+        root, app = window()
+        texts = [w.cget("text") for w in app.news.winfo_children() if w.winfo_manager()][1:]
+        theme.ask = lambda _g, _c, title_text, text: asked.append((title_text, text)) or False
+        check("'Update' next to the notice, with 'What's new'; nothing starts on its own (%s)" % texts,
+              texts == ["Update", "What's new", "Don't check again"] and "prepare" not in calls)
+
+        def failed():
+            raise updater.UpdateError("The downloaded file isn't the right one.")
+
+        answers["prepare"] = failed
+        press(root, app)
+        check("'Update' starts without asking; if it fails, dialog with the reason and PatchSmith stays open and usable",
+              alive(root) and calls == ["prepare"] and asked == [] and WINDOWS[-1][0] == "PatchSmith not updated"
+              and "isn't the right one" in WINDOWS[-1][1] and app.btn_translate.instate(["!disabled"]))
+
+        def stopped():
+            raise gui.interruption.Interrupted("stopped at your request")
+
+        answers["prepare"] = stopped
+        press(root, app)
+        check("'Update' stopped: PatchSmith has not changed", alive(root) and calls == ["prepare"]
+              and app.state.get() == "Update stopped: PatchSmith hasn't changed.")
+        asked.clear()
+        theme.ask = lambda _g, _c, title_text, text: asked.append((title_text, text)) or False
+        closing = threading.Event()
+        app.work, app._operation = threading.Thread(target=closing.wait, daemon=True), "update"
+        app.work.start()
+        app._close()
+        closing.set()
+        app.work.join()
+        theme.ask = lambda *_a: True
+        check("closing the window during the update: it says that the version you have stays (%s)" % asked,
+              alive(root) and len(asked) == 1 and "the version you have stays" in asked[0][1])
+        answers["prepare"] = lambda: None
+        press(root, app)
+        check("'Update' with the latest version already there: it says so and the notice goes away",
+              alive(root) and calls == ["prepare"] and not app.news.winfo_manager())
+        root.destroy()
+        root, app = window()
+        answers["prepare"] = lambda: "99.0"
+        press(root, app)
+        check("'Update': the new version ready, the window closes for the files to be replaced",
+              calls == ["prepare", "launch"] and not alive(root))
+        root, app = window({"ok": True, "error": "", "detail": ""})
+        done = app.state.get()
+        root.destroy()
+        warnings = len(WARNINGS)
+        root, app = window({"ok": False, "error": "in_use", "detail": "docs"})
+        root.destroy()
+        check("opened again after an update: it says how it went, and deletes what was left",
+              done == "PatchSmith has been updated to version %s." % gui.__version__
+              and WARNINGS[warnings:] == ["PatchSmith not updated"] and calls == ["clean"])
+        with open(os.path.join(gui.logs_folder(), "20260101-000000-a-game.log"), "w", encoding="utf-8") as f:
+            f.write("a log of the game")
+        logs = [p for p in report.game_logs(["a-game"]) if p.endswith("-update.log")]
+        check("the update that didn't succeed is among the logs of \"Create report\", with the game's (%d)" % len(logs),
+              len(logs) == 1 and "in_use docs" in open(logs[0], encoding="utf-8").read())
+    finally:
+        theme.ask = real_ask
+        for n in names:
+            setattr(updater, n, real[n])
         os.environ["PATCHSMITH_UPDATES"] = "0"
 
 
@@ -574,8 +684,9 @@ def _trial_check(app, root, folder):
               redone_calls == [(["profile-x"], False)])
     # at startup, but you have already started something: it does not start right away, the line says so; it starts
     # by itself as soon as that finishes
-    work_before = app.work
-    app.work = object()
+    work_before, finished = app.work, threading.Event()
+    app.work = threading.Thread(target=finished.wait, daemon=True)
+    app.work.start()
     app._check = lambda profiles=None, at_open=None: redone_calls.append((profiles, at_open))
     try:
         redone_calls.clear()
@@ -585,7 +696,7 @@ def _trial_check(app, root, folder):
             root.update()
             time.sleep(0.02)
         during = list(redone_calls)
-        app.work = None
+        finished.set()
         start = time.time()
         while not redone_calls and time.time() - start < 4:
             root.update()
@@ -893,13 +1004,17 @@ def _trial_install(app, root):
             time.sleep(0.02)
         window.grab_release()
         window.destroy()
-        root.after(250, lambda: setattr(app, "work", work))  # the operation chosen in the dialog (within 300 ms)
+        finished = threading.Event()
+        chosen = threading.Thread(target=finished.wait, daemon=True)
+        chosen.start()
+        root.after(250, lambda: setattr(app, "work", chosen))  # the operation chosen in the dialog (within 300 ms)
         start = time.time()
         while time.time() - start < 1.2:
             root.update()
             time.sleep(0.02)
     finally:
         del app._check
+        finished.set()
         app.work = work
     check("dialog closed with an operation that starts right after: the check at startup waits for it to finish",
               check_list == [] and "as soon as the current operation finishes" in app.check_status.get())

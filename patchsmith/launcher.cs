@@ -18,6 +18,7 @@ static class Launcher
     static int Main()
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
+        FinishUpdate(folder);
         string script = Path.Combine(folder, "PatchSmith.pyw");
         if (!File.Exists(script))
             return Error(Italian ? "Manca PatchSmith.pyw accanto a PatchSmith.exe: rimetti insieme tutti i file di PatchSmith."
@@ -38,6 +39,37 @@ static class Launcher
         catch (Exception e)
         {
             return Error((Italian ? "Non riesco ad avviare Python (" : "Cannot start Python (") + python + "): " + e.Message);
+        }
+    }
+
+    // An update cut short (the PC turned off) exactly between the two renames of update_swap.py: without its Python or
+    // its code PatchSmith could not open to finish it, so the new piece (already tested), or the old one, goes in place.
+    static void FinishUpdate(string folder)
+    {
+        string update = Path.Combine(folder, "patchsmith-update");
+        if (!Directory.Exists(update))
+            return;
+        try
+        {
+            string helper = Path.Combine(update, "run", "runtime", "pythonw.exe");
+            if (File.Exists(helper))
+                // while it runs Windows refuses to open it for writing (for reading it does not): nothing is written
+                using (new FileStream(helper, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            foreach (string piece in new[] { "runtime", "patchsmith", "PatchSmith.pyw" })
+                foreach (string side in new[] { "new", "old" })
+                {
+                    string from = Path.Combine(update, side, piece), to = Path.Combine(folder, piece);
+                    if (Directory.Exists(to) || File.Exists(to))
+                        break;
+                    if (Directory.Exists(from))
+                        Directory.Move(from, to);
+                    else if (File.Exists(from))
+                        File.Move(from, to);
+                }
+        }
+        catch (Exception)
+        {
+            // update_swap.py is still at work, or a file is in use: it goes on as usual
         }
     }
 
