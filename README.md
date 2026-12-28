@@ -1,10 +1,10 @@
-# PatchSmith (v0.2.1)
+# PatchSmith (v0.2.2)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.2.1 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.1/PatchSmith-0.2.1-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.2.2 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.2/PatchSmith-0.2.2-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -20,7 +20,7 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 ## Download and start
 
-1. Download [`PatchSmith-0.2.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.1/PatchSmith-0.2.1-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.2.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.2/PatchSmith-0.2.2-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable).
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.

@@ -2,6 +2,11 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.2.2
+
+- Local translator: right translations are no longer thrown away because they write a number in another way. Ordinals ("2nd" → "secondo") and times ("8pm" → "20:00", "8 to 10pm", noon, midnight, "24/7") are now recognized; a number or a time that really changed is still refused.
+- For the sentences that stayed in the original language because of this, press **Analyze and translate** again: the other translations stay as they are.
+
 ## 0.2.1
 
 - **Update** button, next to the notice of a newer version: PatchSmith downloads it from GitHub, checks that it is the published one (SHA-256) and that it starts on your PC, closes and opens again updated. Translations, settings and downloaded components are not touched; if something goes wrong, the version you have stays.
