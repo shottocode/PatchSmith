@@ -423,6 +423,8 @@ def _looks_like_text(s):
         return False  # XML, a command-line option, C# source (the details of PatchSmith.exe: see icon.py)
     if re.search(r"\w\|\w", core):
         return False  # alternatives of a regular expression (a|b)
+    if re.fullmatch(r"[^\sA-ZÀ-Ý]*(?:\[\w+\]\S*|\w\?)", core):
+        return False  # a word of a regular expression with its endings (second[oaie], segund[oa]s?, sixièmes?)
     words = core.split()
     if len(words) >= 12 and core == core.lower() and not re.search(r"[.,:;!?()'\"]", core) \
             and sum(map(len, words)) / len(words) < 4.5:

@@ -120,6 +120,8 @@ def test_file():
     check("program texts: no code or word lists",
               not ui._looks_like_text("if not _done:") and not ui._looks_like_text("if f == null:")
               and not ui._looks_like_text(" ".join(sorted(language._WORDS["en"])))
+              and not any(map(ui._looks_like_text, ("second[oaie]", "segund[oa]s?", "sixièmes?", "erste[nrsm]?")))
+              and ui._looks_like_text("Continue?") and ui._looks_like_text("[Test] Continue?")
               and ui._looks_like_text("The game is open: close it and try again.")
               and ui._looks_like_text("Game texts: %d, already translated: %d%s, to translate: %d"))
 

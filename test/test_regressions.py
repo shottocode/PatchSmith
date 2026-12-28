@@ -341,6 +341,33 @@ def test_decimals():
            ("2nd: deal 50 damage", "Secondo: infliggi danni", "it")]
     accepted = [x for x in bad if "different numbers" not in backend.translation_problems(*x)]
     check("ordinals in words: a lost or changed number is still refused (accepted: %s)" % accepted, not accepted)
+    good = [('The note reads "It\'s 8pm somewhere!"', 'La nota dice "Sono le 20:00 da qualche parte!"', "it"),
+            ("Open from 9am to 5:30 PM", "Aperto dalle 9:00 alle 17.30", "it"),
+            ("Meet me at 8 p.m.", "Vediamoci alle 20", "it"),
+            ("Open from 8 to 10pm", "Aperto dalle 20:00 alle 22:00", "it"),
+            ("Open 11-1pm", "Aperto 11:00-13:00", "it"), ("Vediamoci alle 12", "See you at noon", "en"),
+            ("At noon, not at midnight", "Alle 12:00, non a mezzanotte", "it"),
+            ("Open 24/7", "Aperto 24 ore su 24, 7 giorni su 7", "it"),
+            ("Closes at 12am", "Chiude a mezzanotte", "it"), ("Closes at 12:00 AM", "Chiude alle 00:00", "it"),
+            ("Lunch at 12pm", "Pranzo a mezzogiorno", "it"), ("Opens at 8:00", "Apre alle 8", "it"),
+            ("It's 8pm", "Sono le 8:00 di sera", "it"), ("Deal 20 damage at 8pm", "Infliggi 20 danni alle 20:00", "it"),
+            ("8pm, 2nd floor, 1 or more", "Ore 20:00, secondo piano, uno o più", "it"),
+            ("Open until 8:30pm", "Ouvert jusqu'à 20h30", "fr"), ("Open until 8pm", "Bis 20 Uhr geöffnet", "de"),
+            ("Aperto fino alle 20:30", "Open until 8:30 PM", "en"),
+            ("Open until 8pm", "Открыто до 20:00", "ru")]
+    refused = [x for x in good if "different numbers" in backend.translation_problems(*x)]
+    check("times written in another way: '8pm' -> '20:00', 'alle 20', '12am' -> 'mezzanotte' (refused: %s)" % refused,
+          not refused and not corrections.warnings("Open until 8:30pm", "Aperto fino alle 20.30"))
+    bad = [("It's 8pm", "Sono le 8:00", "it"), ("It's 8am", "Sono le 20:00", "it"), ("It's 8pm", "Sono le 21:00", "it"),
+           ("It's 8:30pm", "Sono le 20:00", "it"), ("It's 8pm", "È tardi", "it"),
+           ("Closes at 12am", "Chiude alle 12:00", "it"), ("It's 8am", "It's 8:00 PM", "en"),
+           ("Open from 8 to 10pm", "Aperto dalle 8:00 alle 22:00", "it"), ("Open 24/7", "Aperto 7 giorni", "it"),
+           ("Open 24/7, 7 coins", "Aperto 24 ore su 24", "it"), ("Meet me at noon", "Vediamoci alle 13:00", "it"),
+           ("Deal 20 damage at 8pm", "Infliggi danni alle 20:00", "it"), ("8pm: 20% off", "Sconto del 20%", "it"),
+           ("Heal 8", "Cura 20", "it"), ("I am 8 today", "Oggi compio 20 anni", "it")]
+    accepted = [x for x in bad if "different numbers" not in backend.translation_problems(*x)]
+    check("times written in another way: a different time or a lost number is still refused (accepted: %s)" % accepted,
+          not accepted)
 
 
 # --- web games: key names -----------------------------------------------------------------------------

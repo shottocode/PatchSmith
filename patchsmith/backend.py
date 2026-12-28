@@ -576,6 +576,19 @@ _ORDINALS_IN_WORDS = {
            6: "sext[oa]s?", 7: "s\u00e9tim[oa]s?", 8: "oitav[oa]s?", 9: "non[oa]s?", 10: "d\u00e9cim[oa]s?"},
 }
 _ORDINAL = re.compile(r"(?<![\d.,])(\d+)(?:st|nd|rd|th|\u00b0|\u00ba|\u00aa|er|\u00e8re|e|\u00e8me)(?!\w)", re.I)
+# times: with am/pm ('8pm', '8:30 a.m.'), with the minutes ('20:00', '20h30') or in words; a number alone is not a time
+_NOON = r"\b(?:mezzogiorno|noon|midday|midi|mediod\u00eda|mittags?|meio-dia)\b"
+_MIDNIGHT = r"\b(?:mezzanotte|midnight|minuit|medianoche|mitternacht|meia-noite)\b"
+_TIME = re.compile(r"(?<!\d)(?<!\d[.,:])(?:(1[0-2]|0?[1-9])(?:[:.]([0-5]\d))?\s?([ap])\.?\s?m\b"
+                   r"|([01]?\d|2[0-4])[:h]([0-5]\d)(?![.,:]?\d))|(%s)|%s" % (_NOON, _MIDNIGHT), re.I)
+_TIME_RANGE = re.compile(r"(?<!\d)(?<!\d[.,:])((1[0-2]|0?[1-9])(?:[:.][0-5]\d)?)"
+                         r"(\s?(?:[-\u2013\u2014]|to|and|until|till)\s?)"
+                         r"(?=(1[0-2]|0?[1-9])(?:[:.][0-5]\d)?\s?([ap])\.?\s?m\b)", re.I)
+_DAY_PART = re.compile(r"\b(?:[ap]\.?\s?m|mattin[ao]|pomeriggio|sera|notte|morning|afternoon|evening|night|matin|"
+                       r"apr\u00e8s-midi|soir|nuit|ma\u00f1ana|tarde|noche|morgens?|vormittags?|nachmittags?|abends?|"
+                       r"nachts?|manh\u00e3|noite)\b", re.I)
+_ALWAYS_OPEN = re.compile(r"(?<!\d)24\s?/\s?7(?!\d)")
+_24_OR_7 = re.compile(r"(?<!\d)(?<!\d[.,:])(?:24|7)(?![.,:]?\d|\s?%)")
 
 
 _NUMBER_WORDS = re.compile(r"\b(?:one|two|twice|double|pair|three|thrice|triple|four|five|six|seven|eight|nine|"
@@ -587,8 +600,47 @@ _WORD_VALUE = {"one": 1, "two": 2, "twice": 2, "double": 2, "pair": 2, "three": 
 _LANGUAGE_LETTERS = {"it": set("àèéìíîòóùúÀÈÉÌÍÎÒÓÙÚ")}
 
 
+def _with_half(m):
+    """In a range the first time takes am/pm from the second: '8 to 10pm' -> '8pm to 10pm', '11-1pm' -> '11am-1pm'."""
+    half = m.group(5).lower()
+    if int(m.group(2)) % 12 > int(m.group(4)) % 12:
+        half = "a" if half == "p" else "p"
+    return "%s%sm%s" % (m.group(1), half, m.group(3))
+
+
+def _without_times(text, other):
+    """The two texts without the times of the first that the second has too, even if written in another way: '8pm' ->
+    '20:00', '20.00', '20h', 'alle 20', '8:00 di sera'; '12am' -> 'mezzanotte'; 'noon' -> '12:00'; '8:00' -> 'alle 8'.
+    A time that is not there, or is a different one ('8pm' -> '8:00'), stays."""
+    start = r"(?<!\d)(?<!\d[.,:])"
+    for m in _TIME.finditer(text):
+        hour_12, minutes_12, half, hour_24, minutes_24, noon = m.groups()
+        if hour_12:
+            hour = int(hour_12) % 12 + (12 if half.lower() == "p" else 0)
+        else:
+            hour = int(hour_24) % 24 if hour_24 else 12 if noon else 0
+        minutes = minutes_12 or minutes_24 or "00"
+        with_minutes = r"\s?[:.h]\s?" + minutes
+        hours = "0?%d" % hour if hour else "(?:00?|24)"
+        # not a part of another number, a percentage or a time of the other half of the day
+        end = r"(?![.,:]?\d|\s?%%|\s?%s\.?\s?m\b)" % ("a" if hour >= 12 else "p")
+        forms = [start + hours + with_minutes + end]  # before the hour alone: '20 danni alle 20:00'
+        if hour_12 and _DAY_PART.search(other):
+            forms.append(start + "0?%d" % int(hour_12) + with_minutes + end)
+        if minutes == "00":
+            forms.append(start + hours + end)
+            if hour in (0, 12):
+                forms.insert(0, _NOON if hour else _MIDNIGHT)
+        found = next(filter(None, (re.search(form, other, re.I) for form in forms)), None)
+        if found:  # spaces in their place: the positions of the other times do not change
+            text = text[:m.start()] + " " * len(m.group()) + text[m.end():]
+            other = other[:found.start()] + " " * len(found.group()) + other[found.end():]
+    return text, other
+
+
 def _numbers_in_words(o, t, dest_lang):
-    """True if the difference in numbers between original and translation is explained by numbers written in words:
+    """True if the difference in numbers between original and translation is explained by times written in another way
+    ('8pm' -> '20:00', see _without_times) or by numbers written in words:
     - a digit missing from the translation is there as a word ('1 or more' -> 'uno o piu''), counting only the words
       beyond those that translate words of the original ('twice' -> 'due volte' does not count for a '2');
     - an extra digit in the translation translates a number in words of the original ('restore one' -> 'ripristina
@@ -597,6 +649,11 @@ def _numbers_in_words(o, t, dest_lang):
       '3\u00b0 piano'; not 'Wait 2 minutes' -> 'Aspetta un secondo')."""
     def occurrences(word, text):
         return len(re.findall(r"(?<!\w)(?:%s)(?!\w)" % word, text, re.I)) if word else 0
+    if _ALWAYS_OPEN.search(o) and re.search(r"(?<!\d)24(?!\d)", t):  # '24 ore su 24, 7 giorni su 7'
+        o, t = _ALWAYS_OPEN.sub(" ", o), _24_OR_7.sub(" ", t)
+    o, t = (_TIME_RANGE.sub(_with_half, x) for x in (o, t))
+    o, t = _without_times(o, t)
+    t, o = _without_times(t, o)
     ordinals_o, ordinals_t = (collections.Counter(_ORDINAL.findall(x)) for x in (o, t))
     in_words = collections.Counter(_WORD_VALUE[w.lower()] for w in _NUMBER_WORDS.findall(o))
     articles = len(re.findall(r"\b(?:a|an)\b", o, re.I))  # 'a'/'an' are translated 'un'/'una'
@@ -609,7 +666,7 @@ def _numbers_in_words(o, t, dest_lang):
         if in_words.get(int(number), 0) + ordinal < count:
             return False
     if not missing:
-        return bool(additional)
+        return True
     words = _NUMBERS_IN_WORDS.get(dest_lang.split("-")[0])
     if not words:
         return False
