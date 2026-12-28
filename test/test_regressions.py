@@ -319,6 +319,28 @@ def test_decimals():
               not backend.translation_problems("Speed x2.5 for 10 seconds", "Velocità x2,5 per 10 secondi", "it"))
     check("integers in words: still recognized",
               not backend.translation_problems("You have 1 or more mods", "Hai uno o più mod", "it"))
+    good = [("Happy 2nd anniversary!", "Buon secondo anniversario!", "it"),  # Dokimon: it stayed in English
+            ("1st place", "Prima posizione", "it"), ("The 9th gate", "La nona porta", "it"),
+            ("Third floor", "3° piano", "it"),
+            ("2nd place for 30 seconds", "Secondo posto per 30 secondi", "it"),
+            ("2nd and 3rd round", "Secondo e terzo turno", "it"),
+            ("Happy 2nd anniversary!", "Joyeux deuxième anniversaire !", "fr"),
+            ("Happy 2nd anniversary!", "¡Feliz segundo aniversario!", "es"),
+            ("Happy 2nd anniversary!", "Alles Gute zum zweiten Jubiläum!", "de"),
+            ("Happy 2nd anniversary!", "Feliz segundo aniversário!", "pt"),
+            ("Buon 2° anniversario!", "Happy second anniversary!", "en")]
+    refused = [x for x in good if "different numbers" in backend.translation_problems(*x)]
+    check("ordinals in words: '2nd' -> 'secondo' and the other way round, in every language (refused: %s)" % refused,
+          not refused)
+    bad = [("Happy 2nd anniversary!", "Buon anniversario!", "it"),
+           ("Happy 2nd anniversary!", "Buon terzo anniversario!", "it"),
+           ("2nd place for 30 seconds", "Posto per 30 secondi", "it"),
+           ("Wait a second, then 3", "Aspetta 2 e 3", "it"),
+           ("Wait 2 minutes", "Aspetta un secondo", "it"), ("The 9th gate", "La porta non si apre", "it"),
+           ("The 2nd wait of one second", "L'attesa di un secondo", "it"), ("Wait a second", "Aspetta 2 minuti", "it"),
+           ("2nd: deal 50 damage", "Secondo: infliggi danni", "it")]
+    accepted = [x for x in bad if "different numbers" not in backend.translation_problems(*x)]
+    check("ordinals in words: a lost or changed number is still refused (accepted: %s)" % accepted, not accepted)
 
 
 # --- web games: key names -----------------------------------------------------------------------------

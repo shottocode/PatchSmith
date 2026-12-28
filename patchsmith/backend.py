@@ -559,6 +559,23 @@ _NUMBERS_IN_WORDS = {
     "pt": {2: "dois|duas", 3: "tr\u00eas", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete", 8: "oito", 9: "nove",
            10: "dez"},
 }
+# the same for ordinals ("2nd" -> "secondo"), in all their forms (gender, plural, German cases)
+_ORDINALS_IN_WORDS = {
+    "it": {1: "prim[oaie]", 2: "second[oaie]", 3: "terz[oaie]", 4: "quart[oaie]", 5: "quint[oaie]", 6: "sest[oaie]",
+           7: "settim[oaie]", 8: "ottav[oaie]", 9: "non[oaie]", 10: "decim[oaie]"},
+    "en": {1: "first", 2: "seconds?", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth", 7: "seventh", 8: "eighth",
+           9: "ninth", 10: "tenth"},
+    "fr": {1: "premi(?:er|\u00e8re)s?", 2: "deuxi\u00e8mes?|seconde?s?", 3: "troisi\u00e8mes?", 4: "quatri\u00e8mes?",
+           5: "cinqui\u00e8mes?", 6: "sixi\u00e8mes?", 7: "septi\u00e8mes?", 8: "huiti\u00e8mes?", 9: "neuvi\u00e8mes?",
+           10: "dixi\u00e8mes?"},
+    "es": {1: "primer(?:[oa]s?)?", 2: "segund[oa]s?", 3: "tercer(?:[oa]s?)?", 4: "cuart[oa]s?", 5: "quint[oa]s?",
+           6: "sext[oa]s?", 7: "s\u00e9ptim[oa]s?", 8: "octav[oa]s?", 9: "noven[oa]s?", 10: "d\u00e9cim[oa]s?"},
+    "de": {1: "erste[nrsm]?", 2: "zweite[nrsm]?", 3: "dritte[nrsm]?", 4: "vierte[nrsm]?", 5: "f\u00fcnfte[nrsm]?",
+           6: "sechste[nrsm]?", 7: "sieb(?:en)?te[nrsm]?", 8: "achte[nrsm]?", 9: "neunte[nrsm]?", 10: "zehnte[nrsm]?"},
+    "pt": {1: "primeir[oa]s?", 2: "segund[oa]s?", 3: "terceir[oa]s?", 4: "quart[oa]s?", 5: "quint[oa]s?",
+           6: "sext[oa]s?", 7: "s\u00e9tim[oa]s?", 8: "oitav[oa]s?", 9: "non[oa]s?", 10: "d\u00e9cim[oa]s?"},
+}
+_ORDINAL = re.compile(r"(?<![\d.,])(\d+)(?:st|nd|rd|th|\u00b0|\u00ba|\u00aa|er|\u00e8re|e|\u00e8me)(?!\w)", re.I)
 
 
 _NUMBER_WORDS = re.compile(r"\b(?:one|two|twice|double|pair|three|thrice|triple|four|five|six|seven|eight|nine|"
@@ -575,25 +592,36 @@ def _numbers_in_words(o, t, dest_lang):
     - a digit missing from the translation is there as a word ('1 or more' -> 'uno o piu''), counting only the words
       beyond those that translate words of the original ('twice' -> 'due volte' does not count for a '2');
     - an extra digit in the translation translates a number in words of the original ('restore one' -> 'ripristina
-      1')."""
+      1');
+    - the same for ordinals, only where the digit is one ('2nd anniversary' -> 'secondo anniversario', 'Third floor' ->
+      '3\u00b0 piano'; not 'Wait 2 minutes' -> 'Aspetta un secondo')."""
+    def occurrences(word, text):
+        return len(re.findall(r"(?<!\w)(?:%s)(?!\w)" % word, text, re.I)) if word else 0
+    ordinals_o, ordinals_t = (collections.Counter(_ORDINAL.findall(x)) for x in (o, t))
     in_words = collections.Counter(_WORD_VALUE[w.lower()] for w in _NUMBER_WORDS.findall(o))
     articles = len(re.findall(r"\b(?:a|an)\b", o, re.I))  # 'a'/'an' are translated 'un'/'una'
     no, nt = collections.Counter(_numbers(o)), collections.Counter(_numbers(t))
     missing, additional = no - nt, nt - no
     for number, count in additional.items():
-        if not number.isdigit() or in_words.get(int(number), 0) < count:
+        if not number.isdigit():
+            return False
+        ordinal = min(ordinals_t[number], occurrences(_ORDINALS_IN_WORDS["en"].get(int(number)), o))
+        if in_words.get(int(number), 0) + ordinal < count:
             return False
     if not missing:
         return bool(additional)
     words = _NUMBERS_IN_WORDS.get(dest_lang.split("-")[0])
     if not words:
         return False
+    ordinal_words = _ORDINALS_IN_WORDS[dest_lang.split("-")[0]]
     for number, count in missing.items():
         if not number.isdigit():  # '2.5': no words for decimals
             return False
-        word = words.get(int(number))
-        already = in_words.get(int(number), 0) + (articles if number == "1" else 0)
-        if not word or len(re.findall(r"(?<!\w)(?:%s)(?!\w)" % word, t, re.I)) < count + already:
+        n = int(number)
+        already = in_words.get(n, 0) + (articles if number == "1" else 0)
+        found = max(0, occurrences(words.get(n), t) - already)
+        ordinal = occurrences(ordinal_words.get(n), t) - occurrences(_ORDINALS_IN_WORDS["en"].get(n), o)
+        if found + max(0, min(ordinal, ordinals_o[number])) < count:
             return False
     return True
 
