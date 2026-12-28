@@ -61,14 +61,14 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
   .hero { grid-template-columns: 1.15fr 1fr; align-items: end; }
 }
 
-/* the comparison: left of the line the game is translated. On opening the line crosses the whole screen once, then stops
-   in the middle of the menu, where both languages show */
-@property --x { syntax: "<percentage>"; inherits: true; initial-value: 24%; }
-@keyframes translate-all { from { --x: 0%; } 55%, 68% { --x: 100%; } to { --x: 24%; } }
+/* the comparison: the original on the left of the line, the translation on the right. On opening the line translates the
+   whole screen once, then goes back to where both languages can be read (same number in the pages' slider) */
+@property --x { syntax: "<percentage>"; inherits: true; initial-value: 20%; }
+@keyframes translate-all { from { --x: 100%; } 55%, 68% { --x: 0%; } to { --x: 20%; } }
 .compare { margin: clamp(1.75rem, 4vw, 3rem) 0 0; }
 .screen { animation: translate-all 3s ease-in-out; position: relative; overflow: hidden; border-radius: 8px; border: 1px solid var(--menu); box-shadow: 0 24px 70px #0009; }
 .screen img { width: 100%; aspect-ratio: 16 / 9; }
-.screen .after { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--x)) 0 0); }
+.screen .after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--x)); }
 .line { position: absolute; inset-block: 0; left: var(--x); width: 3px; margin-left: -1.5px; background: var(--amber); box-shadow: 0 0 34px 9px #ffaa3c80; pointer-events: none; }
 .line::after { content: "\2194\FE0E"; position: absolute; top: clamp(.4rem, 1.2vw, .9rem); left: 50%; translate: -50%; display: grid; place-items: center;
   width: clamp(1.7rem, 4vw, 2.75rem); aspect-ratio: 1; border-radius: 6px; background: var(--amber); color: var(--ink); font: 700 clamp(1rem, 2.4vw, 1.4rem)/1 var(--body); }

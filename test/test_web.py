@@ -130,6 +130,10 @@ def main(base):
     with open(os.path.join(output, "style.css"), encoding="utf-8") as f:
         style = f.read()
     check("the style loads nothing", "url(" not in style and "@import" not in style)
+    stops = re.findall(r"initial-value: (\d+)%|to { --x: (\d+)%", style)
+    sliders = {re.search(r'type="range"[^>]* value="(\d+)"', p.text).group(1) for p in pages.values()}
+    stops = {a or b for a, b in stops} | sliders
+    check("comparison: the slider starts where the line stops (%s)" % ", ".join(sorted(stops)), len(stops) == 1)
     tree = xml.etree.ElementTree.parse(os.path.join(output, "sitemap.xml"))
     places = [e.text for e in tree.iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
     check("sitemap: the two pages", places == [build.address(p) for p in build.PAGES.values()])
