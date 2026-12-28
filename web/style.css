@@ -1,17 +1,42 @@
-/* The page lives in the night of Lantern Keeper, the demo game of the pictures: its sky, its hills, its menu.
-   Amber means "translated" or "press here", nothing else. No fonts from other sites. */
+/* The page is a smith's forge: coal, embers, sparks, like the video and the cover on itch.io. The menu is the one of
+   Lantern Keeper, the demo game of the pictures. Amber means "translated" or "press here", nothing else. No fonts from
+   other sites, no pictures loaded from here. */
 :root {
   color-scheme: dark;
-  --sky: #0b1026;
-  --dusk: #2a2756;
-  --hill: #11162d;
-  --panel: #181f40;
-  --rule: #343c6d;
-  --menu: #5b5f9e;
-  --text: #ece8f7;
-  --soft: #b9b8d9;
-  --amber: #ffd27a;
-  --ink: #2b1606;
+  --coal: #120e0d;
+  --soot: #1b1412;
+  --ember: #c4541a;
+  --panel: #2b1e18;
+  --rule: #4a352a;
+  --menu: #8f6042;
+  --text: #faf0e6;
+  --soft: #d6beac;
+  --amber: #ffba54;
+  --ink: #2a1408;
+  --beside:
+    58.9rem -26.2rem 1px 0px #ff9a3c44, -51.8rem -4.2rem 2px 2px #ffc56b96, 54.8rem -10.0rem 1px 1px #ff9a3cbd,
+    -54.4rem -6.0rem 1px 1px #ffb04ae1, 56.5rem -24.8rem 1px 0px #ffb04a75, -47.3rem -10.6rem 1px 0px #ff9a3c9a,
+    41.9rem -15.7rem 1px 0px #ffc56ba8, -45.8rem -14.3rem 2px 2px #ffb04a98, 42.5rem -14.8rem 1px 1px #ff9a3c8b,
+    -57.1rem -9.8rem 1px 1px #ffb04ac9, 56.2rem -18.0rem 1px 0px #ffb04a59, -39.8rem -18.0rem 1px 0px #ffb04a7a,
+    54.0rem -7.8rem 1px 0px #ffc56bad, -47.9rem -9.3rem 2px 2px #ffb04a82, 38.9rem -5.3rem 1px 0px #ffc56bb5,
+    -41.0rem -12.9rem 1px 0px #ffb04aa5, 41.0rem -9.9rem 1px 0px #ffc56b7a, -40.7rem -13.7rem 1px 1px #ffb04a95,
+    46.1rem -8.3rem 2px 2px #ff9a3c7e, -59.9rem -1.8rem 1px 0px #ffc56b89, 47.4rem -7.0rem 1px 1px #ff9a3c73,
+    -57.9rem -27.3rem 1px 0px #ffb04a5d, 59.9rem -4.7rem 1px 1px #ffb04ab3, -47.5rem -10.6rem 1px 0px #ffb04a99,
+    41.6rem -1.4rem 1px 1px #ffc56bae, -46.1rem -9.1rem 2px 2px #ff9a3c9e, 53.0rem -34.6rem 1px 0px #ffb04a34,
+    -54.9rem -13.2rem 1px 1px #ffc56b60, 44.5rem -1.2rem 1px 1px #ffc56b93, -59.0rem -19.1rem 1px 0px #ffb04a7d,
+    53.1rem -34.6rem 1px 0px #ff9a3c33, -45.2rem -34.6rem 1px 0px #ffb04a36, 48.4rem -9.8rem 2px 2px #ffb04a94,
+    -45.1rem -2.0rem 2px 2px #ffb04abe, 40.8rem -2.8rem 1px 0px #ff9a3ca2, -42.3rem -0.9rem 1px 0px #ff9a3c8b;
+  --below:
+    -47.9vw -0.3rem 1px 0px #ff9a3cda, -45.5vw -0.9rem 1px 0px #ffb04ab9, -40.8vw -3.2rem 1px 0px #ff9a3ce4,
+    -38.5vw -0.5rem 2px 2px #ffb04a97, -34.9vw -1.1rem 1px 1px #ffc56bc9, -30.3vw -1.6rem 1px 0px #ffc56bdf,
+    -28.8vw -2.6rem 1px 0px #ffc56bdc, -25.6vw -1.3rem 1px 1px #ffb04ac4, -22.4vw -1.8rem 1px 1px #ff9a3c8f,
+    -19.0vw -2.4rem 1px 1px #ffc56b99, -15.4vw -1.0rem 2px 2px #ffb04ae3, -12.8vw -1.7rem 1px 1px #ffc56bcc,
+    -7.3vw -2.4rem 1px 0px #ffb04aca, -3.8vw -1.8rem 1px 1px #ff9a3c87, -2.4vw -3.1rem 1px 0px #ffb04ab5,
+    1.2vw -2.7rem 2px 2px #ffb04aa4, 4.3vw -1.1rem 1px 0px #ff9a3c80, 7.3vw -1.8rem 1px 1px #ffb04af0,
+    11.3vw -0.8rem 1px 1px #ffb04aa4, 16.1vw -1.7rem 1px 0px #ffb04ade, 17.8vw -3.0rem 2px 2px #ffc56bd0,
+    21.5vw -3.2rem 1px 1px #ffb04a9b, 25.1vw -1.4rem 1px 1px #ff9a3ca1, 27.2vw -1.6rem 1px 0px #ff9a3c81,
+    32.7vw -2.1rem 1px 1px #ffc56bd2, 34.7vw -2.2rem 1px 1px #ff9a3cf1, 39.5vw -2.6rem 1px 0px #ffb04a9a,
+    41.3vw -3.0rem 1px 0px #ffb04ae0, 45.9vw -0.5rem 1px 0px #ff9a3cdb, 49.1vw -3.2rem 1px 1px #ffc56bb7;
   --display: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --game: Consolas, "Cascadia Mono", ui-monospace, "SF Mono", Menlo, "Roboto Mono", monospace;
@@ -19,7 +44,7 @@
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--hill); color: var(--text); font: 1.0625rem/1.6 var(--body); }
+body { margin: 0; background: var(--soot); color: var(--text); font: 1.0625rem/1.6 var(--body); }
 img { display: block; max-width: 100%; height: auto; }
 a { color: var(--amber); text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: 2px; }
@@ -33,9 +58,13 @@ code { font: .92em var(--game); color: var(--text); overflow-wrap: anywhere; }
 .skip { position: absolute; left: 1rem; top: -4rem; z-index: 5; padding: .6rem 1rem; background: var(--amber); color: var(--ink); }
 .skip:focus { top: 1rem; }
 
-/* sky: header and first screen */
-header { background: var(--sky); }
-.sky { background: linear-gradient(var(--sky), #1a2350 62%, var(--dusk)); }
+/* the forge: header and first screen, and again at the end of the page. The sparks fly beside the content (on a narrow
+   screen they are out of sight) and in the empty strip under it, never behind the words */
+header { background: var(--coal); }
+.forge { position: relative; overflow: hidden; background: radial-gradient(ellipse 80% var(--fire, 30rem) at 50% calc(100% + 7rem), var(--ember), #0000), linear-gradient(var(--coal), #2b1a14); }
+.forge::before, .embers::before { content: ""; position: absolute; left: 50%; bottom: 0; width: 2px; height: 2px; border-radius: 50%; box-shadow: var(--beside); }
+.embers::before { box-shadow: var(--below); }
+.embers { height: clamp(4rem, 8vw, 6.5rem); border-bottom: 2px solid; border-image: linear-gradient(90deg, #0000 4%, #ff9a4a 50%, #0000 96%) 1; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.75rem; padding-block: 1.1rem; }
 .name { display: flex; align-items: center; gap: .6rem; margin-right: auto; font: 700 1.3rem var(--display); color: var(--text); text-decoration: none; }
 .name img { width: 2rem; height: 2rem; }
@@ -48,11 +77,11 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
 .lead { max-width: 34rem; font-size: 1.18rem; color: var(--soft); }
 .choices { display: grid; gap: .55rem; margin-top: 1.4rem; max-width: 24rem; }
 .choice { display: block; padding: .7rem 1rem .7rem 2.6rem; border: 2px solid var(--menu); border-radius: 4px; position: relative;
-  background: #141838a6; color: var(--text); font: 1.05rem/1.4 var(--game); text-decoration: none; }
+  background: #120c0ba6; color: var(--text); font: 1.05rem/1.4 var(--game); text-decoration: none; }
 .choice:hover, .choice:focus-visible { border-color: var(--amber); }
-.choice.main { background: var(--amber); border-color: #ffefc0; color: var(--ink); font-weight: 700; }
+.choice.main { background: var(--amber); border-color: #ffe8be; color: var(--ink); font-weight: 700; }
 .choice.main::before { content: "\25B6\FE0E"; position: absolute; left: 1rem; font-size: .85em; line-height: 1.65; }
-.choice.main:hover { background: #ffdf9e; }
+.choice.main:hover { background: #ffcc80; }
 @media (max-width: 30rem) {
   .name { flex-basis: 100%; }
   .bar { row-gap: 0; }
@@ -74,12 +103,11 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
   width: clamp(1.7rem, 4vw, 2.75rem); aspect-ratio: 1; border-radius: 6px; background: var(--amber); color: var(--ink); font: 700 clamp(1rem, 2.4vw, 1.4rem)/1 var(--body); }
 .screen input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
 .screen:focus-within { outline: 3px solid var(--amber); outline-offset: 3px; }
+.compare figcaption { position: relative; } /* above the shadow of the screen */
 .sides { display: flex; justify-content: space-between; gap: 1rem; margin-top: .8rem; font: .95rem var(--game); color: var(--soft); }
 .sides b { color: var(--amber); font-weight: 400; }
 .compare figcaption p { margin-top: .35rem; font-size: .95rem; color: var(--soft); }
 @media (max-width: 30rem) { .screen { margin-inline: -1.25rem; border-inline: 0; border-radius: 0; } }
-.hills { height: clamp(4rem, 9vw, 8rem); margin-top: 1rem;
-  background: radial-gradient(ellipse 48% 78% at 16% 100%, var(--hill) 99%, #0000), radial-gradient(ellipse 72% 100% at 74% 104%, var(--hill) 99%, #0000); }
 
 section { padding-block: clamp(2.75rem, 6vw, 5rem); }
 section > .wrap > p.intro { max-width: 42rem; margin-top: .9rem; color: var(--soft); }
@@ -106,7 +134,7 @@ tbody th { font-size: 1.15rem; color: var(--text); white-space: nowrap; }
 }
 
 /* steps */
-.night { background: #0d1126; }
+.dark { background: var(--coal); }
 .steps { display: grid; gap: 2.5rem clamp(2rem, 5vw, 4rem); margin-top: 2.25rem; }
 .steps ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 1.6rem; align-content: start; }
 .steps li { counter-increment: step; position: relative; padding-left: 3.2rem; color: var(--soft); }
@@ -116,7 +144,7 @@ tbody th { font-size: 1.15rem; color: var(--text); white-space: nowrap; }
 @media (min-width: 60rem) { .steps { grid-template-columns: 1fr 1.25fr; } }
 
 /* a line of dialogue, as in the game */
-.dialogue { position: relative; max-width: 52rem; margin-top: 3.75rem; padding: 1.6rem 1.5rem 1.3rem; border: 3px solid var(--amber); border-radius: 6px; background: #0c0e22; font: 1.05rem/1.6 var(--game); }
+.dialogue { position: relative; max-width: 52rem; margin-top: 3.75rem; padding: 1.6rem 1.5rem 1.3rem; border: 3px solid var(--amber); border-radius: 6px; background: #0e0a09; font: 1.05rem/1.6 var(--game); }
 .dialogue b { position: absolute; top: -1rem; left: 1.1rem; padding: .1rem .7rem; border-radius: 3px; background: var(--amber); color: var(--ink); font-weight: 400; }
 
 /* translators */
@@ -137,8 +165,8 @@ summary:hover { color: var(--amber); }
 details p { padding-bottom: 1.1rem; max-width: 44rem; color: var(--soft); }
 details p + p { margin-top: -.4rem; }
 
-.last { background: linear-gradient(var(--hill), var(--dusk)); }
-footer { padding-block: 2rem 2.5rem; background: var(--sky); font-size: .95rem; color: var(--soft); }
+.last { --fire: 22rem; padding-bottom: 0; }
+footer { padding-block: 2rem 2.5rem; background: var(--coal); font-size: .95rem; color: var(--soft); }
 footer ul { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: 0 0 1.1rem; padding: 0; list-style: none; }
 footer li a { display: inline-block; padding-block: .3rem; }
 footer p { max-width: 52rem; }
