@@ -132,6 +132,11 @@ def main(base):
     with open(os.path.join(output, "style.css"), encoding="utf-8") as f:
         style = f.read()
     check("the style loads nothing", "url(" not in style and "@import" not in style)
+    with open(os.path.join(output, "forge.js"), encoding="utf-8") as f:
+        fire = f.read()
+    check("the moving fire: in both pages, still for whoever asks for less motion, loads nothing",
+          all("forge.js" in p.text for p in pages.values()) and "prefers-reduced-motion: reduce" in fire
+          and not re.search(r"https?:|fetch\(|XMLHttp|import", fire))
     stops = re.findall(r"initial-value: (\d+)%|to { --x: (\d+)%", style)
     sliders = {re.search(r'type="range"[^>]* value="(\d+)"', p.text).group(1) for p in pages.values()}
     stops = {a or b for a, b in stops} | sliders

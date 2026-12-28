@@ -58,12 +58,21 @@ code { font: .92em var(--game); color: var(--text); overflow-wrap: anywhere; }
 .skip { position: absolute; left: 1rem; top: -4rem; z-index: 5; padding: .6rem 1rem; background: var(--amber); color: var(--ink); }
 .skip:focus { top: 1rem; }
 
-/* the forge: header and first screen, and again at the end of the page. The sparks fly beside the content (on a narrow
-   screen they are out of sight) and in the empty strip under it, never behind the words */
+/* the forge: header and first screen, and again at the end of the page. forge.js draws the fire on its canvas; these are
+   the still sparks for whoever does not have it: beside the content (on a narrow screen they are out of sight) and in the
+   empty strip under it, never behind the words */
 header { background: var(--coal); }
 .forge { position: relative; overflow: hidden; background: radial-gradient(ellipse 80% var(--fire, 30rem) at 50% calc(100% + 7rem), var(--ember), #0000), linear-gradient(var(--coal), #2b1a14); }
 .forge::before, .embers::before { content: ""; position: absolute; left: 50%; bottom: 0; width: 2px; height: 2px; border-radius: 50%; box-shadow: var(--beside); }
 .embers::before { box-shadow: var(--below); }
+.forge > canvas { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.forge > .wrap { position: relative; }
+.alive > canvas { display: block; }
+.alive::before, .alive .embers::before { display: none; }
+/* the edge of the anvil where the hammer landed: hot, then it cools down (forge.js) */
+.anvil::after { content: ""; position: absolute; inset: -1px; border: 3px solid #0000; border-radius: inherit; opacity: 0; pointer-events: none;
+  background: radial-gradient(circle 17rem at var(--hit-x, 0%) var(--hit-y, 50%), #fff3d8, #ffb04a 25%, #ff7a2c 55%, #ff7a2c00) border-box;
+  mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0); }
 .embers { height: clamp(4rem, 8vw, 6.5rem); border-bottom: 2px solid; border-image: linear-gradient(90deg, #0000 4%, #ff9a4a 50%, #0000 96%) 1; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.75rem; padding-block: 1.1rem; }
 .name { display: flex; align-items: center; gap: .6rem; margin-right: auto; font: 700 1.3rem var(--display); color: var(--text); text-decoration: none; }
