@@ -99,6 +99,8 @@ def test_page(output, lang, name):
           % (name, len(page.title), len(page.meta["description"])),
           20 < len(page.title) <= 60 and 70 < len(page.meta["description"]) <= 160
           and '<html lang="%s">' % lang in page.text and os.path.isfile(os.path.join(output, picture)))
+    check("%s: Google Search Console's tag (without it the site is no longer verified)" % name,
+          page.meta.get("google-site-verification"))
     check("%s: every picture has its text and its size" % name,
           all("alt" in i and i.get("width") and i.get("height") for i in page.images))
     expected = dict({k: build.address(v) for k, v in build.PAGES.items()}, canonical=build.address(name))
