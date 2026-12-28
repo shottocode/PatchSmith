@@ -128,7 +128,7 @@
       if (Math.random() < .65) {  // the hammer bounces
         taps.push({ in: .19, x: x, y: y, side: side, high: high, on: on });
       }
-      return rand(5.5, 9.5);
+      return rand(4, 7);
     }
 
     function draw(now) {
