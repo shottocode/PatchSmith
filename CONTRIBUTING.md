@@ -40,7 +40,7 @@ python -I smith.py gui
 | `patchsmith/backend.py`, `ollama.py`, `limiter.py` | Translators (local, DeepL, MyMemory, Google) and limits |
 | `patchsmith/text.py`, `characters.py` | What counts as readable text, placeholder protection, letters the game's fonts lack |
 | `patchsmith/checks.py`, `outcome.py` | The after-play check and the outcome of each operation, as shown by the interface |
-| `patchsmith/github.py`, `updater.py`, `update_swap.py` | The notice of a newer version, the **Update** button and the form "How a game went" |
+| `patchsmith/github.py`, `updater.py`, `update_swap.py` | The notice of a newer version and the **Update** button |
 | `patchsmith/gui.py`, `gui_corrections.py`, `ui_language.py` | The window, **Fix translations…** and the interface languages |
 | `web/` | The web page, in English and Italian (`python -I web/build.py <empty-folder>` builds it; GitHub publishes it at every push) |
 | `test/` | The tests (`test_*.py`) and fake games, translators and logs |

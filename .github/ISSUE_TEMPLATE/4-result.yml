@@ -40,16 +40,18 @@ body:
     id: engine
     attributes:
       label: Engine
-      description: Filled in by PatchSmith.
+      description: Optional. PatchSmith writes it in its log.
   - type: input
     id: languages
     attributes:
       label: Languages
+      description: Optional.
       placeholder: "English -> Italian"
   - type: input
     id: version
     attributes:
       label: PatchSmith version
+      description: Optional. It is also in the report.
   - type: checkboxes
     id: rules
     attributes:

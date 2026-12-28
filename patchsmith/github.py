@@ -1,4 +1,4 @@
-"""PatchSmith's page on GitHub: is there a newer version, and the form to tell how a game went.
+"""PatchSmith's page on GitHub: is there a newer version.
 
 - latest_version: once a day, on opening, the window asks GitHub which is the latest release and, if it is newer than
   this one, says so with the "Update" button (gui.py, updater.py). Nothing is downloaded or installed on its own, and
@@ -6,13 +6,10 @@
   ("updates": false in settings.json) or with the environment variable PATCHSMITH_UPDATES=0 (as in the tests: no
   network).
 - latest_release: the same answer with the release's zip (address, size and SHA-256), for "Update".
-- result_page: the address of the form "How a game went", with the game, the engine, the language and the version
-  already filled in. It is only opened in the browser, on request: the user reads it, completes it and sends it.
 """
 import json
 import os
 import re
-import urllib.parse
 import urllib.request
 
 from . import __version__
@@ -22,7 +19,6 @@ REPOSITORY = "https://github.com/shottocode/PatchSmith"
 DOWNLOAD_PAGE = REPOSITORY + "/releases/latest"
 LATEST_API = "https://api.github.com/repos/shottocode/PatchSmith/releases/latest"
 DOWNLOADS = REPOSITORY + "/releases/download/"
-RESULT_FORM = "4-result.yml"  # in .github/ISSUE_TEMPLATE
 MAX_BYTES = 1 << 20  # of GitHub's answer
 MAX_ZIP = 300 * 1024 ** 2
 
@@ -75,11 +71,3 @@ def latest_version(timeout=10):
     """The number of the latest release, for the daily check; None without an answer or if the check is turned off."""
     release = latest_release(timeout) if updates_allowed() else None
     return release["version"] if release else None
-
-
-def result_page(game="", engine="", languages=""):
-    """The address of the form to tell how a game went, with these fields already filled in (their names are the ids of
-    the form's fields)."""
-    fields = {"template": RESULT_FORM, "title": "Result: %s" % game if game else "", "game": game, "engine": engine,
-              "languages": languages, "version": __version__}
-    return "%s/issues/new?%s" % (REPOSITORY, urllib.parse.urlencode({k: v for k, v in fields.items() if v}))

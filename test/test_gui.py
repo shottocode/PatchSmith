@@ -11,8 +11,7 @@ install" with "Install…" and the model suited to the (simulated) graphics card
 copy of the game in another folder that reuses its translations; the "Re-translate" button after the check at
 startup. From step 6: "Fix translations…" (a line fixed in the window and saved: valid translation memory, Reapply on
 its own) and the "Fix translations" button in the end dialog (the rest in test/test_corrections.py).
-Also the notice of a newer version (once a day, turned off and on again), the "Update" button and the "Did it
-work?" one.
+Also the notice of a newer version (once a day, turned off and on again) and the "Update" button.
 Game profile, translation memory and settings go to the PATCHSMITH_DATA folder (test/run_all.py creates a temporary
 one); without it, to "data-gui-test" next to the test game: never among PatchSmith's real data. The settings that
 were already in that folder are put back as they were at the end (even if PATCHSMITH_DATA points to the real data).
@@ -25,7 +24,6 @@ import shutil
 import sys
 import threading
 import time
-import urllib.parse
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -376,37 +374,6 @@ def _trial_update_button():
         os.environ["PATCHSMITH_UPDATES"] = "0"
 
 
-def _trial_result(app, root, folder):
-    """"Did it work?": there after a translation, opens the form filled in, goes away once told, comes back with a new
-    translation."""
-    opened, real_choose, real_open = [], theme.choose, gui.open_page
-    _pump(root, lambda: app.btn_result.winfo_manager())
-    check("after a translation: 'Did it work?' in the window and in the end dialog",
-          app.btn_result.winfo_manager() == "pack" and "Did it work?" in WINDOWS[-1][1])
-    gui.open_page = lambda address: opened.append(address) or True
-    try:
-        app.btn_result.invoke()
-        closed = list(opened)  # (dialog closed without choosing)
-        theme.choose = lambda *a, **k: "open"
-        app.btn_result.invoke()
-    finally:
-        theme.choose, gui.open_page = real_choose, real_open
-    fields = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(opened[0]).query)) if opened else {}
-    print("form:", fields)
-    check("'Did it work?': nothing opens without a yes, then the form with the game, the engine and the languages",
-          closed == [] and len(opened) == 1 and fields.get("game") == os.path.basename(os.path.normpath(folder))
-          and fields.get("languages") == "auto -> Italian" and fields.get("engine")
-          and fields.get("version") == gui.__version__)
-    app._look_for_result()
-    _pump(root, lambda: False, seconds=1)
-    check("'Did it work?': already told, the button is not needed anymore (also after reopening)",
-          not app.btn_result.winfo_manager() and len(json.loads(_read_text(gui._settings()))["told"]) == 1)
-    app._translate()
-    _wait_for(app, root)
-    _pump(root, lambda: app.btn_result.winfo_manager())
-    check("'Did it work?': back after a new translation", app.btn_result.winfo_manager() == "pack")
-
-
 def _trial(folder, reports):
     root = tk.Tk()
     app = gui.App(root)
@@ -443,8 +410,6 @@ def _trial(folder, reports):
     check("log saved to disk (logs/YYYYMMDD-HHMMSS-<game>.log) with the operation and the outcome",
               saved_items and "Analysis and translation" in text and "Done. Start the game" in text
               and "Result: OK" in text and os.path.basename(saved_items[-1])[:8].isdigit())
-
-    _trial_result(app, root, folder)
 
     # a dialog for each outcome, with its title
     app._operation = "translate"
@@ -558,10 +523,6 @@ def _trial(folder, reports):
     app._restore(ask=False)
     _wait_for(app, root)
     check("restore: 'Originals restored' dialog", WINDOWS[-1][0] == "Originals restored")
-    app._told = []
-    app._look_for_result()
-    _pump(root, lambda: not app.btn_result.winfo_manager())
-    check("restore: 'Did it work?' goes away with the translation", not app.btn_result.winfo_manager())
 
     # Create report: zip in the test folder (instead of the Desktop) with the operation's log
     already_present = set(glob.glob(os.path.join(glob.escape(reports), "*.zip")))  # from a previous run

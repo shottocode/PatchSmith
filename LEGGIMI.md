@@ -83,7 +83,6 @@ Lo zip di ogni release lo costruisce GitHub Actions ([.github/workflows/release.
 
 ## Contatti
 
-- **Ha funzionato con il tuo gioco?** Diccelo con il pulsante **Ha funzionato?** o con [questo modulo](https://github.com/shottocode/PatchSmith/issues/new?template=4-result.yml), anche se è andato tutto bene: aiuta chi ha lo stesso gioco.
 - **Problemi o proposte:** apri una segnalazione nelle [Issues](https://github.com/shottocode/PatchSmith/issues), anche in italiano. Allega lo zip di **Crea rapporto**: non contiene la chiave DeepL né l'email.
 - **Domande e idee:** [Discussions](https://github.com/shottocode/PatchSmith/discussions).
 - **Problemi di sicurezza:** in privato, con [Report a vulnerability](https://github.com/shottocode/PatchSmith/security/advisories/new).

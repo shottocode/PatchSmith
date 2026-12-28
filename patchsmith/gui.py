@@ -9,7 +9,7 @@ game...) are checked on their own (checks.py): the result is in the line under t
 "Re-translate" for the lines translated while playing that need redoing).
 Once a day, on opening, GitHub is asked whether a newer version exists (github.py): if so, a line at the bottom says
 it, with the "Update" button (updater.py: PatchSmith closes, its files are replaced and it opens again; from the
-source code, the button of the page to download it from). "Did it work?" opens the form to tell how the game went.
+source code, the button of the page to download it from).
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
@@ -28,7 +28,7 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, auto as automatic, checks, detection, github, outcome as outcomes, icon,
+from . import (__version__, auto as automatic, checks, github, outcome as outcomes, icon,
                interruption, language, report, updater, xunity_service)
 from . import ui_language as ui, legacy, music, project, sounds, theme
 from .backend import verify_translator
@@ -60,7 +60,6 @@ PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": (
                         "SAME_GAME": ("Same game already translated?", "question")}
 _STOPPED = object()  # result of a work stopped with the "Stop" button
 MAX_LOGS = 30  # operation logs kept on disk (the oldest are deleted)
-MAX_TOLD = 500  # games whose result was already told, remembered in the settings
 
 
 def _settings():
@@ -98,21 +97,6 @@ def open_page(address):
         return webbrowser.open(address)
     except (OSError, webbrowser.Error):
         return False
-
-
-def _result_details(folder):
-    """What goes into the form of "Did it work?": the game's name (its folder's), the engine and the languages; key:
-    what remembers that the result of this game was told."""
-    path = automatic.find_profile(folder)
-    profile = {}
-    if path:
-        with open(path, encoding="utf-8") as f:
-            profile = legacy.load(f)
-    name = automatic.game_title(profile.get("game_folder") or folder)
-    codes = [profile.get("source_language"), profile.get("target_language")]
-    return {"key": profile.get("name") or name, "game": name,
-            "engine": profile.get("engine") or detection.detect(folder).get("main_engine") or "",
-            "languages": " -> ".join(language.NAMES.get(c, c) for c in codes) if all(codes) else ""}
 
 
 def logs_folder():
@@ -209,9 +193,6 @@ class App:
         self.updates_on = prefs.get("updates") is not False  # the daily check for a newer version (github.py)
         self._updates_checked = prefs.get("updates_checked")  # the day of the last answer (YYYY-MM-DD)
         self._latest_version = prefs.get("latest_version")  # ... and the version it gave
-        told = prefs.get("told")  # games whose result was already told ("Did it work?"): the button is not needed
-        self._told = [str(n) for n in told] if isinstance(told, list) else []
-        self._result = None  # what goes into the form (see _result_details), if the chosen game has a translation
         self._sound_pending = False  # true at the end of an operation, until the first dialog (_dialog_sound)
         self._forced_sound = None  # the sound to use for the next dialog instead of the one of its type
         theme.ON_SHOW = self._dialog_sound
@@ -335,8 +316,6 @@ class App:
         self.btn_translate.pack(side="left")
         self.btn_fix = ttk.Button(buttons, text="Fix translations…", command=self._fix)
         self.btn_fix.pack(side="left", padx=6)
-        # only with a translation in the chosen game (see _show_result_button)
-        self.btn_result = ttk.Button(buttons, text="Did it work?", command=self._tell_result)
         self.btn_restore = ttk.Button(buttons, text="Restore originals", command=self._restore)
         self.btn_restore.pack(side="right")
         # enabled only while an operation is running: it stops at the first safe point (translations saved)
@@ -346,7 +325,7 @@ class App:
         # disabled while a work is running: never two works at once (nor translator changes halfway)
         self.buttons = [self.btn_translate, self.btn_fix, self.btn_restore,
                          self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
-                         self.btn_retranslate, self.btn_result]
+                         self.btn_retranslate]
 
         # progress bar: visible only while an operation is running
         self.bar = ttk.Progressbar(frame, mode="indeterminate")
@@ -606,7 +585,7 @@ class App:
                 "deepl_key": self.deepl_key, "email_mymemory": self.email_mymemory,
                 "local_model": self._model_key(), "interface": getattr(self, "ui_lang", ui.current()),
                 "updates": self.updates_on, "updates_checked": self._updates_checked,
-                "latest_version": self._latest_version, "told": self._told[-MAX_TOLD:]}
+                "latest_version": self._latest_version}
         try:
             os.makedirs(os.path.dirname(_settings()), exist_ok=True)
             with open(_settings(), "w", encoding="utf-8") as f:
@@ -861,8 +840,6 @@ class App:
                     self._finish_verify(*value_)
                 elif kind == "update":
                     self._finish_updates(value_)
-                elif kind == "result":
-                    self._show_result_button(*value_)
         except queue.Empty:
             pass
         finally:  # even if an end-of-operation dialog fails, the window keeps reading the queue
@@ -955,8 +932,6 @@ class App:
         for b in self.buttons:
             b.state(["!disabled"])
         operation = self._operation
-        if operation not in outcomes.OUTSIDE_GAME:  # translated or put back: "Did it work?" appears or goes away
-            self._look_for_result(is_new=operation == "translate" and isinstance(result, Outcome) and result.written)
         then = None  # the operation that was waiting for the local translator's installation (only if it succeeded)
         if operation == "install":
             then, self._then = self._then, None
@@ -1269,7 +1244,6 @@ class App:
         choice = filedialog.askdirectory(title="Game folder", initialdir=self.folder.get() or None)
         if choice:
             self.folder.set(os.path.normpath(choice))
-            self._look_for_result()
 
     def _preflight(self, operation, repeat, backend=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
@@ -1425,7 +1399,6 @@ class App:
             self.tail.put(("checks", found))
 
         threading.Thread(target=search, daemon=True).start()
-        self._look_for_result()
 
     def _start_initial_check(self, found, window_open=False):
         modal_open = bool(found) and not self._busy() and bool(str(self.root.tk.call("grab", "current")))
@@ -1717,54 +1690,6 @@ class App:
     def _open_address(self, address):
         if not open_page(address):  # no browser: the address can be copied from the log
             self._log("I couldn't open the browser. The address is: %s" % address)
-
-    # --- "Did it work?" ----------------------------------------------------------------------------
-
-    def _look_for_result(self, is_new=False):
-        """Looks (in the background: it reads the game's folder) whether the chosen game has a translation to tell
-        about. is_new: just translated, so its result can be told again."""
-        folder = self.folder.get().strip().strip('"')
-
-        def search():
-            try:
-                details = _result_details(folder) if folder and os.path.isdir(folder) and \
-                    automatic.translation_in_game(folder) else None
-            except Exception as e:  # noqa: BLE001 - only a button: it must never disturb the window
-                self._write_log("(result to tell: %s: %s)" % (type(e).__name__, e))
-                details = None
-            self.tail.put(("result", (folder, details, is_new)))
-
-        threading.Thread(target=search, daemon=True).start()
-
-    def _show_result_button(self, folder, details, is_new):
-        if folder != self.folder.get().strip().strip('"'):  # another game was chosen in the meantime
-            return
-        if is_new and details:
-            self._told = [n for n in self._told if n != details["key"]]
-        self._result = details
-        if details and details["key"] not in self._told:
-            self.btn_result.pack(side="left", after=self.btn_fix)
-        else:
-            self.btn_result.pack_forget()
-
-    def _tell_result(self):
-        """The "Did it work?" button: explains what happens, then opens the form on GitHub, already filled in."""
-        details = self._result
-        choice = theme.choose(
-            self.root, self.colors, "Did it work?",
-            "Tell us how %s went: knowing which games work is as useful as knowing which ones don't.\n\nA page of "
-            "PatchSmith on GitHub opens in the browser, with the game, the engine, the languages and the version "
-            "already filled in: choose the result and send it from there. You need a free GitHub account, and what you "
-            "write is public.\n\nIf something went wrong, create a report first and attach it to the page."
-            % details["game"],
-            [("Open the page", "open"), ("Create report", "create_report"), ("Cancel", None)], "question")
-        if choice == "create_report":
-            self._create_report()
-        elif choice == "open":
-            self._open_address(github.result_page(details["game"], details["engine"], details["languages"]))
-            self._told = [n for n in self._told if n != details["key"]] + [details["key"]]
-            self.btn_result.pack_forget()
-            self._save_settings()
 
     # --- fix translations (gui_corrections.py) ---------------------------------------------------------------
 

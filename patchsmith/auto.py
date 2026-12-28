@@ -1536,16 +1536,6 @@ def installed_translation(folder):
         return False
 
 
-def translation_in_game(folder):
-    """True if there is a translation of PatchSmith's to try in the game, for every engine (also Godot and the web games
-    translated while playing, which add files without changing the game's)."""
-    try:
-        return installed_translation(folder) or adapter_godot.manifest_present(folder) or \
-            adapter_web_live.installed(folder)
-    except (OSError, ValueError):
-        return False
-
-
 def restore(folder, log=print, outcome=None):
     """Puts back the originals of all the modified files, even without a game profile; the game's language last.
     With the game open it touches nothing (files in use cannot be put back and the game would rewrite its

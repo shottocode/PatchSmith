@@ -83,7 +83,6 @@ The zip of each release is built by GitHub Actions ([.github/workflows/release.y
 
 ## Contact
 
-- **Did it work on your game?** Tell us with the **Did it work?** button or [this form](https://github.com/shottocode/PatchSmith/issues/new?template=4-result.yml), also when everything went well: it helps those who have the same game.
 - **Problems or suggestions:** open an [issue](https://github.com/shottocode/PatchSmith/issues), in English or Italian. Attach the **Create report** zip: it does not contain your DeepL key or email.
 - **Questions and ideas:** [Discussions](https://github.com/shottocode/PatchSmith/discussions).
 - **Security problems:** privately, with [Report a vulnerability](https://github.com/shottocode/PatchSmith/security/advisories/new).

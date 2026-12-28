@@ -1,11 +1,10 @@
-"""PatchSmith's page on GitHub (github.py): newer version, form to tell how a game went, download links.
+"""PatchSmith's page on GitHub (github.py): newer version, download links.
 
 Usage: python -I test/test_github.py <test_folder_that_does_not_exist>
 - comparison of the versions (0.10 is newer than 0.9, damaged numbers never are);
 - the latest version, asked to a fake GitHub on this PC: the right answer, answers that are not a version, errors, no
   connection; with PATCHSMITH_UPDATES=0 nothing is asked, and nothing about the user is in the request;
 - the zip of the latest release for "Update": only the right name, from PatchSmith's page, with size and SHA-256;
-- the address of the form: the fields it fills in are those of .github/ISSUE_TEMPLATE/4-result.yml;
 - README, LEGGIMI and CHANGELOG are about the current version, with the right link to its zip.
 """
 import http.server
@@ -14,7 +13,6 @@ import os
 import re
 import sys
 import threading
-import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -111,23 +109,6 @@ def test_latest():
             os.environ["PATCHSMITH_UPDATES"] = before
 
 
-def test_form():
-    address = github.result_page("Pippo & Co. 100% #1", "unity", "English -> Italian")
-    parts = urllib.parse.urlsplit(address)
-    fields = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
-    check("form: address of a new issue with the fields filled in, also with special characters in the name",
-          address.startswith(github.REPOSITORY + "/issues/new?") and not parts.fragment and fields == {
-              "template": "4-result.yml", "title": "Result: Pippo & Co. 100% #1", "game": "Pippo & Co. 100% #1",
-              "engine": "unity", "languages": "English -> Italian", "version": __version__})
-    check("form: without the game's data only the version is filled in",
-          set(urllib.parse.parse_qs(urllib.parse.urlsplit(github.result_page()).query)) == {"template", "version"})
-    path = os.path.join(ROOT, ".github", "ISSUE_TEMPLATE", github.RESULT_FORM)
-    with open(path, encoding="utf-8") as f:
-        ids = set(re.findall(r"^    id: (\w+)\s*$", f.read(), re.M))
-    check("form: the fields filled in are in the form (%s)" % ", ".join(sorted(ids)),
-          set(fields) - {"template", "title"} <= ids)
-
-
 def test_documents():
     link = "%s/releases/download/v%s/PatchSmith-%s-windows.zip" % (github.REPOSITORY, __version__, __version__)
     for name in ("README.md", "LEGGIMI.md"):
@@ -146,7 +127,6 @@ def main(base):
     os.makedirs(base, exist_ok=True)
     test_versions()
     test_latest()
-    test_form()
     test_documents()
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d of %d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
