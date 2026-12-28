@@ -1,10 +1,10 @@
-# PatchSmith (v0.2.2)
+# PatchSmith (v0.2.3)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.2.2 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.2/PatchSmith-0.2.2-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.2.3 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -20,7 +20,7 @@ Solo per Windows. L'interfaccia è in italiano e in inglese (si cambia con la ba
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.2.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.2/PatchSmith-0.2.2-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.2.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile).
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.

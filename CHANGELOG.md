@@ -2,6 +2,10 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.2.3
+
+- The "Did it work?" button is gone, and so is the request to tell how the game went at the end of a translation: PatchSmith does its job without asking you for anything.
+
 ## 0.2.2
 
 - Local translator: right translations are no longer thrown away because they write a number in another way. Ordinals ("2nd" → "secondo") and times ("8pm" → "20:00", "8 to 10pm", noon, midnight, "24/7") are now recognized; a number or a time that really changed is still refused.
