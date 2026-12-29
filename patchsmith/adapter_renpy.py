@@ -1,0 +1,1780 @@
+"""Ren'Py adapter: the translation is added as new script files, with the engine's own "translate ... strings" blocks.
+
+The game is not touched. PatchSmith reads the texts from the game's scripts (.rpyc, or .rpy, loose or inside standard
+.rpa archives) and from the engine's menus (renpy/common), and adds the folder <game>/game/patchsmith with:
+- patchsmith_texts_01.rpy, 02...: "translate patchsmith_it strings:" with the pairs old -> new. Ren'Py looks for every
+  text it is about to show (dialogues, choices, menus) among these pairs, in every version from 6.18 on;
+- patchsmith_start.rpy: at startup it shows those pairs in place of the game's original language. The language saved by
+  the player and the game's language menu are not touched: the other languages stay as they are, and choosing the
+  original one shows the translation.
+Everything is listed with its fingerprint in patchsmith-renpy.json; "Restore originals" removes the files, and the
+.rpyc files Ren'Py compiles from them at the first start.
+
+How the files are read:
+- a .rpyc and the index of a .rpa are Python "pickles": data that, read the ordinary way, can run any program. Here they
+  go through a restricted reader that knows only the names of Ren'Py's own classes, replaces them with empty containers
+  and refuses everything else;
+- a .rpyc is the exact script the game runs, so it is preferred to the .rpy when it was made from it (fingerprint at the
+  end of the file) or when there is no .rpy; a .rpy changed afterwards is read directly, as Ren'Py does;
+- archives with a format of their own and encrypted scripts are a protection chosen by the developers: they are not
+  opened.
+"""
+import ast
+import collections
+import datetime
+import glob
+import hashlib
+import io
+import json
+import os
+import pickle
+import re
+import struct
+import warnings
+import zlib
+
+from . import language, legacy
+from .adapter_csv import column_language
+from .adapter_webjson import write_atomic
+from .characters import Filter, adapt_chars, undrawable
+from .font_unity import ttf_chars
+from .text import DETAIL
+
+MANIFEST = "patchsmith-renpy.json"  # in the game's folder, next to the executable
+FOLDER = "patchsmith"  # inside the scripts' folder (not in tl/: see config.defer_tl_scripts, off by default)
+START_FILE = "patchsmith_start.rpy"
+TEXTS_FILE = "patchsmith_texts_%02d.rpy"
+HEADER = '# Added by PatchSmith: "Restore originals" in PatchSmith removes this folder.'
+MIN_VERSION = (6, 18)  # the oldest engine whose source was checked for "translate ... strings"
+MAX_SCRIPT = 64 * 1024 * 1024  # a script, compressed or not
+MAX_INDEX = 64 * 1024 * 1024  # the index of an archive
+MAX_FONT = 64 * 1024 * 1024
+MAX_OBJECTS = 4_000_000  # objects in a single script (a real one has about one every 30 bytes)
+MAX_COPIED = 64 * 1024 * 1024  # elements copied while the containers of a pickle are built again
+MAX_NAMES = 20_000  # different class names in a single pickle
+MAX_LINE = 60_000  # Ren'Py refuses logical lines over 65536 characters
+PAIRS_PER_FILE = 1500
+OFFICIAL_SHARE = 0.25  # a language is an official translation from this share of the dialogues on
+
+
+class RenpyError(Exception):
+    """A script or an archive that cannot be read. The message is for the player."""
+
+
+class ProtectedError(RenpyError):
+    """An archive or a script in a format of its own (modified engine, encryption): it is not opened."""
+
+
+UNEXPECTED = "unexpected data"
+TOO_MUCH = "too much data"
+OWN_ARCHIVE = "archive in a format of its own"
+OWN_SCRIPT = "encrypted or damaged script"
+BAD_CODES = "a variable, a value or a tag of the original ([name], {b}) is missing or out of place"
+NOT_READABLE = "The translation file would not be readable by the game: I haven't added anything."
+
+
+# --- pickle: restricted reader ---------------------------------------------------------------------------------------
+
+class _Stub:
+    """An empty container in place of one of Ren'Py's objects: it keeps what the file says about it and does nothing.
+    'module' and 'name' tell which class it stands for."""
+    __slots__ = ("args", "state", "content")
+    module = name = ""
+    registry = None  # the objects of this file, in the order they were created (the order of the script)
+
+    def __new__(cls, *args, **_kwargs):
+        o = object.__new__(cls)
+        o.args, o.state, o.content = args, None, None
+        cls.registry.append(o)
+        if len(cls.registry) > MAX_OBJECTS:
+            raise pickle.UnpicklingError(TOO_MUCH)
+        return o
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def __setstate__(self, state):
+        self.state = state
+
+    def _more(self, value):
+        if self.content is None:
+            self.content = []
+        self.content.append(value)
+
+    append = add = _more
+
+    def extend(self, values):
+        self._more(list(values))
+
+    def __setitem__(self, key, value):
+        self._more((key, value))
+
+
+class _Text:
+    """In place of str/unicode as a class (the base of Ren'Py's PyExpr in the oldest pickles)."""
+    __slots__ = ()
+
+    def __new__(cls, value="", *_args):
+        if not isinstance(value, str):
+            raise pickle.UnpicklingError(UNEXPECTED)
+        return value
+
+    def __setstate__(self, state):
+        raise pickle.UnpicklingError(UNEXPECTED)
+
+
+class _Encode(_Text):
+    """In place of _codecs.encode: how Python 3 writes bytes in a protocol 2 pickle."""
+    __slots__ = ()
+
+    def __new__(cls, value="", encoding="latin1", *_args):
+        if not isinstance(value, str) or encoding not in ("latin1", "latin-1", "utf-8"):
+            raise pickle.UnpicklingError(UNEXPECTED)
+        return value.encode(encoding)
+
+
+class _Bytes(_Text):
+    """In place of bytes: how Python 3 writes the empty ones in a protocol 2 pickle (with a number it would make as many
+    zeros)."""
+    __slots__ = ()
+
+    def __new__(cls, *args):
+        if args:
+            raise pickle.UnpicklingError(UNEXPECTED)
+        return b""
+
+
+class _Rebuild(_Text):
+    """In place of copy_reg._reconstructor: how old pickles create the objects."""
+    __slots__ = ()
+
+    def __new__(cls, kind=None, _base=None, state=None, *_args):
+        if not (isinstance(kind, type) and issubclass(kind, _Stub)):
+            raise pickle.UnpicklingError(UNEXPECTED)
+        return kind() if state is None else kind(state)
+
+
+# the only names, besides Ren'Py's own, that its scripts and archives need: containers without side effects
+_ALLOWED = {
+    "set": set, "frozenset": frozenset, "object": object, "list": list, "dict": dict, "tuple": tuple,
+    "str": _Text, "unicode": _Text, "bytes": _Bytes,
+}
+_ALLOWED_NAMES = {(m, n): v for m in ("__builtin__", "builtins") for n, v in _ALLOWED.items()}
+_ALLOWED_NAMES.update({
+    ("collections", "OrderedDict"): collections.OrderedDict,
+    ("collections", "defaultdict"): collections.defaultdict,
+    ("_codecs", "encode"): _Encode,
+    ("copy_reg", "_reconstructor"): _Rebuild, ("copyreg", "_reconstructor"): _Rebuild,
+})
+
+
+# the operations of a pickle: those with a fixed length, many at a time ("r" and "p" only with a number under 16
+# millions: they make a list as long as it), those followed by lines, and those that say how long they are
+_SHORT = re.compile(rb"(?:[()012NQRabdelostu}\]\x81\x85-\x89\x8f-\x94\x97\x98]|[Khq\x80\x82].|[M\x83]..|[Jj\x84].{4}"
+                    rb"|r...\0|[G\x95].{8}|p\d{1,7}\n){1,500}", re.S)
+_LINES = {b"F": 1, b"I": 1, b"L": 1, b"P": 1, b"S": 1, b"V": 1, b"g": 1, b"c": 2, b"i": 2}
+_SIZED = {b"C": 1, b"U": 1, b"\x8a": 1, b"\x8c": 1, b"B": 4, b"T": 4, b"X": 4, b"\x8b": 4, b"\x8d": 8, b"\x8e": 8,
+          b"\x96": 8}
+_MAKERS = b"()]}dlotR\x81\x85\x86\x87\x8f\x91\x92"  # the operations that create an object
+
+
+def _look_over(data):
+    """RenpyError if a pickle would take far more memory than its size: ten bytes are enough to ask for 32 GB, and the
+    ordinary reader takes them before saying anything. Nothing is read here: only the operations are counted."""
+    pos = made = 0
+    while True:
+        m = _SHORT.match(data, pos)
+        if m:
+            made += len(m.group(0)) - len(m.group(0).translate(None, _MAKERS))
+            if made > MAX_OBJECTS:
+                raise RenpyError(TOO_MUCH)
+            pos = m.end()
+            continue
+        operation = data[pos:pos + 1]
+        if operation == b".":  # the end: what follows is never read
+            return
+        if operation in _SIZED:
+            digits = _SIZED[operation]
+            pos += 1 + digits + int.from_bytes(data[pos + 1:pos + 1 + digits], "little")
+            if pos > len(data):
+                raise RenpyError(UNEXPECTED)
+        elif operation in _LINES:
+            for _ in range(_LINES[operation]):
+                pos = data.find(b"\n", pos + 1)
+                if pos < 0:
+                    raise RenpyError(UNEXPECTED)
+            pos += 1
+        else:
+            raise RenpyError(UNEXPECTED)
+
+
+class _Unpickler(pickle.Unpickler):
+    """Never the plain pickle.load: no name of the file becomes a real function or class of the computer."""
+
+    def __init__(self, data, encoding, scripts):
+        super().__init__(io.BytesIO(data), fix_imports=False, encoding=encoding,
+                         errors="surrogateescape" if encoding == "utf-8" else "strict")
+        self.scripts, self.objects, self.classes, self.copied = scripts, [], {}, 0
+
+    def _counted(self, kind):
+        """In place of set, list...: the same container, but the elements copied into all of them have a limit (a few
+        bytes can ask for another copy of a long list)."""
+        def make(_cls, *args):
+            self.copied += sum(len(a) for a in args if hasattr(a, "__len__"))
+            if self.copied > MAX_COPIED:
+                raise pickle.UnpicklingError(TOO_MUCH)
+            return kind(*args)
+        return type("_Counted", (_Text,), {"__slots__": (), "__new__": make})
+
+    def find_class(self, module, name):
+        if (module, name) in _ALLOWED_NAMES:
+            kind = _ALLOWED_NAMES[module, name]
+            if issubclass(kind, _Text) or kind is object:
+                return kind
+            if kind not in self.classes:
+                self.classes[kind] = self._counted(kind)
+            return self.classes[kind]
+        # Ren'Py's classes, and those a game defines in its scripts ("store"): only as empty containers
+        if self.scripts and module.split(".")[0] in ("renpy", "store", "_ast"):
+            kind = self.classes.get((module, name))
+            if kind is None:
+                if len(self.classes) >= MAX_NAMES:
+                    raise pickle.UnpicklingError(TOO_MUCH)
+                kind = type("_Stub", (_Stub,), {"__slots__": (), "module": module, "name": name,
+                                               "registry": self.objects})
+                self.classes[module, name] = kind
+            return kind
+        raise pickle.UnpicklingError("%s.%s" % (module[:60], name[:60]))
+
+    def persistent_load(self, pid):
+        raise pickle.UnpicklingError(UNEXPECTED)
+
+
+def safe_load(data, scripts=True, encoding="utf-8"):
+    """(content, objects in order) of a pickle, read by the restricted reader. RenpyError if it holds anything else
+    than data and Ren'Py's own classes. scripts=False: only plain data (the index of an archive)."""
+    _look_over(data)
+    reader = _Unpickler(data, encoding, scripts)
+    try:
+        return reader.load(), reader.objects
+    except (pickle.PickleError, ArithmeticError, AttributeError, EOFError, ImportError, LookupError, MemoryError,
+            RecursionError, TypeError, ValueError, struct.error) as e:
+        raise RenpyError("%s (%s)" % (UNEXPECTED, str(e)[:120] or type(e).__name__)) from None
+
+
+def _inflate(data, limit):
+    """zlib.decompress with a limit on the result."""
+    d = zlib.decompressobj()
+    try:
+        output = d.decompress(data, limit + 1)
+    except zlib.error as e:
+        raise RenpyError("%s (%s)" % (UNEXPECTED, e)) from None
+    if len(output) > limit:
+        raise RenpyError(TOO_MUCH)
+    if not d.eof:
+        raise RenpyError(UNEXPECTED)
+    return output
+
+
+def _fields(o):
+    """The attributes of an object: its state is a dictionary, or (dictionary or None, dictionary of the slots)."""
+    state = o.state
+    if isinstance(state, dict):
+        return state
+    if isinstance(state, tuple) and len(state) == 2 and all(x is None or isinstance(x, dict) for x in state):
+        if state[0] and state[1]:
+            return dict(state[0], **{k: v for k, v in state[1].items() if isinstance(k, str)})
+        return state[1] or state[0] or {}
+    return {}
+
+
+# --- archives (.rpa) -------------------------------------------------------------------------------------------------
+
+class Archive:
+    """An .rpa archive in one of the two formats written by Ren'Py. In 3.0 the numbers of the index are combined with
+    a key written in clear in the header: every Ren'Py game reads it this way. Anything else is refused."""
+
+    def __init__(self, path):
+        self.path, self.index = path, {}
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(40)
+            m = re.match(rb"RPA-3\.0 ([0-9a-fA-F]{16}) ([0-9a-fA-F]{8})\s", head)
+            old = re.match(rb"RPA-2\.0 ([0-9a-fA-F]{16})\s", head)
+            if not m and not old:
+                raise ProtectedError(OWN_ARCHIVE)
+            offset, key = int((m or old).group(1), 16), int(m.group(2), 16) if m else 0
+            if not 0 < offset < size or size - offset > MAX_INDEX:
+                raise ProtectedError(OWN_ARCHIVE)
+            f.seek(offset)
+            data = f.read(MAX_INDEX + 1)
+        try:
+            index, _ = safe_load(_inflate(data, MAX_INDEX), scripts=False, encoding="latin-1")
+        except RenpyError as e:
+            raise ProtectedError(OWN_ARCHIVE) from e
+        if not isinstance(index, dict):
+            raise ProtectedError(OWN_ARCHIVE)
+        for name, pieces in index.items():
+            output = []
+            for p in pieces if isinstance(pieces, list) else [None]:
+                if not isinstance(p, tuple) or len(p) not in (2, 3) or not all(type(n) is int for n in p[:2]):
+                    raise ProtectedError(OWN_ARCHIVE)
+                start = p[2] if len(p) == 3 and p[2] else b""
+                start = start.encode("latin-1", "replace") if isinstance(start, str) else start
+                a, n = p[0] ^ key, p[1] ^ key
+                if not isinstance(start, bytes) or a < 0 or n < 0 or a + n > size:
+                    raise ProtectedError(OWN_ARCHIVE)
+                output.append((a, n, start))
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", "replace")
+            if isinstance(name, str):
+                self.index[name.replace("\\", "/")] = output
+
+    def read(self, name, limit=MAX_SCRIPT):
+        output = []
+        with open(self.path, "rb") as f:
+            for offset, size, start in self.index[name]:
+                limit -= size + len(start)
+                if limit < 0:
+                    raise RenpyError(TOO_MUCH)
+                f.seek(offset)
+                output.append(start + f.read(size))
+        return b"".join(output)
+
+
+# --- the game --------------------------------------------------------------------------------------------------------
+
+def _script_folder(root):
+    """The folder with the game's scripts (usually "game"), searched like the engine: from the executable's name."""
+    names = []
+    for exe in sorted(glob.glob(os.path.join(glob.escape(root), "*.exe"))):
+        base = re.sub(r"-32$", "", os.path.splitext(os.path.basename(exe))[0])
+        names += [base] + [base[m.end():] for m in re.finditer(r"[ _]", base)]
+    for name in list(dict.fromkeys(n for n in names if n)) + ["game", "data"]:
+        path = os.path.join(root, name)
+        if name.lower() not in ("renpy", "lib") and os.path.isdir(path) and _has_scripts(path):
+            return path
+    return None
+
+
+def _has_scripts(folder):
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (root == folder and d == FOLDER)]
+        if any(f.lower().endswith((".rpy", ".rpyc", ".rpa")) for f in files):
+            return True
+    return False
+
+
+def _is_game(folder):
+    return os.path.isdir(os.path.join(folder, "renpy", "common")) and _script_folder(folder) is not None
+
+
+def find_games(folder):
+    """The Ren'Py games of the folder: the folders with the executable, "renpy" and the scripts' folder next to each
+    other. Also from inside the game (game/), and from up to two folders above. The copy for macOS (*.app) does not
+    count."""
+    folder = os.path.abspath(folder)
+    if _is_game(folder):
+        return [folder]
+    above = os.path.dirname(folder)
+    if above != folder and _is_game(above) and (
+            os.path.normcase(_script_folder(above)) == os.path.normcase(folder)
+            or os.path.basename(folder).lower() == "renpy"):
+        return [above]
+    output, level = [], [folder]
+    for _ in range(2):
+        below = []
+        for d in level:
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            below += [os.path.join(d, n) for n in names if not n.startswith(".") and not n.lower().endswith(".app")
+                      and n.lower() not in ("lib", "renpy") and os.path.isdir(os.path.join(d, n))]
+        output += [d for d in below if _is_game(d)]
+        level = [d for d in below if d not in output]
+    return output
+
+
+def _read_text(path, limit=200_000):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def engine_version(root, scripts=None):
+    """The version of the game's Ren'Py as a tuple (8, 3, 7), or None if no file says it."""
+    engine = os.path.join(root, "renpy")
+    m = re.search(r"^version\s*=\s*u?['\"](\d+)\.(\d+)(?:\.(\d+))?", _read_text(os.path.join(engine, "vc_version.py")),
+                  re.M)
+    if not m:  # (7.5 and 8.0 have both numbers in the same file, for the two versions of Python)
+        found = list(re.finditer(r"^\s*version_tuple\s*=\s*\w*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)",
+                                 _read_text(os.path.join(engine, "__init__.py")), re.M))
+        python3 = glob.glob(os.path.join(glob.escape(root), "lib", "py3-*"))
+        m = found[-1 if python3 else 0] if found else None
+    if not m and scripts:
+        m = re.match(r"\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", _read_text(os.path.join(scripts, "script_version.txt")))
+    if not m:  # written by the engine itself the last time the game was started
+        m = re.search(r"^Ren'Py (\d+)\.(\d+)\.(\d+)", _read_text(os.path.join(root, "log.txt")), re.M)
+    return tuple(int(n or 0) for n in m.groups()) if m else None
+
+
+def _loose_files(scripts):
+    """{path relative to the scripts' folder: whole path} of the files the engine sees there, without PatchSmith's."""
+    output = {}
+    for base, dirs, files in os.walk(scripts):
+        rel = os.path.relpath(base, scripts).replace(os.sep, "/")
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (
+            rel == "." and d.lower() in (FOLDER, "cache", "saves")))
+        for f in files:
+            if not f.startswith("."):
+                output[f if rel == "." else rel + "/" + f] = os.path.join(base, f)
+    return output
+
+
+def _sources(loose):
+    """{file: size} of the scripts and archives the game runs: they change when the game is updated. The .rpyc that has
+    its .rpy is not there (the engine makes it again by itself)."""
+    names, output = {n.lower() for n in loose}, {}
+    for name, path in loose.items():
+        low = name.lower()
+        if low.endswith((".rpa", ".rpy", ".rpym", "_ren.py")) or (
+                low.endswith((".rpyc", ".rpymc")) and low[:-1] not in names and low[:-5] + "_ren.py" not in names):
+            try:
+                output[name] = os.path.getsize(path)
+            except OSError:
+                continue
+    return output
+
+
+class Game:
+    """A Ren'Py game: its folder, its scripts (loose and in the archives) and what could not be read."""
+
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        self.scripts = _script_folder(self.root)
+        if self.scripts is None:
+            raise RenpyError("There are no Ren'Py scripts in this folder.")
+        self.version = engine_version(self.root, self.scripts)
+        self.loose = _loose_files(self.scripts)
+        self.archives, self.refused = [], []  # refused: [(name, reason)]
+        for name in sorted(n for n in self.loose if "/" not in n and n.lower().endswith((".rpa", ".rpi"))):
+            if name.lower().endswith(".rpi"):  # the index of the archives of 2009 (version 1)
+                self.refused.append((name, OWN_ARCHIVE))
+                continue
+            try:
+                self.archives.append(Archive(self.loose[name]))
+            except ProtectedError as e:
+                self.refused.append((name, str(e)))
+        # like the engine: a loose file comes before the archives, and the last archive before the others
+        self.packed = {}
+        for a in self.archives:
+            for name in a.index:
+                self.packed[name] = a
+        self._lower = {}
+        for name in list(self.packed) + list(self.loose):
+            self._lower[name.lower()] = name
+
+    def read(self, name, limit=MAX_SCRIPT):
+        """The bytes of a file of the game (as the engine sees it), None if missing."""
+        name = self._lower.get(name.replace("\\", "/").lower())
+        if name is None:
+            return None
+        if name in self.loose:
+            if os.path.getsize(self.loose[name]) > limit:
+                raise RenpyError(TOO_MUCH)
+            with open(self.loose[name], "rb") as f:
+                return f.read()
+        return self.packed[name].read(name, limit)
+
+    def languages(self):
+        """{folder of tl/: language code or None} of the translations inside the game, without the empty ones."""
+        output = {}
+        for name in list(self.packed) + list(self.loose):
+            m = re.match(r"tl/([^/]+)/.+\.rpym?c?$", name, re.I)
+            if m and m.group(1).lower() != "none" and not m.group(1).lower().startswith("patchsmith"):
+                output[m.group(1)] = column_language(m.group(1))
+        return output
+
+    def sources(self):
+        return _sources(self.loose)
+
+
+# --- strings and lines of a script -----------------------------------------------------------------------------------
+
+# a Python string, written so that a missing quote is found right away (no repeated attempts)
+_PYTHON_STRING = re.compile(
+    r"[uUbBrRfF]{0,2}(?:'''[^\\']*(?:(?:\\.|'(?!''))[^\\']*)*'''|\"\"\"[^\\\"]*(?:(?:\\.|\"(?!\"\"))[^\\\"]*)*\"\"\""
+    r"|'[^\\'\n]*(?:\\.[^\\'\n]*)*'|\"[^\\\"\n]*(?:\\.[^\\\"\n]*)*\")", re.S)
+_MARK = re.compile(r"(?<![\w.])_([_p]?)[ \t]*\(")
+_BLANK = re.compile(r"(?:\s|\\\n)*")
+
+
+def _python_strings(source, pos=0):
+    """(text, position after it) of one or more adjacent Python strings starting at pos, or (None, pos)."""
+    pieces = []
+    while True:
+        start = _BLANK.match(source, pos).end()
+        m = _PYTHON_STRING.match(source, start)
+        if not m:
+            break
+        prefix = m.group(0)[:3].split(m.group(0)[-1])[0].lower()
+        if "f" in prefix or "b" in prefix:
+            return None, pos
+        try:
+            pieces.append(ast.literal_eval(m.group(0)))
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return None, pos
+        pos = m.end()
+    return ("".join(pieces), pos) if pieces else (None, pos)
+
+
+def _paragraphs(text):
+    """What Ren'Py's _p() makes of a text: the lines of a paragraph become one, a blank line separates paragraphs."""
+    lines = [r.strip() for r in text.split("\n")]
+    if lines and not lines[0]:
+        lines.pop(0)
+    if lines and not lines[-1]:
+        lines.pop()
+    output, paragraph = "", []
+    for r in lines:
+        if not r:
+            output += " ".join(paragraph) + "\n\n"
+            paragraph = []
+        else:
+            paragraph.append(r)
+            if re.search(r"\{p[^}]*\}$", r):
+                output += " ".join(paragraph)
+                paragraph = []
+    return output + " ".join(paragraph)
+
+
+def marked_strings(source):
+    """The texts marked for translation in a piece of Python code: _("..."), __("...") and _p(\"\"\"...\"\"\")."""
+    output = []
+    if "_" not in source:
+        return output
+    for m in _MARK.finditer(source):
+        text, end = _python_strings(source, m.end())
+        if text is not None and source[_BLANK.match(source, end).end():][:1] == ")":
+            output.append(_paragraphs(text) if m.group(1) == "p" else text)
+    return output
+
+
+def literal(expression):
+    """The text of an expression that is only a string ("Start"), or None."""
+    text, end = _python_strings(expression)
+    return text if text is not None and not expression[end:].strip() else None
+
+
+_ESCAPES = {"{": "{{", "[": "[[", "%": "%%", "n": "\n"}
+_SCRIPT_STRING = {q: re.compile(r"r?%s([^\\%s]*(?:\\.[^\\%s]*)*)%s" % (q, q, q, q), re.S) for q in "\"'`"}
+_SCRIPT_TRIPLE = {q: re.compile(r"r?%s([^\\%s]*(?:(?:\\.|%s(?!%s))[^\\%s]*)*)%s" % (q * 3, q, q, q * 2, q, q * 3), re.S)
+                  for q in "\"'`"}
+
+
+def _dequote(text):
+    def one(m):
+        c = m.group(1)
+        if c[0] == "u":
+            return chr(int(m.group(2), 16)) if m.group(2) else ""
+        return _ESCAPES.get(c, c)
+    return re.sub(r"\\(u([0-9a-fA-F]{1,4})|.)", one, text, flags=re.S)
+
+
+def script_string(text, pos=0):
+    """(texts, position after it) of a string of a Ren'Py statement (say, menu), with the engine's rules: spaces and
+    line breaks collapsed, then \\n, \\", \\[, \\{ and \\%. A string in triple quotes is split into paragraphs, each
+    one a dialogue of its own. (None, pos) if there is no string."""
+    pos = _BLANK.match(text, pos).end()
+    q = text[pos:pos + 1]
+    raw = q == "r"
+    if raw:
+        q = text[pos + 1:pos + 2]
+    if q not in _SCRIPT_STRING or not q:
+        return None, pos
+    triple = text.startswith(q * 3, pos + raw)
+    m = (_SCRIPT_TRIPLE if triple else _SCRIPT_STRING)[q].match(text, pos)
+    if not m:
+        return None, pos
+    body = m.group(1)
+    if raw:
+        return [body], m.end()
+    if not triple:
+        return [_dequote(re.sub(r"[ \n]+", " ", body))], m.end()
+    pieces = re.sub(r" *\n *", "\n", body).split("\n\n")
+    return [_dequote(re.sub(r"[ \n]+", " ", p.strip())) for p in pieces if p.strip()], m.end()
+
+
+_PLAIN = re.compile(r"[^\n\t\\()\[\]{}#\"'`]+")
+
+
+def logical_lines(text):
+    """[(line number, indentation, text)] of a script, split like the engine does: a line goes on inside brackets and
+    strings; comments and blank lines are left out. RenpyError where Ren'Py would refuse the file."""
+    data = text.lstrip("\ufeff").replace("\r", "") + "\n\n"
+    output, pos, number, end = [], 0, 1, len(data)
+    while pos < end:
+        start, start_pos, depth, line = number, pos, 0, []
+        while True:
+            m = _PLAIN.match(data, pos)
+            if m:
+                line.append(m.group(0))
+                pos = m.end()
+            if pos >= end:
+                raise RenpyError("line %d is not valid for Ren'Py" % start)
+            c = data[pos]
+            if c == "\t":
+                raise RenpyError("line %d is not valid for Ren'Py" % number)
+            if c == "\n":
+                number += 1
+                pos += 1
+                if not depth:
+                    break
+                line.append(c)
+            elif c == "\\":
+                following = data[pos:pos + 2]
+                number += following == "\\\n"
+                line.append(following if following == "\\\n" else c)
+                pos += len(line[-1])
+            elif c in "([{":
+                depth += 1
+                line.append(c)
+                pos += 1
+            elif c in ")]}":
+                depth = max(0, depth - 1)
+                line.append(c)
+                pos += 1
+            elif c == "#":
+                pos = data.index("\n", pos)
+            else:  # a string
+                m = (_SCRIPT_TRIPLE if data.startswith(c * 3, pos) else _SCRIPT_STRING)[c].match(data, pos)
+                if not m:
+                    raise RenpyError("line %d is not valid for Ren'Py" % number)
+                line.append(m.group(0))
+                number += m.group(0).count("\n")
+                pos = m.end()
+        if pos - start_pos > 65536:
+            raise RenpyError("line %d is not valid for Ren'Py" % start)
+        joined = "".join(line)
+        if joined.strip():
+            output.append((start, len(joined) - len(joined.lstrip(" ")), joined.strip()))
+    return output
+
+
+def blocks(lines):
+    """The lines as a tree, by indentation: [(line number, text, [lines below])]."""
+    root = []
+    stack = [(-1, root)]
+    for number, indent, text in lines:
+        while stack[-1][0] >= indent:
+            stack.pop()
+        node = (number, text, [])
+        stack[-1][1].append(node)
+        stack.append((indent, node[2]))
+    return root
+
+
+# --- texts of a script ------------------------------------------------------------------------------------------------
+
+_FONT_FILE = re.compile(r"[\"']([^\"'\n]+\.(?:ttf|otf|ttc))[\"']", re.I)
+_FONT_SET = re.compile(r"(?<![\w.])((?:gui|style)\.[\w.]*font)\s*=(?!=)\s*([^\n]+)")
+_TITLE = re.compile(r"(?<![\w.])config\.(?:name|window_title)\s*=(?!=)\s*([^\n]+)")
+
+
+class Texts:
+    """What the scripts say, in order: 'events' are ("say", continues the previous one, text), ("menu", captions,
+    choices) and ("string", text); 'default' the pairs of "translate None strings"; 'foreign' {language: (dialogues,
+    {old: new})} of the translations inside the game (only of the wanted languages); 'fonts' {setting: [files]}."""
+
+    def __init__(self, wanted=lambda name: False):
+        self.wanted = wanted
+        self.events, self.default, self.foreign, self.fonts, self.titles = [], {}, {}, {}, set()
+
+    def say(self, who, what):
+        if isinstance(what, str) and what:
+            self.events.append(("say", who == "extend", what))
+
+    def menu(self, captions, choices):
+        self.events.append(("menu", [c for c in captions if c], [c for c in choices if c]))
+
+    def string(self, text):
+        if text:
+            self.events.append(("string", text))
+
+    def code(self, source):
+        """A piece of Python code: only the marked texts, the fonts and the game's title."""
+        for text in marked_strings(source):
+            self.string(text)
+        if "font" in source:
+            for m in _FONT_SET.finditer(source):
+                self.fonts[m.group(1)] = _FONT_FILE.findall(m.group(2))
+        for m in _TITLE.finditer(source) if "config" in source else ():
+            self.titles.update(marked_strings(m.group(1)) or [t for t in [literal(m.group(1))] if t])
+
+    def define(self, name, source):
+        self.code("%s = %s" % (name, source))
+
+    def screen(self, element, expression):
+        """The text of a screen (text, textbutton, label, tooltip): translated by the engine even if not marked."""
+        text = literal(expression)
+        if text:
+            self.string(text)
+
+    def language(self, name):
+        return self.foreign.setdefault(name, ([], {})) if self.wanted(name) else None
+
+    def pair(self, name, old, new):
+        if not isinstance(old, str) or not isinstance(new, str):
+            return
+        if name is None:
+            self.default[old] = new
+        elif self.wanted(name):
+            self.language(name)[1][old] = new
+
+
+def _expression(value):
+    """The text of an expression: Ren'Py's PyExpr (a string with its position) or a plain string."""
+    if isinstance(value, _Stub):
+        value = value.args[0] if value.args else None
+    return value if isinstance(value, str) else None
+
+
+def _reachable(start):
+    """The Ren'Py objects inside another one (the statements of a block), itself included."""
+    seen, output, todo = set(), [], [start]
+    while todo:
+        o = todo.pop()
+        if isinstance(o, _Stub):
+            if id(o) in seen:
+                continue
+            seen.add(id(o))
+            output.append(o)
+            todo += [v for k, v in _fields(o).items() if k != "next"]
+        elif isinstance(o, dict):
+            if id(o) not in seen:
+                seen.add(id(o))
+                todo += list(o.values())
+        elif isinstance(o, (list, tuple, set, frozenset)):
+            if id(o) not in seen:
+                seen.add(id(o))
+                todo += list(o)
+    return output
+
+
+_SCREEN_TEXT = {("renpy.text.text", "Text"), ("renpy.ui", "_textbutton"), ("renpy.ui", "_label")}
+
+
+def _statements(data):
+    """The pickle with the statements inside a .rpyc. In the format of today: header, table (number, start, length) and
+    zlib pieces; number 1 has the statements as written, 2 the same ones prepared for the game. The oldest files are
+    a single zlib piece."""
+    if not data.startswith(b"RENPY RPC2"):
+        if data[:1] != b"\x78":
+            raise ProtectedError(OWN_SCRIPT)
+        return _inflate(data, MAX_SCRIPT)
+    pieces, pos = {}, 10
+    while True:
+        if pos + 12 > len(data) or len(pieces) > 100:
+            raise ProtectedError(OWN_SCRIPT)
+        number, start, size = struct.unpack_from("<III", data, pos)
+        pos += 12
+        if not number:
+            break
+        pieces[number] = data[start:start + size]
+    piece = pieces.get(1) or pieces.get(2)
+    if not piece:
+        raise ProtectedError(OWN_SCRIPT)
+    try:
+        return _inflate(piece, MAX_SCRIPT)
+    except RenpyError as e:
+        raise ProtectedError(OWN_SCRIPT) from e
+
+
+def read_compiled(data, texts):
+    """The texts of a .rpyc into 'texts'."""
+    content, objects = safe_load(_statements(data))
+    if not (isinstance(content, tuple) and len(content) == 2 and isinstance(content[1], (list, _Stub))):
+        raise RenpyError(UNEXPECTED)
+    skipped = set()
+    for o in objects:  # first the translations of the other languages: nothing inside them belongs to the original
+        kind = o.name.lower()
+        if kind not in ("translate", "translatesay", "translateblock", "translateearlyblock", "translatestring"):
+            continue
+        f = _fields(o)
+        name = f.get("language")
+        if kind == "translatestring":
+            texts.pair(name, f.get("old"), f.get("new"))
+        elif name is not None:
+            inside = _reachable(o)
+            skipped.update(id(x) for x in inside)
+            found = texts.language(name)
+            if found is not None:
+                found[0].extend(w for w in (_fields(x).get("what") for x in inside
+                                            if x.name.lower() in ("say", "translatesay")) if isinstance(w, str))
+    for o in objects:
+        if id(o) in skipped:
+            continue
+        kind = o.name.lower()
+        if kind == "pyexpr":
+            source = _expression(o)
+            if source:
+                texts.code(source)
+        elif kind == "pycode":
+            source = o.state[1] if isinstance(o.state, tuple) and len(o.state) > 1 else None
+            if isinstance(source, str):  # (a PyExpr is already in the list on its own)
+                texts.code(source)
+        elif kind in ("say", "translatesay"):
+            f = _fields(o)
+            texts.say(_expression(f.get("who")), f.get("what"))
+        elif kind == "menu":
+            items = _fields(o).get("items")
+            items = [i for i in items if isinstance(i, (tuple, list)) and len(i) == 3 and isinstance(i[0], str)] \
+                if isinstance(items, list) else []
+            texts.menu([i[0] for i in items if i[2] is None], [i[0] for i in items if i[2] is not None])
+        elif kind == "define":
+            f = _fields(o)
+            store, code = f.get("store"), f.get("code")
+            source = code.state[1] if isinstance(code, _Stub) and isinstance(code.state, tuple) \
+                and len(code.state) > 1 else None
+            if isinstance(f.get("varname"), str) and _expression(source):
+                name = ("%s.%s" % (store, f["varname"]) if isinstance(store, str) else f["varname"])
+                texts.define(re.sub(r"^store\.", "", name), _expression(source))
+        elif kind == "style":
+            f = _fields(o)
+            properties = f.get("properties")
+            font = _expression(properties.get("font")) if isinstance(properties, dict) else None
+            if font and isinstance(f.get("style_name"), str):
+                texts.fonts["style.%s.font" % f["style_name"]] = _FONT_FILE.findall(font)
+        elif kind == "sldisplayable":
+            f = _fields(o)
+            shown = f.get("displayable")
+            shown = (shown.module, shown.name) if isinstance(shown, type) and issubclass(shown, _Stub) else None
+            positional, keyword = f.get("positional"), f.get("keyword")
+            if (shown in _SCREEN_TEXT or f.get("name") in ("text", "textbutton", "label")) and \
+                    isinstance(positional, list) and positional:
+                texts.screen(f.get("name"), _expression(positional[0]) or "")
+            for k in keyword if isinstance(keyword, list) else ():
+                if isinstance(k, tuple) and len(k) == 2 and k[0] == "tooltip":
+                    texts.screen("tooltip", _expression(k[1]) or "")
+        elif kind == "userstatement":
+            line = _fields(o).get("line")
+            if isinstance(line, str):
+                texts.code(line)
+        elif kind == "parameter":  # screen message(title=_("Warning")): since 8.2 each one is an object
+            value = _fields(o).get("default")
+            if isinstance(value, str):
+                texts.code(value)
+        elif kind == "parameterinfo":  # ... and before a list of (name, default)
+            values = _fields(o).get("parameters")
+            for v in values if isinstance(values, list) else ():
+                if isinstance(v, tuple) and len(v) == 2 and isinstance(v[1], str):
+                    texts.code(v[1])
+
+
+# statements of a script that are never a dialogue (their texts count only if marked)
+_NOT_SAY = set(("$|python|define|default|image|transform|style|show|scene|hide|with|play|queue|stop|voice|jump|call|"
+                "return|pass|pause|window|nvl|on|camera|rpy|testcase|layeredimage|init|translate|menu|label|screen|"
+                "if|elif|else|while|for|one_line_python|old|new|IF|ELIF|ELSE").split("|"))
+_SAY = re.compile(r"([A-Za-z_]\w*(?:\.\w+|\[[^\]\"'`]*\]|\([^()\"'`]*\))*)((?:\s+(?:[-@]\s*)?\w+)*?)\s*(?=r?[\"'`])")
+_AFTER_SAY = re.compile(r"\s*(?:$|\(|nointeract\b|with\b|id\b)")
+
+
+def _say_parts(text):
+    """(who, [texts], position after them) of a dialogue line, or None."""
+    said, end = script_string(text)
+    if said is not None:
+        second, end2 = script_string(text, end)
+        if second is not None:  # "Eileen" "Hello": a name written on the spot
+            return "", second, end2
+        return None, said, end
+    m = _SAY.match(text)
+    if not m or m.group(1) in _NOT_SAY:
+        return None
+    said, end = script_string(text, m.end())
+    return (m.group(1), said, end) if said is not None else None
+
+
+def _subtree(node):
+    """The text of a line and of the lines below it."""
+    output, todo = [], [node]
+    while todo:
+        _, text, below = todo.pop()
+        output.append(text)
+        todo += reversed(below)
+    return "\n".join(output)
+
+
+def _screen_lines(nodes, texts):
+    for _, text, below in nodes:
+        m = re.match(r"(text|textbutton|label)\s+(?=[\"'uUrR])", text)
+        if m:
+            said, _ = _python_strings(text, m.end())
+            if said:
+                texts.string(said)
+        for m in re.finditer(r"(?<![\w.\"'])tooltip\s+(?=[\"'uUrR])", text):
+            said, _ = _python_strings(text, m.end())
+            if said:
+                texts.string(said)
+        texts.code(text)
+        _screen_lines(below, texts)
+
+
+def _python_value(expression):
+    """The text of an 'old' or 'new' line: a string, or a marked one."""
+    text = literal(expression)
+    if text is None:
+        found = marked_strings(expression)
+        text = found[0] if len(found) == 1 else None
+    return text
+
+
+def _script_lines(nodes, texts):
+    for _, text, below in nodes:
+        m = re.match(r"init\b\s*(?:-?\s*\d+)?\s*(.*)$", text, re.S)
+        if m and not m.group(1).startswith("offset"):
+            text = m.group(1)
+            if text in (":", ""):
+                _script_lines(below, texts)
+                continue
+        word = re.match(r"\$|\w*", text).group(0)
+        if word in ("python", "$"):
+            texts.code(_subtree((0, text, below)))
+        elif word == "translate":
+            _translate_lines(text, below, texts)
+        elif word == "screen":
+            texts.code(text)
+            _screen_lines(below, texts)
+        elif word == "menu" and text.endswith(":"):
+            _menu_lines(below, texts)
+        elif word in ("label", "if", "elif", "else", "while") and text.endswith(":"):
+            texts.code(text)
+            _script_lines(below, texts)
+        elif word in ("define", "default"):
+            m = re.match(r"\w+\s+(?:-?\d+\s+)?([\w.]+)\s*[+|]?=\s*(.*)$", text, re.S)
+            if m:
+                texts.define(m.group(1), m.group(2))
+            else:
+                texts.code(text)
+        elif word == "style":
+            whole = _subtree((0, text, below))
+            texts.code(whole)
+            m = re.match(r"style\s+(\w+)", text)
+            font = re.search(r"(?<![\w.])font\s+([^\n]+)", whole)
+            if m and font:
+                texts.fonts["style.%s.font" % m.group(1)] = _FONT_FILE.findall(font.group(1))
+        else:
+            said = None if word in _NOT_SAY and word else _say_parts(text)
+            if said and not below and _AFTER_SAY.match(text, said[2]):
+                for t in said[1]:
+                    texts.say(said[0], t)
+                texts.code(text[said[2]:])
+            else:
+                texts.code(_subtree((0, text, below)))
+
+
+def _menu_lines(nodes, texts):
+    captions, choices, chosen = [], [], []
+    for _, text, below in nodes:
+        first, end = script_string(text)
+        if first is None or script_string(text, end)[0] is not None:
+            said = None if re.match(r"(?:with|set)\b", text) else _say_parts(text)
+            for t in said[1] if said else ():  # the question asked by a character
+                texts.say(said[0], t)
+        elif text[end:].strip():
+            choices += first[:1]
+            texts.code(text[end:])
+            chosen.append(below)
+        else:
+            captions += first[:1]
+    texts.menu(captions, choices)
+    for below in chosen:
+        _script_lines(below, texts)
+
+
+def _translate_lines(text, below, texts):
+    m = re.match(r"translate\s+(\w+)\s+(\w+)", text)
+    if not m:
+        return
+    name, what = m.group(1), m.group(2)
+    name = None if name.lower() == "none" else name
+    if what == "strings":
+        old = None
+        for _, line, _ in below:
+            if re.match(r"old\b", line):
+                old = _python_value(line[3:])
+            elif re.match(r"new\b", line):
+                texts.pair(name, old, _python_value(line[3:]))
+                old = None
+    elif name is None:
+        if what in ("python", "style", "early"):
+            texts.code(_subtree((0, "", below)))
+        else:
+            _script_lines(below, texts)
+    elif what not in ("python", "style", "early") and texts.wanted(name):
+        inside = Texts()
+        _script_lines(below, inside)
+        texts.language(name)[0].extend(e[2] for e in inside.events if e[0] == "say")
+
+
+def read_script(text, texts, python=False):
+    """The texts of a .rpy into 'texts' (python=True: a Python file of the game, *_ren.py)."""
+    found = Texts(texts.wanted)
+    if python:
+        found.code(text)
+    else:
+        _script_lines(blocks(logical_lines(text)), found)
+    # names that begin with two underscores belong to one file: the engine changes them while it reads the .rpy, so the
+    # text shown is not the one written here
+    private = re.compile(r"\b__\w")
+    for e in found.events:
+        if not any(private.search(t) for t in ([e[-1]] if isinstance(e[-1], str) else e[1] + e[2])):
+            texts.events.append(e)
+    texts.default.update(found.default)
+    texts.fonts.update(found.fonts)
+    texts.titles |= found.titles
+    for name, (says, pairs) in found.foreign.items():
+        texts.language(name)[0].extend(says)
+        texts.language(name)[1].update(pairs)
+
+
+def _same_source(compiled, source, mark=b""):
+    """True if the .rpyc was made from this .rpy: the fingerprint of the .rpy is in its last 16 bytes (Python 2 took it
+    from the text with \\n line breaks; for 'mark' see fingerprint_mark)."""
+    return compiled[-16:] in (hashlib.md5(source + mark).digest(), hashlib.md5(source).digest(),
+                              hashlib.md5(source.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).digest())
+
+
+def fingerprint_mark(root):
+    """What the game's engine adds to a .rpy before taking its fingerprint (b"" in the versions before 8.4)."""
+    m = re.search(r"^RPYC_MAGIC\s*=\s*b['\"]([A-Za-z0-9_.\-]{1,40})['\"]",
+                  _read_text(os.path.join(root, "renpy", "script.py")), re.M)
+    return m.group(1).encode("ascii") if m else b""
+
+
+def read_file(compiled, source, texts, python=False, mark=b""):
+    """A script of the game into 'texts': 'compiled' and 'source' are the bytes of the .rpyc and of the .rpy, or None.
+    The .rpyc is the script the game really runs: it is used if there is no .rpy, or if it was made from it."""
+    ways = []
+    if source is not None:
+        ways.append(lambda: read_script(source.decode("utf-8"), texts, python))
+    if compiled is not None:
+        ways.insert(0 if source is None or _same_source(compiled, source, mark) else 1,
+                    lambda: read_compiled(compiled, texts))
+    error = RenpyError(UNEXPECTED)
+    for way in ways:
+        try:
+            return way()
+        except RenpyError as e:
+            error = e
+        except UnicodeDecodeError:
+            error = RenpyError("text that is not UTF-8")
+        except (MemoryError, RecursionError) as e:  # blocks inside blocks, thousands of times
+            error = RenpyError("%s (%s)" % (UNEXPECTED, type(e).__name__))
+    raise error
+
+
+# --- the texts to translate -------------------------------------------------------------------------------------------
+
+# files of the engine whose texts a player never sees: development tools, updates of the program, old interfaces
+_COMMON_SKIPPED = re.compile(
+    r"^(?:_compat|_layout|_developer|_theme\w*|_roundrect|_outline)/|^(?:00(?:layout|console|gamepad|gltest|updater|"
+    r"iap|director|build|performance)|_errorhandling)\.", re.I)
+# parts of an entry: as it is, to translate, to translate with % written %%, already in the chosen language
+LITERAL, TRANSLATE, PERCENT, READY = 0, 1, 2, 3
+
+
+def _shown_only(text):
+    """The text without codes: variables, tags and dates (%d %B)."""
+    text = re.sub(r"\{\{|\[\[", "", text)
+    return re.sub(r"\{[^{}]*\}|\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]|%\([^)]*\)[a-z]|%[-+ 0#]?\d*\w", "", text)
+
+
+# a file of the game: the developers mark it for the images and voices of each language (__("images/title.png")), and
+# with its name changed the game would stop because it does not find it
+_FILE_NAME = re.compile(r"(?:\S+|[^\n]*/[^\n]*)\.(?:png|jpe?g|webp|avif|gif|bmp|svg|ttf|otf|ttc|ogg|opus|mp[234]|m4a|"
+                        r"wav|flac|webm|mkv|avi|ogv|rpyc?|json|txt|html?|pdf)$", re.I)
+
+
+def _worth(text):
+    """True if there is something to translate: letters, and not a web address, the name of a file or of a language."""
+    shown = _shown_only(text).strip()
+    return any(c.isalpha() for c in shown) and not re.match(r"(?:https?://|www\.)\S+$", shown) and \
+        not _FILE_NAME.match(shown) and shown not in language.ENDONYMS
+
+
+# The labels of the screens that Ren'Py puts in every new game: alone, "Escape" is also a flight and "Mouse" an animal.
+# What is printed on the keys stays; the others reach the local translator with what they are (see Found.hints).
+PRINTED_WORDS = {"Enter": "Enter", "Escape": "Esc", "Tab": "Tab"}
+KEY_WORDS = {"Space": "keyboard key", "Arrow Keys": "keyboard key", "Page Up": "keyboard key",
+             "Page Down": "keyboard key", "Keyboard": "input device: keyboard", "Mouse": "input device: mouse"}
+BUTTON_WORDS = {"Q.Save": "quick save button", "Q.Load": "quick load button", "History": "dialogue history button"}
+HELP_WORDS = {"Arrow Keys", "Page Up", "Escape"}  # a game with these has the standard help
+
+
+class Found:
+    """The texts of a game: 'entries' {text looked up by the engine: [(source text, kind)]}, 'dialogues' (to detect the
+    language), 'default' (what the original language shows in place of a text), 'foreign' (translations inside the
+    game), 'fonts', 'unread' [(file, reason)], 'variable' dialogues with the old %(name)s, whose text is known only
+    while playing."""
+
+    def __init__(self):
+        self.entries, self.dialogues, self.foreign, self.fonts, self.default = {}, [], {}, {}, {}
+        self.unread, self.titles, self.variable, self.protected = [], set(), 0, False
+        self.own = 0  # how many entries are of the game: the others are of the engine's menus
+        self.labels, self.story = set(), set()  # texts of the screens; of the dialogues and choices
+
+    def sources(self):
+        """The texts to translate, once each and in order."""
+        return list(dict.fromkeys(t for parts in self.entries.values() for t, kind in parts
+                                  if kind not in (LITERAL, READY)))
+
+    def hints(self):
+        """{text: context} for the local translator: what the labels of Ren'Py's standard screens are. Not those that
+        are also a dialogue or a choice, nor the keys of a game without the standard help, nor the buttons of one
+        without the quick menu ("History" may be a subject at school)."""
+        known = dict(BUTTON_WORDS if "Q.Save" in self.labels else {}, **(
+            KEY_WORDS if HELP_WORDS <= self.labels else {}))
+        return {t: {"key": hint, "references": {}, "space": None, "own": True} for t, hint in known.items()
+                if t in self.labels and t not in self.story}
+
+    def official(self, dest_lang):
+        """The name of the game's own translation in the language, if it is a real one: a good share of the dialogues.
+        (The launcher creates it with only the menus translated, or with empty texts.)"""
+        originals = set(self.dialogues)
+        total = len({t for t in originals if _worth(t)})
+        # the same variety of the language first ("brazilian" for who wants pt-BR, then "portuguese")
+        for name, (says, pairs) in sorted(self.foreign.items(), key=lambda x: not language.same_variety(
+                column_language(x[0]) or "", dest_lang)):
+            if not language.same_language(column_language(name) or "", dest_lang):
+                continue
+            done = {t for t in says if _worth(t) and t not in originals}
+            done |= {old for old, new in pairs.items() if new.strip() and new != old}
+            if len(done) >= max(1, OFFICIAL_SHARE * total) and (total or len(done) >= 20):
+                return name
+        return None
+
+
+def _entries(texts, found, common=False, calendar=None):
+    """Adds the texts of a script to the entries, with the keys the engine will look for. calendar: the names of days
+    and months in the chosen language (the dates of the saves: "{#weekday_short}Sun")."""
+    default, calendar = found.default, calendar or {}
+
+    def add(key, parts):
+        if key and key not in found.entries and any(kind != LITERAL for _, kind in parts):
+            found.entries[key] = parts
+
+    def part(key, kind=TRANSLATE):
+        shown = default.get(key, key)
+        return (shown, kind if _worth(shown) else LITERAL)
+
+    def spoken(raw):
+        """(key, part) of a dialogue or choice: before looking for it, the engine turns %% into % ..."""
+        key = raw.replace("%%", "%")
+        return key, part(key)
+
+    def both(raw):
+        if "%(" in raw.replace("%%", ""):  # ... and replaces %(name)s: the text is known only while playing
+            found.variable += 1
+            return
+        key, p = spoken(raw)
+        add(key, [p])
+        if key != raw:  # (with config.old_substitutions turned off the text stays as it is written)
+            add(raw, [(p[0], PERCENT if p[1] else LITERAL)])
+
+    previous = []
+    for e in texts.events:
+        if e[0] == "string":
+            date = re.match(r"\{#(?:weekday|month)(?:_short)?\}(\w+)$", e[1])
+            if date and date.group(1) in calendar:
+                add(e[1], [(calendar[date.group(1)], READY)])
+                continue
+            text = re.sub(r"\{#.*?\}", "", default.get(e[1], default.get(re.sub(r"\{#.*?\}", "", e[1]), e[1])))
+            add(e[1], [(text, TRANSLATE if _worth(text) else LITERAL)])
+            found.labels.add(text)
+        elif common:
+            continue
+        elif e[0] == "say":
+            found.dialogues.append(e[2])
+            found.story.add(e[2])
+            both(e[2])
+            # "extend" shows the previous line again with the new piece: that whole text is the one looked for
+            previous = previous + [e[2]] if e[1] and previous else [] if e[1] else [e[2]]
+            # (two of them may be the two ways of an "if": then the second one comes right after the line)
+            for chain in (previous, previous[:1] + previous[-1:]) if e[1] and len(previous) > 1 else ():
+                if any("%(" in t.replace("%%", "") for t in chain):
+                    continue
+                pieces = [spoken(t) for t in chain]
+                parts = []
+                for n, (_, p) in enumerate(pieces):
+                    parts += ([("{fast}", LITERAL)] if n else []) + [p]
+                add("{fast}".join(k for k, _ in pieces), parts)
+        else:
+            found.story.update(e[1] + e[2])
+            for t in e[1] + e[2]:
+                both(t)
+            if len(e[1]) > 1 and not any("%(" in t.replace("%%", "") for t in e[1]):  # shown as a single text
+                pieces = [spoken(t) for t in e[1]]
+                parts = []
+                for n, (_, p) in enumerate(pieces):
+                    parts += ([("\n", LITERAL)] if n else []) + [p]
+                add("\n".join(k for k, _ in pieces), parts)
+
+
+def _pairs_of_files(names):
+    """{script without extension: {".rpy": name, ".rpyc": name, "_ren.py": name}}."""
+    output = {}
+    for name in names:
+        low = name.lower()
+        for ext, kind in (("_ren.py", "source_py"), (".rpymc", "compiled"), (".rpyc", "compiled"), (".rpym", "source"),
+                          (".rpy", "source")):
+            if low.endswith(ext):
+                module = "m" if ext.startswith(".rpym") else ""
+                output.setdefault(low[:-len(ext)] + "." + module, {})[kind] = name
+                break
+    return output
+
+
+def _modified(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+_LAST = {}  # the texts of the last game read (the same scripts are asked for by the analysis and by the translation)
+
+
+def read_texts(game, dest_lang, log=None, check=None):
+    """The Found of a game. 'check': called now and then (stop requested by the player)."""
+    key = (os.path.normcase(game.root), dest_lang, json.dumps(sorted(
+        (n, size, _modified(game.loose[n])) for n, size in game.sources().items())))
+    if key in _LAST:
+        return _LAST[key]
+    found, own, mark = Found(), [], fingerprint_mark(game.root)
+
+    def wanted(name):
+        return isinstance(name, str) and language.same_language(column_language(name) or "", dest_lang)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Python complains about the unknown escapes in the strings of the games
+        names = {n for n in game.loose} | {n for n in game.packed if n.lower().endswith((".rpyc", ".rpymc"))}
+        for base, kinds in sorted(_pairs_of_files(names).items()):
+            if check:
+                check()
+            m = re.match(r"tl/([^/]+)/(.*)", base)
+            if m and m.group(1) != "none" and not wanted(m.group(1)):
+                continue  # another language of the game
+            texts = Texts(wanted)
+            source = kinds.get("source") or kinds.get("source_py")
+            try:
+                read_file(game.read(kinds["compiled"]) if "compiled" in kinds else None,
+                          game.read(source) if source else None, texts, python="source_py" in kinds, mark=mark)
+            except (RenpyError, OSError) as e:
+                found.unread.append((kinds.get("compiled") or source, str(e)))
+                found.protected = found.protected or isinstance(e, ProtectedError)
+                continue
+            if m and m.group(1) != "none" and re.match(r"common\.", m.group(2)):
+                continue  # the engine's menus, which come translated with Ren'Py: not a translation of this game
+            found.default.update(texts.default)
+            for name, (says, pairs) in texts.foreign.items():
+                mine = found.foreign.setdefault(name, ([], {}))
+                mine[0].extend(says)
+                mine[1].update(pairs)
+            if m:  # tl/None: only what the original language shows in place of the texts
+                continue
+            found.fonts.update(texts.fonts)
+            found.titles |= texts.titles
+            own.append(texts)
+        common = list(_common_texts(game, check))
+    calendar = language.calendar_names(dest_lang)
+    for texts in own:
+        _entries(texts, found, calendar=calendar)
+    found.titles = {t for t in found.titles if t.strip()}
+    for t in found.titles:  # the game's name stays as it is
+        found.entries.pop(t, None)
+    found.own = len(found.entries)
+    for texts in common:
+        _entries(texts, found, common=True, calendar=calendar)
+    for t, printed in PRINTED_WORDS.items() if HELP_WORDS <= found.labels else ():
+        if t not in found.story and found.entries.get(t) == [(t, TRANSLATE)]:  # ("Escape" may also be a choice)
+            found.entries[t] = [(printed, READY)]
+    if log and len(found.unread) == 1:
+        log("  ! One script can't be read (%s: %s)" % found.unread[0])
+    elif log and found.unread:
+        log("  ! %d scripts can't be read (e.g. %s: %s)" % ((len(found.unread),) + found.unread[0]))
+    _LAST.clear()
+    _LAST[key] = found
+    return found
+
+
+def _common_texts(game, check=None):
+    """The texts of the engine's own menus (renpy/common): "Are you sure you want to quit?", "Yes", "No"..."""
+    folder = os.path.join(game.root, "renpy", "common")
+    names, mark = {}, fingerprint_mark(game.root)
+    for base, dirs, files in os.walk(folder):
+        dirs.sort()
+        for f in files:
+            rel = os.path.relpath(os.path.join(base, f), folder).replace(os.sep, "/")
+            if not _COMMON_SKIPPED.match(rel):
+                names[rel] = os.path.join(base, f)
+
+    def data(name):
+        if name is None or os.path.getsize(names[name]) > MAX_SCRIPT:
+            return None
+        with open(names[name], "rb") as f:
+            return f.read()
+
+    for _, kinds in sorted(_pairs_of_files(names).items()):
+        if check:
+            check()
+        texts = Texts()
+        source = kinds.get("source") or kinds.get("source_py")
+        try:
+            read_file(data(kinds.get("compiled")), data(source), texts, python="source_py" in kinds, mark=mark)
+        except (RenpyError, OSError, AttributeError):
+            continue  # its menus stay in the original language
+        yield texts
+
+
+# --- checks of a translation ------------------------------------------------------------------------------------------
+
+def _codes(text):
+    """The codes of a text for Ren'Py: ("[", "[name!t]") variables, ("{", "{b}") tags, ("[[", ...) and ("{{", ...) the
+    brackets written as such. ValueError if one is never closed (Ren'Py would stop with an error)."""
+    output, pos = [], 0
+    while pos < len(text):
+        c = text[pos]
+        if c not in "[{":
+            pos += 1
+            continue
+        if text.startswith(c * 2, pos):
+            output.append((c * 2, c * 2))
+            pos += 2
+            continue
+        close, depth, end = "]" if c == "[" else "}", 0, pos
+        while end < len(text):
+            depth += (text[end] == c) - (text[end] == close)
+            end += 1
+            if not depth:
+                break
+        if depth:
+            raise ValueError(BAD_CODES)
+        output.append((c, text[pos:end]))
+        pos = end
+    return output
+
+
+_FORMAT = re.compile(r"%%|%(?:\([^)]*\))?[-+0#]*\d*(?:\.\d+)?[sdifxXcr]")
+
+
+def _nested(tags, pairs):
+    """True if the tags are closed in order ({b}{i}...{/i}{/b}): Ren'Py stops if one is closed without being open."""
+    stack = []
+    for t in tags:
+        name = re.split(r"[=:\s]", t[1:-1], maxsplit=1)[0]
+        if name.startswith("/"):
+            if not stack or stack.pop() != name[1:]:
+                return False
+        elif name in pairs:
+            stack.append(name)
+    return True
+
+
+def lost_codes(source, translated, formats=True):
+    """Why the game could not show a translation ('' if it can): a variable [name] or a tag {b} lost, added or closed in
+    the wrong place. formats: also %s, %d and %(name)s, for the texts completed by the game's code."""
+    try:
+        before = _codes(source)
+        after = _codes(translated)
+    except ValueError:
+        return BAD_CODES
+    if collections.Counter(before) != collections.Counter(after):
+        return BAD_CODES
+    tags = [t for c, t in before if c == "{"], [t for c, t in after if c == "{"]
+    pairs = {t[2:-1] for t in tags[0] if t.startswith("{/")}
+    if not _nested(tags[1], pairs) and tags[0] != tags[1]:
+        return BAD_CODES
+    if translated.count("\u3010") > source.count("\u3010"):  # Ren'Py 8 reads it as the start of a ruby text
+        return BAD_CODES
+    if formats:
+        forms = [f for f in _FORMAT.findall(source) if f != "%%"]
+        if forms:
+            named = all(f.startswith("%(") for f in forms)
+            new = [f for f in _FORMAT.findall(translated) if f != "%%"]
+            if (sorted(forms) != sorted(new) if named else forms != new) or "%" in _FORMAT.sub("", translated):
+                return BAD_CODES
+    return ""
+
+
+def usable(found, translations, allowed, dest_lang):
+    """(pairs {old: new} to write, refused {source: (reason, characters not to use)}). translations: {source: text}.
+    allowed: the characters the game's fonts can draw (None: unknown, no limit)."""
+    good, refused = {}, {}
+    formats = {t for parts in found.entries.values() for t, _ in parts} - {
+        t.replace("%%", "%") for t in found.dialogues}
+    for source in found.sources():
+        t = translations.get(source)
+        if not isinstance(t, str) or not t.strip():
+            continue
+        limit = None if allowed is None else Filter(allowed, added=source)
+        ready = adapt_chars(t, limit, dest_lang)
+        if ready is None:
+            missing = undrawable(t, limit, dest_lang)
+            refused[source] = ("characters that the game's fonts can't draw: %s" % " ".join(missing), missing)
+            continue
+        reason = lost_codes(source, ready, source in formats)
+        if not reason and any(0xD800 <= ord(c) <= 0xDFFF for c in ready):
+            reason = "unreadable characters"
+        if reason:
+            refused[source] = (reason, "")
+        else:
+            good[source] = ready
+    pairs = {}
+    if not good:  # the names of days and months alone are not a translation
+        return pairs, refused
+    for old, parts in found.entries.items():
+        new = []
+        for text, kind in parts:
+            if kind == LITERAL:
+                new.append(text)
+            elif kind == READY:
+                ready = adapt_chars(text, None if allowed is None else Filter(allowed, added=old), dest_lang)
+                if ready is None:
+                    break
+                new.append(ready)
+            elif text in good:
+                new.append(good[text].replace("%", "%%") if kind == PERCENT else good[text])
+            else:
+                break
+        else:
+            new = "".join(new)
+            if new != found.default.get(old, old) and not any(0xD800 <= ord(c) <= 0xDFFF for c in old):
+                pairs[old] = new
+    return pairs, refused
+
+
+# --- fonts -----------------------------------------------------------------------------------------------------------
+
+def font_chars(game, found, log=None):
+    """The characters that the fonts used for the texts can draw, None if it is not known. The fonts are those of the
+    settings gui.*_font (without the one of the names) and of the default style; Ren'Py's own (DejaVuSans) if the game
+    sets none. Only the characters all of them have count. A font without most of the letters of the game's own texts is
+    not used for them (symbols, icons, a few big numbers)."""
+    letters = collections.Counter(c for t in found.dialogues or found.sources() for c in _shown_only(t) if c.isalpha())
+    settings = {k: v for k, v in found.fonts.items()
+                if (k.startswith("gui.") and "name_text" not in k and "glyph" not in k) or k == "style.default.font"}
+    if not settings:
+        settings = {"": ["DejaVuSans.ttf"]}
+    allowed = None
+    for setting, files in sorted(settings.items()):
+        chars = set()
+        for name in files:  # more than one: a group of fonts, each with its own characters
+            chars |= _chars_of(game, name) or set()
+        if not chars or sum(n for c, n in letters.items() if c in chars) * 2 < sum(letters.values()):
+            continue
+        if log:
+            log(DETAIL + "  Font %s: %d characters" % (" + ".join(files), len(chars)))
+        allowed = chars if allowed is None else allowed & chars
+    return allowed
+
+
+def _chars_of(game, name):
+    name = re.sub(r"^\d+@", "", name.replace("\\", "/"))
+    for path in (name, "fonts/" + name):
+        try:
+            data = game.read(path, MAX_FONT)
+        except (OSError, RenpyError):
+            return None
+        if data is not None:
+            return ttf_chars(data)
+    try:
+        with open(os.path.join(game.root, "renpy", "common", *name.split("/")), "rb") as f:
+            return ttf_chars(f.read(MAX_FONT))
+    except (OSError, ValueError):
+        return None
+
+
+def draws(allowed, dest_lang):
+    """False if the game's fonts do not have the alphabet of the language (e.g. Japanese): a translation would show only
+    small squares. For the Latin alphabet the missing accented letters are replaced (see characters.py)."""
+    if allowed is None:
+        return True
+    sample = language.endonym(dest_lang) or ""
+    return adapt_chars(sample, Filter(allowed), dest_lang) is not None
+
+
+# --- writing ----------------------------------------------------------------------------------------------------------
+
+def quote(text):
+    """The text as a string of a script, on a single line. Both Python 2 (Ren'Py 6 and 7) and 3 read it the same."""
+    output = []
+    for c in text:
+        o = ord(c)
+        if c in "\\\"":
+            output.append("\\" + c)
+        elif c == "\n":
+            output.append("\\n")
+        elif o < 0x20 or o == 0x7F:
+            output.append("\\x%02x" % o)
+        elif 0x80 <= o < 0xA0 or o in (0x2028, 0x2029, 0xFEFF):
+            output.append("\\u%04x" % o)
+        elif 0xD800 <= o <= 0xDFFF:
+            raise RenpyError(NOT_READABLE)
+        else:
+            output.append(c)
+    # two underscores before a word are a private name for the engine, which would change the text
+    return '"%s"' % re.sub(r"_(?=_)", "\\\\x5f", "".join(output))
+
+
+def language_name(dest_lang):
+    """The name of PatchSmith's language inside the game (a Ren'Py name: letters, digits and _)."""
+    return "patchsmith_" + (re.sub(r"\W+", "_", (dest_lang or "").lower(), flags=re.A).strip("_") or "xx")
+
+
+START_SCRIPT = '''%(header)s
+# Shows the texts of patchsmith_texts_*.rpy in place of the game's original language. The language chosen by the player
+# is not changed: the other languages of the game, if it has them, stay as they are in its menu.
+
+init 1999 python hide:
+
+    try:
+        slots = renpy.game.script.translator.strings
+        ours = slots["%(name)s"].translations
+        slots[None].translations.update(ours)
+    except Exception:
+        try:
+            if _preferences.language is None:
+                _preferences.language = "%(name)s"
+        except Exception:
+            pass
+    else:
+        # some games build their language menu from the languages the engine knows: this one is not to be chosen there
+        try:
+            renpy.game.script.translator.languages.discard("%(name)s")
+        except Exception:
+            pass
+
+    # Some games change every dialogue just before showing it (e.g. curved quotes): their texts are looked for after it
+    try:
+        options = vars(renpy.config)
+        changes = [options.get("say_menu_text_filter")] + list(options.get("say_menu_text_filters") or [])
+        changes = [i for i in changes if i is not None]
+        if changes:
+            shown = slots[None].translations
+            for old in list(ours):
+                new = ours[old]
+                changed = old
+                for change in changes:
+                    changed = change(changed)
+                    new = change(new)
+                if changed != old:
+                    shown.setdefault(changed, new)
+    except Exception:
+        pass
+'''
+
+
+def start_script(dest_lang):
+    script = START_SCRIPT % {"header": HEADER, "name": language_name(dest_lang)}
+    if language.comparison_key(dest_lang) in ("ar", "he"):  # written from right to left (already so in Ren'Py 8.6)
+        script = script.replace("translations.update(ours)\n",
+                                "translations.update(ours)\n        renpy.config.rtl = True\n")
+    return script
+
+
+def text_scripts(pairs, dest_lang):
+    """The contents of the files with the translations."""
+    name, items, output = language_name(dest_lang), list(pairs.items()), []
+    for i in range(0, len(items), PAIRS_PER_FILE):
+        lines = [HEADER, "", "translate %s strings:" % name]
+        for old, new in items[i:i + PAIRS_PER_FILE]:
+            lines += ["", "    old %s" % quote(old), "    new %s" % quote(new)]
+        output.append("\n".join(lines) + "\n")
+    return output
+
+
+def check_scripts(scripts, pairs, dest_lang):
+    """Reads the files back with the rules of the engine: every pair must be there, once (Ren'Py stops with an error on
+    a repeated one) and identical. RenpyError otherwise: nothing is written into the game."""
+    seen, name = {}, language_name(dest_lang)
+    for text in scripts:
+        if "\t" in text or "\r" in text or re.search(r"(?<!\w)__\w", text):
+            raise RenpyError(NOT_READABLE)
+        lines = logical_lines(text)
+        if not lines or lines[0][1:] != (0, "translate %s strings:" % name):
+            raise RenpyError(NOT_READABLE)
+        old = None
+        for number, indent, line in lines[1:]:
+            word, value = line[:3], None
+            if indent == 4 and word in ("old", "new") and line[3] == " ":
+                try:
+                    value = ast.literal_eval(line[4:])
+                except (ValueError, SyntaxError):
+                    value = None
+            if not isinstance(value, str) or (word == "old") != (old is None):
+                raise RenpyError(NOT_READABLE)
+            if word == "old":
+                if value in seen:
+                    raise RenpyError(NOT_READABLE)
+                old = value
+            else:
+                seen[old], old = value, None
+        if old is not None:
+            raise RenpyError(NOT_READABLE)
+    if seen != pairs:
+        raise RenpyError(NOT_READABLE)
+
+
+# --- installation ----------------------------------------------------------------------------------------------------
+
+def _sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def read_manifest(folder):
+    try:
+        with open(os.path.join(folder, MANIFEST), encoding="utf-8") as f:
+            m = legacy.load(f)
+    except (OSError, ValueError):
+        return None
+    return m if isinstance(m, dict) and m.get("patchsmith") else None
+
+
+def manifest_present(folder):
+    """True if the translation is in the game: its manifest, or at least its files (without the manifest too, e.g. lost
+    in an update of the game, they are to be removed)."""
+    return os.path.exists(os.path.join(folder, MANIFEST)) or bool(own_files(folder))
+
+
+def own_files(folder):
+    """PatchSmith's files that are in the game's folder, whatever the manifest says: known by their name and first
+    line (or only the .rpyc Ren'Py made from them)."""
+    output = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(folder), "*", FOLDER, "patchsmith_*.rpy*"))):
+        m = re.match(r"(patchsmith_(?:start|texts_\d+)\.rpy)c?$", os.path.basename(path))
+        if m and (path.endswith("c") or _read_text(path, 1000).startswith(HEADER)):
+            output.append("%s/%s/%s" % (os.path.basename(os.path.dirname(os.path.dirname(path))), FOLDER, m.group(1)))
+    return list(dict.fromkeys(output))
+
+
+def _files(manifest):
+    """{file: fingerprint} of the manifest, {} if it is damaged."""
+    files = (manifest or {}).get("file")
+    return {k: v for k, v in files.items() if isinstance(v, str) or v is None} if isinstance(files, dict) else {}
+
+
+def _path(folder, rel):
+    """The whole path of a file of the manifest. Only PatchSmith's own files: a manifest changed by hand must not make
+    it touch anything else."""
+    parts = rel.split("/") if isinstance(rel, str) else []
+    if len(parts) != 3 or parts[1] != FOLDER or parts[0] in ("", ".", "..") or ":" in rel or "\\" in rel or \
+            not re.match(r"patchsmith_\w+\.rpy$", parts[2]):
+        return None
+    return os.path.join(folder, *parts)
+
+
+def _remove(folder, rel, fingerprint, log):
+    """Removes one of PatchSmith's files and what Ren'Py compiled from it. False if it was changed by hand: it stays.
+    fingerprint None: any content (a write stopped halfway)."""
+    path = _path(folder, rel)
+    if path is None:
+        return True
+    if os.path.exists(path):
+        if fingerprint is not None and _sha256(path) != fingerprint:
+            log("  ! %s has been changed after the translation: I'm leaving it as is" % rel)
+            return False
+        os.remove(path)
+    for compiled in (path + "c", path + "c.bak", path + ".bak"):
+        if os.path.exists(compiled):
+            os.remove(compiled)
+    return True
+
+
+def install(game, pairs, dest_lang, log=print):
+    """Writes (or updates) the scripts with the translations inside the scripts' folder, with the manifest."""
+    pairs = {k: v for k, v in pairs.items() if max(len(quote(k)), len(quote(v))) <= MAX_LINE}
+    scripts = text_scripts(pairs, dest_lang)
+    check_scripts(scripts, pairs, dest_lang)
+    base = os.path.basename(game.scripts) + "/" + FOLDER + "/"
+    contents = {base + START_FILE: start_script(dest_lang)}
+    contents.update({base + TEXTS_FILE % (n + 1): text for n, text in enumerate(scripts)})
+    manifest = read_manifest(game.root) or {"patchsmith": True, "version": 1, "file": {}}
+    manifest.pop("in_progress", None)
+    # all the files of the translation before this one, also changed by hand or not in its list: the game would stop at
+    # a text that is both in one of them and in the new ones
+    before = dict.fromkeys(list(_files(manifest)) + own_files(game.root))
+    for rel in contents:
+        path = _path(game.root, rel)
+        if rel not in before and os.path.exists(path) and not _read_text(path, 100).startswith(HEADER):
+            raise RenpyError("The game already has a file named %s: I haven't added anything." % rel)
+    data = {rel: text.encode("utf-8") for rel, text in contents.items()}
+    manifest.update(date=datetime.datetime.now().isoformat(timespec="seconds"), language=dest_lang,
+                    sources=game.sources())
+    # first the list of what will be there (old and new files): a write stopped halfway can still be removed
+    fingerprints = {rel: hashlib.sha256(d).hexdigest() for rel, d in data.items()}
+    write_atomic(os.path.join(game.root, MANIFEST), json.dumps(
+        dict(manifest, file=dict(before, **fingerprints), in_progress=True), indent=2).encode())
+    os.makedirs(os.path.join(game.scripts, FOLDER), exist_ok=True)
+    for rel, d in data.items():
+        write_atomic(_path(game.root, rel), d)
+    for rel in before:  # files of a previous translation that are no longer needed
+        if rel not in data:
+            _remove(game.root, rel, None, log)
+    manifest["file"] = fingerprints
+    write_atomic(os.path.join(game.root, MANIFEST), json.dumps(manifest, indent=2).encode())
+    log("  Translation for Ren'Py added in %s (texts: %d)" % (base.rstrip("/"), len(pairs)))
+    return len(pairs)
+
+
+def uninstall(folder, log=print):
+    """Removes PatchSmith's files (those changed by hand stay). The game's own files were never touched."""
+    if not manifest_present(folder):
+        return False
+    manifest, folders = read_manifest(folder) or {}, set()
+    files = _files(manifest) or dict.fromkeys(own_files(folder))  # (the list may be lost or damaged)
+    for rel, fingerprint in files.items():
+        _remove(folder, rel, None if manifest.get("in_progress") else fingerprint, log)
+        if _path(folder, rel):
+            folders.add(os.path.dirname(_path(folder, rel)))
+    for d in folders:
+        if os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
+    if os.path.exists(os.path.join(folder, MANIFEST)):
+        os.remove(os.path.join(folder, MANIFEST))
+    log("  Translation for Ren'Py removed from the game folder")
+    return True
+
+
+def missing_files(folder, manifest):
+    """PatchSmith's files that are no longer in the game (e.g. after an update that replaced its folder)."""
+    return [rel for rel in _files(manifest)
+            if _path(folder, rel) and not os.path.exists(_path(folder, rel))]
+
+
+def changed_sources(folder, manifest):
+    """The game's scripts changed, added or removed after the translation (an update of the game)."""
+    before = manifest.get("sources")
+    if not isinstance(before, dict):
+        return []
+    scripts = _script_folder(folder)
+    now = _sources(_loose_files(scripts)) if scripts else {}
+    return sorted(n for n in set(before) | set(now) if before.get(n) != now.get(n))
+
+
+def state(folder, log=print):
+    """The state of the installed translation, for the command line."""
+    manifest = read_manifest(folder)
+    if not manifest:
+        log("  Translation not installed.")
+        return False
+    for rel, fingerprint in _files(manifest).items():
+        path = _path(folder, rel)
+        ok = path and os.path.exists(path) and _sha256(path) == fingerprint
+        log("  %s %s (language %s, %s)" % ("OK " if ok else "NO ", rel, manifest.get("language"), manifest.get("date")))
+    for name in changed_sources(folder, manifest)[:5]:
+        log("  ! The game has been updated (%s): press 'Analyze and translate' to translate the new texts too." % name)
+    return True

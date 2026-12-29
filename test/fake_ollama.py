@@ -6,6 +6,7 @@ Usage (ollama.Server starts it in the tests): python -I fake_ollama.py serve
 - writes the environment it received to PATCHSMITH_FAKE_ENVIRONMENT (to check the variables passed);
 - with PATCHSMITH_FAKE_SLOW=seconds it waits before answering (slow start);
 - with PATCHSMITH_FAKE_WRONG_SEEDS=42,7,11 it answers with the original (untranslated) to requests with those seeds;
+- with PATCHSMITH_FAKE_LOG=<file> it writes that text to its log at startup (the lines about the graphics cards);
 - with PATCHSMITH_FAKE_REQUESTS=<file> it appends to the file one JSON line per /api/chat: {text, seed,
   temperature, model} (the log of requests, for the tests).
 """
@@ -69,6 +70,9 @@ if __name__ == "__main__":
     if os.environ.get("PATCHSMITH_FAKE_SLOW"):  # a server that takes a while to start
         import time
         time.sleep(float(os.environ["PATCHSMITH_FAKE_SLOW"]))
+    if os.environ.get("PATCHSMITH_FAKE_LOG"):
+        with open(os.environ["PATCHSMITH_FAKE_LOG"], encoding="utf-8") as f:
+            print(f.read(), flush=True)
     if os.environ.get("PATCHSMITH_FAKE_ENVIRONMENT"):
         with open(os.environ["PATCHSMITH_FAKE_ENVIRONMENT"], "w", encoding="utf-8") as f:
             json.dump({k: v for k, v in os.environ.items() if k.upper().startswith(("OLLAMA", "TEMP", "TMP"))}, f)

@@ -35,13 +35,13 @@ python -I smith.py gui
 |---|---|
 | `patchsmith/auto.py` | The automatic procedure behind **Analyze and translate**: detect, find the texts, translate, write |
 | `patchsmith/detection.py`, `scan.py` | Engine detection (SteamDB rules + file signatures), files with readable text |
-| `patchsmith/adapter_*.py` | One adapter per engine or file format (Unity, Unity Localization, Unreal 4, GameMaker, Godot 4, XNA, web) |
+| `patchsmith/adapter_*.py` | One adapter per engine or file format (Unity, Unity Localization, Unreal, GameMaker, Godot 4, XNA, RPG Maker MV/MZ, Ren'Py, web) |
 | `patchsmith/project.py` | Translation memory, backups, apply and restore |
 | `patchsmith/backend.py`, `ollama.py`, `limiter.py` | Translators (local, DeepL, MyMemory, Google) and limits |
 | `patchsmith/text.py`, `characters.py` | What counts as readable text, placeholder protection, letters the game's fonts lack |
 | `patchsmith/checks.py`, `outcome.py` | The after-play check and the outcome of each operation, as shown by the interface |
 | `patchsmith/github.py`, `updater.py`, `update_swap.py` | The notice of a newer version and the **Update** button |
-| `patchsmith/gui.py`, `gui_corrections.py`, `ui_language.py` | The window, **Fix translations…** and the interface languages |
+| `patchsmith/gui.py`, `gui_corrections.py`, `gui_steam.py`, `ui_language.py` | The window, **Fix translations…**, **Steam games…** and the interface languages |
 | `web/` | The web page, in English and Italian (`python -I web/build.py <empty-folder>` builds it; GitHub publishes it at every push) |
 | `test/` | The tests (`test_*.py`) and fake games, translators and logs |
 

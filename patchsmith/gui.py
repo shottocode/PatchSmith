@@ -13,6 +13,8 @@ source code, the button of the page to download it from).
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
+"Steam games…", next to "Browse…", opens the list of the games installed by Steam (gui_steam.py): the chosen one's
+folder goes in the field, as with "Browse…".
 """
 import datetime
 import glob
@@ -30,7 +32,7 @@ from tkinter import filedialog, ttk
 
 from . import (__version__, auto as automatic, checks, github, outcome as outcomes, icon,
                interruption, language, report, updater, xunity_service)
-from . import ui_language as ui, legacy, music, project, sounds, theme
+from . import ui_language as ui, legacy, music, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
 from .project import data_folder
@@ -208,18 +210,21 @@ class App:
 
         ttk.Label(frame, text="Game folder:").grid(row=0, column=0, sticky="w")
         self.folder = tk.StringVar(value=prefs.get("folder", ""))
-        # only from "Browse…": no paths typed by hand (wrong or half-typed); the text can be copied
+        # only from "Browse…" and "Steam games…": no paths typed by hand (wrong or half-typed); the text can be copied
         self.folder_entry = ttk.Entry(frame, textvariable=self.folder, state="readonly")
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=6)
+        self.btn_browse = ttk.Button(frame, text="Browse…", style="Field.TButton", command=self._browse)
+        self.btn_browse.grid(row=0, column=2, sticky="nsew", padx=(0, 6))
         # as wide as the column (that is, as "Create report"): the right edges are all aligned; as tall as the
         # folder field
-        self.btn_browse = ttk.Button(frame, text="Browse…", style="Field.TButton", command=self._browse)
-        self.btn_browse.grid(row=0, column=2, sticky="nsew")
+        self.btn_steam = ttk.Button(frame, text="Steam games…", style="Field.TButton", command=self._steam_games)
+        self.btn_steam.grid(row=0, column=3, sticky="nsew")
+        self._steam_window = None
         # flag: interface language (the languages are the files in patchsmith/ui_language/)
         self._flags = {c: ui.flag(c, root) for c in ui.languages()}
         # (a drop-down drawn here: Windows menus have a light border even in the dark theme)
         corner = ttk.Frame(frame)  # under "Browse…": music, sounds, light/dark theme and language
-        corner.grid(row=2, column=2, sticky="e", pady=(8, 0))
+        corner.grid(row=2, column=2, columnspan=2, sticky="e", pady=(8, 0))
         self.btn_music = ttk.Button(corner, style="Bandiera.TButton", command=self._change_music)
         self.btn_music.pack(side="left", padx=(0, 4))
         self.btn_sounds = ttk.Button(corner, style="Bandiera.TButton", command=self._change_sounds)
@@ -239,7 +244,7 @@ class App:
         # log), then the status line; "Create report" on the right. check_status stays the summary of the check
         # (for the tests and the log).
         self.bottom = ttk.Frame(frame)
-        self.bottom.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.bottom.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         check_row = self.check_row = ttk.Frame(self.bottom)
         self.check_status = tk.StringVar(value="")
         self.btn_details = ttk.Button(check_row, text="Last session details",
@@ -254,7 +259,7 @@ class App:
         # languages only from the list; a saved language that is not there (old settings) goes back to the default
         source_items, target_items = language.labels(with_auto=True), language.labels()
         # (in the menus the language names are in the interface language: from there _code goes back to the code)
-        self._labels = {ui.translate(e): e for e in source_items}
+        self._labels = {ui.translate(e): e for e in source_items + target_items}
         src_lang = language.label(prefs.get("from") or language.AUTO)
         self.src_lang = tk.StringVar(value=ui.translate(src_lang if src_lang in source_items
                                                         else language.label(language.AUTO)))
@@ -265,12 +270,12 @@ class App:
         self.a = tk.StringVar(value=ui.translate(a if a in target_items else
                                                         language.label(language.windows_language())))
         ttk.Combobox(options, textvariable=self.a, values=target_items, state="readonly",
-                     width=20).pack(side="left", padx=(4, 12))
+                     width=32).pack(side="left", padx=(4, 12))
         # forced_backend is for the automatic tests ("fake")
         self.forced_backend = None
 
         services = ttk.Frame(frame)
-        services.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        services.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
         ttk.Label(services, text="Translator:").pack(side="left")
         self.deepl_key = prefs.get("deepl_key", "")
         self.email_mymemory = prefs.get("email_mymemory", "")
@@ -311,7 +316,7 @@ class App:
                              daemon=True).start()
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=10)
+        buttons.grid(row=4, column=0, columnspan=4, sticky="ew", pady=10)
         self.btn_translate = ttk.Button(buttons, text="Analyze and translate", command=self._translate)
         self.btn_translate.pack(side="left")
         self.btn_fix = ttk.Button(buttons, text="Fix translations…", command=self._fix)
@@ -327,13 +332,18 @@ class App:
                          self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
                          self.btn_retranslate]
 
-        # progress bar: visible only while an operation is running
-        self.bar = ttk.Progressbar(frame, mode="indeterminate")
-        self.bar.grid(row=5, column=0, columnspan=3, sticky="ew")
-        self.bar.grid_remove()
+        # progress bar: visible only while an operation is running. It bounces, except while translating: then it fills
+        # up, and next to it there is how much is done and how much time is left (see _show_progress)
+        self.bar_row = ttk.Frame(frame)
+        self.bar_row.grid(row=5, column=0, columnspan=4, sticky="ew")
+        self.bar_row.grid_remove()
+        self.bar = ttk.Progressbar(self.bar_row, mode="indeterminate", maximum=100)
+        self.bar.pack(side="left", fill="x", expand=True)
+        self.progress_text = ui.TextVar(value="")
+        self.progress_label = ttk.Label(self.bar_row, textvariable=self.progress_text)
 
         log_file = ttk.Frame(frame)
-        log_file.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        log_file.grid(row=6, column=0, columnspan=4, sticky="nsew", pady=(8, 0))
         frame.rowconfigure(6, weight=1)
         self.text = tk.Text(log_file, wrap="word", height=18, font=("Consolas", 9), state="disabled")
         theme.color_text(self.text, self.colors)
@@ -352,7 +362,7 @@ class App:
         self._journal_read = {}  # game -> how far its journal has already been summarized in the log
         # logs, settings (without key or email) and useful files in a zip on the Desktop, to send to whoever helps
         self.btn_report = ttk.Button(frame, text="Create report", command=self._create_report)
-        self.btn_report.grid(row=7, column=2, sticky="e", pady=(6, 0))
+        self.btn_report.grid(row=7, column=3, sticky="ew", pady=(6, 0))
         self.buttons.append(self.btn_report)
 
         # last row, only when there is a newer version (see _show_update)
@@ -719,7 +729,7 @@ class App:
         self.ui_lang = ui.set_(code)
         _translate_constants()
         ui.retranslate(self.root)
-        self._labels = {ui.translate(e): e for e in language.labels(with_auto=True)}
+        self._labels = {ui.translate(e): e for e in language.labels(with_auto=True) + language.labels()}
         self.src_lang.set(ui.translate(language.label(src_lang)))
         self.a.set(ui.translate(language.label(a)))
         # (the names of the translators and models reached the menus already translated: they are set again here)
@@ -844,6 +854,27 @@ class App:
             pass
         finally:  # even if an end-of-operation dialog fails, the window keeps reading the queue
             self.root.after(100, self._drain_queue)
+            self._show_progress()
+
+    def _show_progress(self):
+        """While texts are being translated the bar fills up, with how much is done and how much time is left; in the
+        phases without a count (and after "Stop") it bounces."""
+        under_way = progress.current() if self._busy() and not interruption.request() else None
+        if under_way is None:
+            if self.progress_label.winfo_manager():
+                self.progress_label.pack_forget()
+                self.progress_text.set("")
+                self.bar.configure(mode="indeterminate", value=0)
+                self.bar.start(12)
+            return
+        if not self.progress_label.winfo_manager():
+            self.bar.stop()
+            self.bar.configure(mode="determinate")
+            self.progress_label.pack(side="left", padx=(10, 0))
+        self.bar.configure(value=under_way.percent())
+        text = under_way.text()
+        if text != self.progress_text.original:
+            self.progress_text.set(text)
 
     def _ui_error(self, kind, value_, tb):
         """Error in a window command: the technical detail goes to the log on disk, the user gets a dialog with the
@@ -888,7 +919,7 @@ class App:
             b.state(["disabled"])
         interruption.reset()
         self.btn_stop.state(["!disabled"] if stoppable else ["disabled"])  # only where it can be stopped
-        self.bar.grid()
+        self.bar_row.grid()
         self.bar.start(12)
         self.state.set(description + "…")
         if keep_log:
@@ -925,8 +956,9 @@ class App:
             self._sound_pending = False
 
     def _finish_operation(self, description, result, error):
+        self._show_progress()  # (back to the bar without a count, for the next operation)
         self.bar.stop()
-        self.bar.grid_remove()
+        self.bar_row.grid_remove()
         self.btn_stop.state(["disabled"])
         self._update_service_status()  # a block just received shows at once next to the translator
         for b in self.buttons:
@@ -1059,11 +1091,18 @@ class App:
             return
         if e.code == "NOT_SUPPORTED" and "experimental" in e.actions:
             self.state.set("%s: %s" % (description, outcomes.STATE[e.code]))
+            if x.get("left_in"):  # the game's own texts cannot be read: only some files next to them
+                title, question = "Game not yet supported", e.reason + (
+                    "\n\nHowever, I found other files with text. Would you like to try translating them "
+                    "experimentally?\nThe rest of the game stays in the original language.\n(The original files are "
+                    "still backed up, though.)")
+            else:
+                title, question = "Engine not yet supported", (
+                    "This game's engine (%s) is not supported automatically yet.\n\nHowever, I found files with text. "
+                    "Would you like to try translating them experimentally?\n(The original files are still backed up, "
+                    "though.)" % x.get("detected_engine", "not recognized"))
             choice = theme.choose(
-                self.root, self.colors, "Engine not yet supported",
-                "This game's engine (%s) is not supported automatically yet.\n\nHowever, I found files with text. "
-                "Would you like to try translating them experimentally?\n(The original files are still backed up, "
-                "though.)" % x.get("detected_engine", "not recognized"),
+                self.root, self.colors, title, question,
                 [("Yes", "experimental"), ("No", None), ("Create report", "create_report")], "question")
             if choice == "experimental":
                 self._translate(force=True, translate_anyway=x.get("translate_anyway", False))
@@ -1243,7 +1282,20 @@ class App:
     def _browse(self):
         choice = filedialog.askdirectory(title="Game folder", initialdir=self.folder.get() or None)
         if choice:
-            self.folder.set(os.path.normpath(choice))
+            self._choose_folder(choice)
+
+    def _choose_folder(self, folder):
+        self.folder.set(os.path.normpath(folder))
+
+    def _steam_games(self):
+        """"Steam games…": the window with the games installed by Steam; the chosen one's folder goes in the field as
+        with "Browse…". Returns the window."""
+        from . import gui_steam
+        if self._steam_window is None or self._steam_window.is_closed:
+            self._steam_window = gui_steam.Window(self, self._choose_folder)
+        else:  # (still open behind a dialog that came in the meantime)
+            self._steam_window.top.lift()
+        return self._steam_window
 
     def _preflight(self, operation, repeat, backend=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
@@ -1598,7 +1650,7 @@ class App:
         else:  # from the source code, or in a folder that cannot be written to
             self.btn_update.configure(text="Open the download page", command=self._open_download_page)
         self.btn_updates_off.pack(side="left", padx=(6, 0))
-        self.news.grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.news.grid(row=8, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
     def _open_download_page(self):
         self._open_address(github.DOWNLOAD_PAGE)

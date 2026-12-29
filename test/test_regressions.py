@@ -4,7 +4,8 @@ Usage: python -I test/test_regressions.py <empty_temp_folder>
 Covers:
 - Unity 6 (One Million Coins): BepInEx starts at the first MonoBehaviour (bepinex_entrypoint), the other versions are
   not touched, an existing configuration is kept;
-- Unity games with the interface in IMGUI (uses_imgui) and keys written in XUnity's configuration (_config_values);
+- Unity games with the interface in IMGUI (uses_imgui) or with TextMesh (uses_textmesh) and keys written in XUnity's
+  configuration (_config_values);
 - Unity Localization: catalog that checks the hash (CRC) of the bundles (checked_crc);
 - the local translator's number check: '2.5' does not make the check crash (numbers in words only for integers);
 - web games: key names (<kbd>, class="key") are left untranslated, words like Delete are translated elsewhere
@@ -23,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from patchsmith import adapter_unity, adapter_unity_loc, adapter_webui, backend, project  # noqa: E402
+from patchsmith import adapter_unity, adapter_unity_loc, adapter_webui, backend, dotnet, project  # noqa: E402
 
 OUTCOMES = []
 SIGNALS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "signals")
@@ -209,6 +210,108 @@ def test_imgui(base):
               "EnableIMGUI" not in read_file(adapter_unity.configure(ugui, "en", "it")))
 
 
+# the part of Unity that the fake games below are compiled against (with the real compiler: real .NET metadata)
+ENGINE_CODE = """
+namespace UnityEngine {
+    public class Component { public T GetComponent<T>() { return default(T); } public bool enabled; }
+    public class MonoBehaviour : Component { }
+    public class TextMesh : Component { public string text { get; set; } }
+}
+namespace UnityEngine.UI { public class Text : Component { public string text { get; set; } } }
+"""
+SIGN_CODE = """
+public class Sign : UnityEngine.MonoBehaviour {
+    public UnityEngine.TextMesh myTextMesh;
+    void Start() { myTextMesh.text = "Welcome to the village"; }
+}
+"""
+# the demonstration classes that TextMeshPro puts into the game's code (here also with a coroutine: a nested class)
+EXAMPLES_CODE = """
+namespace TMPro.Examples {
+    public class Benchmark01 : UnityEngine.MonoBehaviour {
+        private UnityEngine.TextMesh m_textMesh;
+        System.Collections.IEnumerator Start() {
+            m_textMesh = GetComponent<UnityEngine.TextMesh>();
+            m_textMesh.text = "The count is: ";
+            yield return null;
+            m_textMesh.text = "0";
+        }
+    }
+}
+"""
+MENU_CODE = """
+public class Menu : UnityEngine.MonoBehaviour {
+    public UnityEngine.UI.Text title;
+    void Start() { title.text = "Start a new game"; }
+}
+"""
+
+
+def compiled_unity_game(folder, **assemblies):
+    """Fake Unity Mono game whose DLLs are really compiled: {name of the DLL (_ for . and -): C# code}."""
+    unity_game(folder, None)
+    managed = os.path.join(folder, "Game_Data", "Managed")
+    for name, code in [("UnityEngine", ENGINE_CODE)] + list(assemblies.items()):
+        source = os.path.join(folder, name + ".cs")
+        write(source, code)
+        dll = os.path.join(managed, name.replace("__", "-").replace("_", ".") + ".dll")
+        r = subprocess.run([adapter_unity._csc(), "-nologo", "-target:library", "-nowarn:169,649,414", "-out:" + dll]
+                           + ([] if name == "UnityEngine" else ["-r:" + os.path.join(managed, "UnityEngine.dll")])
+                           + [source], capture_output=True, timeout=180)
+        if r.returncode:
+            raise SystemExit("csc: " + r.stdout.decode("utf-8", "replace"))
+        os.remove(source)
+    return folder
+
+
+def test_textmesh(base):
+    def uses(name, **assemblies):
+        return adapter_unity.uses_textmesh(compiled_unity_game(os.path.join(base, "textmesh-" + name), **assemblies))
+
+    check("TextMesh: the game's code writes a text in it -> yes", uses("sign", Assembly__CSharp=SIGN_CODE))
+    check("TextMesh: only looked up with GetComponent<TextMesh>() -> yes", uses("lookup", Assembly__CSharp="""
+        public class Door : UnityEngine.MonoBehaviour {
+            void Open() { GetComponent<UnityEngine.TextMesh>().enabled = true; } }"""))
+    check("TextMesh: in a module of the game, not in Assembly-CSharp -> yes",
+          uses("module", Assembly__CSharp=MENU_CODE, SunHaven_Core=SIGN_CODE))
+    check("TextMesh: UGUI interface -> no", not uses("ugui", Assembly__CSharp=MENU_CODE))
+    check("TextMesh: a class of the game with the same name -> no", not uses("homonym", Assembly__CSharp="""
+        namespace Game { public class TextMesh { public string text; }
+        public class Label { TextMesh t = new TextMesh(); void Show() { t.text = "Hello"; } } }"""))
+    check("TextMesh: only in TextMeshPro's demonstration classes (TMPro.Examples) -> no",
+          not uses("examples", Assembly__CSharp=MENU_CODE + EXAMPLES_CODE))
+    both = os.path.join(base, "textmesh-both")
+    check("TextMesh: in the demonstration classes and in the game's own -> yes",
+          uses("both", Assembly__CSharp=SIGN_CODE + EXAMPLES_CODE))
+    check("TextMesh: only in a third-party library -> no",
+          not uses("third-party", Assembly__CSharp=MENU_CODE, Febucci_TextAnimator=SIGN_CODE))
+    assembly = dotnet.Assembly(os.path.join(both, "Game_Data", "Managed", "Assembly-CSharp.dll"))
+    check(".NET metadata: the classes that use a type of another assembly, a coroutine as its outer class; None if "
+          "the type is never named", assembly.classes_using("UnityEngine", "TextMesh")
+          == {"Sign", "TMPro.Examples.Benchmark01"} and assembly.classes_using("UnityEngine", "Rigidbody") is None)
+    check("TextMesh: unreadable DLL, folder that is not a Unity game -> no", not adapter_unity.uses_textmesh(
+        unity_game(os.path.join(base, "textmesh-broken"), b"TextMesh\x00")) and not adapter_unity.uses_textmesh(base))
+    # truncated (interrupted download) and with impossible table sizes (obfuscated): refused at once, not read forever
+    path = os.path.join(both, "Game_Data", "Managed", "Assembly-CSharp.dll")
+    with open(path, "rb") as f:
+        whole = f.read()
+    tables = whole.index(b"#~\x00\x00")  # the stream's position and size are just before its name
+    rows = whole.index(b"BSJB") + int.from_bytes(whole[tables - 8:tables - 4], "little") + 24 + 4  # of TypeRef
+    damaged = []
+    for name, data in (("truncated", whole[:len(whole) // 2] + b"TextMesh\x00"),
+                       ("rows", whole[:rows] + b"\xff\xff\xff\x7f" + whole[rows + 4:])):
+        game = unity_game(os.path.join(base, "textmesh-" + name), None)
+        with open(os.path.join(game, "Game_Data", "Managed", "Assembly-CSharp.dll"), "wb") as f:
+            f.write(data)
+        damaged.append(adapter_unity.uses_textmesh(game))
+    check("TextMesh: damaged DLLs -> no, without errors", damaged == [False, False])
+    text = read_file(adapter_unity.configure(both, "en", "it"))
+    check("configure: TextMesh turned on for the game that uses it, once, without IMGUI",
+          _section(text, "TextFrameworks").count("EnableTextMesh=True") == 1 and "EnableIMGUI" not in text)
+    check("configure: no TextMesh key for the other games", "EnableTextMesh" not in read_file(
+        adapter_unity.configure(os.path.join(base, "textmesh-examples"), "en", "it")))
+
+
 # keys that PatchSmith forces on XUnity: {section: {key: value}} (add new ones here)
 GOOGLE_KEYS = {
     "Service": {"Endpoint": "GoogleTranslateV2", "FallbackEndpoint": ""},
@@ -228,6 +331,9 @@ def test_config_values(base):
               v["Behaviour"]["EnableBatching"] == "False")
     v = adapter_unity._config_values("en", "it", imgui=True)
     check("XUnity with IMGUI: EnableIMGUI=True", v.get("TextFrameworks") == {"EnableIMGUI": "True"})
+    v = adapter_unity._config_values("en", "it", imgui=True, textmesh=True)
+    check("XUnity with IMGUI and TextMesh: both keys",
+          v.get("TextFrameworks") == {"EnableIMGUI": "True", "EnableTextMesh": "True"})
     url = "http://127.0.0.1:47123/translate"
     v = adapter_unity._config_values("ja", "it", url=url)
     check("XUnity with PatchSmith's translator: CustomTranslate, address, no waits or anti-spam, "
@@ -551,6 +657,7 @@ def main(base):
     project.DATA_ROOT = os.path.join(base, "data_folder")  # none of these tests should write data, to be safe
     test_entrypoint(base)
     test_imgui(base)
+    test_textmesh(base)
     test_config_values(base)
     test_crc(base)
     test_decimals()

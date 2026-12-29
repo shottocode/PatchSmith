@@ -2,12 +2,14 @@
 translating.
 
 Sources:
-1. Steam: for a game installed from Steam, Steam's cache (appinfo.vdf) lists the official languages;
+1. Steam: for a game installed from Steam, Steam's cache (appinfo) lists the official languages;
 2. the game's files, engine by engine (Unreal: .locres per language; Unity: I2 / Unity Localization languages;
    XNA/.NET: satellites; GameMaker: files per language);
 3. for a folder that is not a Steam installation, the game can be recognized from its executables: this counts only
    if the files say nothing and the folder name resembles the game's, otherwise it is just a note.
-For Chinese the script matters (zh-TW and zh-CN are different languages).
+For Chinese the script matters (zh-TW and zh-CN are different languages). For Portuguese and Spanish the variety you
+chose comes first, but the other one counts too (a game with only the Portuguese of Portugal, for who wants the
+Brazilian one): the messages name the one the game has, and "Translate anyway" is there as always.
 When the language is there, PatchSmith SETS it where a standard, safe and reversible setting exists
 (Unreal: GameUserSettings.ini; Unity with I2: the "I2 Language" preference), with the game closed, with a log of the
 changes and restore; otherwise it explains exactly how to choose it. It does not modify Steam or unofficial
@@ -19,6 +21,7 @@ import json
 import os
 
 from . import language, legacy, steam
+from .text import DETAIL
 
 
 def _base(code):
@@ -36,6 +39,29 @@ def _steam_name(code):
     return steam.STEAM_NAMES.get(_base(code))
 
 
+def _steam_names(dest_lang):
+    """[(code, Steam name)] of the chosen language and, for Portuguese and Spanish, of its other variety."""
+    codes = [dest_lang] + [c for c in ("pt", "pt-BR", "es", "es-419")
+                           if language.same_language(c, dest_lang) and not language.same_variety(c, dest_lang)]
+    return [(c, _steam_name(c)) for c in codes if _steam_name(c)]
+
+
+def official_reason(dest_lang, found=None):
+    """The sentence that says the game has the official translation. found: the code of the language the game has, named
+    if it is the other variety of the chosen one ('pt' for who wants 'pt-BR')."""
+    if found and not language.same_variety(found, dest_lang):
+        return ("The game already has an official translation in %s (you chose %s)."
+                % (language.known_label(found), language.label(dest_lang)))
+    return "The game already has an official translation in %s." % language.label(dest_lang)
+
+
+def _label(detection, dest_lang):
+    """The name of the language to choose in the game: the one the game has (see official_reason)."""
+    found = detection.get("language")
+    return language.known_label(found) if found and not language.same_variety(found, dest_lang) \
+        else language.label(dest_lang)
+
+
 def _now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
@@ -45,28 +71,29 @@ def _now():
 def detect(folder, dest_lang, engine=None, log=None):
     """What is known about the 'dest_lang' language in the game.
 
-    {'present': True/False/None, 'sources': [text], 'notes': [text], 'steam': installation info or None,
+    {'present': True/False/None, 'language': the code of the language found (the other variety of Portuguese or Spanish,
+     if the game has only that one), 'sources': [text], 'notes': [text], 'steam': installation info or None,
      'steam_known': game recognized from the executables or None, 'steam_language': current language in Steam,
      'steam_selectable': True/False/None, 'engine': {...data for the setting...}}"""
-    r = {"present": None, "sources": [], "notes": [], "steam": None, "steam_known": None, "steam_language": None,
-         "steam_selectable": None, "engine": {}}
-    name = _steam_name(dest_lang)
-    label = language.label(dest_lang)
+    r = {"present": None, "language": None, "sources": [], "notes": [], "steam": None, "steam_known": None,
+         "steam_language": None, "steam_selectable": None, "engine": {}}
+    names = _steam_names(dest_lang)
 
     # 1) Steam (a problem with Steam's cache must never block the translation)
-    info, known, steam_says, selectable = _steam_data(folder, name, log)
+    info, known, steam_says, selectable = _steam_data(folder, names, log)
     # 2) the game's files, according to the engine
     try:
         present, engine_data = languages_in_files(folder, engine, dest_lang)
+        in_files_code = language.best([c for c in present or () if c], dest_lang) if engine_data.get("found") else None
     except Exception as e:  # a detector that fails must not block the translation
-        present, engine_data = None, {}
+        present, engine_data, in_files_code = None, {}, None
         if log:
             log("  ! Check of the languages in the files failed (%s: %s)" % (type(e).__name__, e))
     r["engine"] = engine_data
     root = engine_data.get("root") if engine_data.get("kind") == "sheet" else None
     if not info and root and os.path.normcase(root) != os.path.normcase(os.path.abspath(folder)):
         # the folder above the game was chosen: the Steam installation is recognized from the game's folder
-        root_info, _, root_says, sel_root = _steam_data(root, name, log, installed_only=True)
+        root_info, _, root_says, sel_root = _steam_data(root, names, log, installed_only=True)
         if root_info:
             info, known, steam_says, selectable = root_info, None, root_says, sel_root
     r["steam_selectable"] = selectable
@@ -74,13 +101,19 @@ def detect(folder, dest_lang, engine=None, log=None):
         r["steam"], r["steam_language"] = info, info.get("language")
     elif known:
         r["steam_known"] = known
+    steam_code, label = steam_says or None, language.label(steam_says or dest_lang)
     if steam_says is not None:
+        steam_says = bool(steam_says)
         state = "is one of the official languages" if steam_says else "is not one of the official languages"
         if info:
             r["sources"].append("Steam: %s %s" % (label, state))
     in_files = None if present is None else bool(engine_data.get("found"))
+    # a code without a region in the files ('pt') does not say which variety it is: Steam does
+    r["language"] = in_files_code if in_files_code and ("-" in in_files_code or not steam_code) else steam_code
     if in_files:
-        r["sources"].append("Game files: the %s language is present" % label)
+        r["sources"].append("Game files: the %s language is present" % (
+            language.known_label(in_files_code) if in_files_code and
+            not language.same_variety(in_files_code, dest_lang) else language.label(dest_lang)))
 
     # 3) decision
     if info:  # Steam installation: Steam wins (the language may be in a package not yet downloaded)
@@ -100,26 +133,47 @@ def detect(folder, dest_lang, engine=None, log=None):
     return r
 
 
-def _steam_data(folder, name, log, installed_only=False):
+def _steam_data(folder, names, log, installed_only=False):
     """(Steam installation, game recognized from the executables, official language according to Steam, selectable
-    in Steam); None where it is not known. Steam errors stop nothing."""
-    info = known = steam_says = selectable = None
+    in Steam); None where it is not known. The official language is the code of the first of 'names' (see _steam_names)
+    that Steam lists as supported, '' if there is none. Steam errors stop nothing; what could not be read is in the log
+    on disk."""
+    info = known = steam_says = selectable = app_data = None
     try:
         info = steam.game_installed(folder)
         if not info and not installed_only:
             known = steam.identify_from_executables(folder)
         appid = info["appid"] if info else known["appid"] if known else None
-        if appid and name:
+        if appid and names:
             app_data = steam.app_info(appid)
             if app_data:
                 officials = steam.official_from_info(app_data)
+                found = names[0]
                 if officials is not None:
-                    steam_says = bool(officials.get(name, {}).get("supported"))
-                selectable = name in steam.selectable_from_info(app_data)
+                    found = next((n for n in names if officials.get(n[1], {}).get("supported")), ("", names[0][1]))
+                    steam_says = found[0]
+                selectable = found[1] in steam.selectable_from_info(app_data)
+        silence = _steam_silence(appid if names else None, app_data) if log and steam_says is None else None
+        if silence:
+            log(DETAIL + "  " + silence)
     except Exception as e:
         if log:
             log("  ! Failed to read Steam data (%s: %s): continuing without" % (type(e).__name__, e))
     return info, known, steam_says, selectable
+
+
+def _steam_silence(appid, app_data):
+    """Why Steam's cache says nothing about the languages of the game, for the log on disk; None if there is nothing
+    to say (a PC without Steam, a game that is not on Steam)."""
+    if not steam.steam_folder():
+        return None
+    if not steam.has_cache():
+        return "Steam is installed, but its data on the games was not found: official languages not known."
+    if not appid:
+        return None
+    if not app_data:
+        return "Steam has no data on this game (%s): official languages not known." % appid
+    return "Steam's data on this game (%s) does not list its languages." % appid
 
 
 def languages_in_files(folder, engine, dest_lang):
@@ -180,6 +234,17 @@ def languages_in_files(folder, engine, dest_lang):
         codes = {c for i in resource_sets for cultures in i["bases"].values() for c in cultures}
         codes |= {i["neutral_language"] for i in resource_sets if i["neutral_language"]}
         return codes, {"kind": "xna", "found": language.best(codes, dest_lang) is not None}
+    if engine == "RenPy":
+        from . import adapter_renpy, interruption
+        games = adapter_renpy.find_games(folder)
+        if len(games) != 1:
+            return None, {}
+        game = adapter_renpy.Game(games[0])
+        names = game.languages()  # the folders of tl/, with the names chosen by the developers
+        # a folder of the language is not enough: it may hold only the menus that come with Ren'Py, or empty texts
+        found = any(c and language.same_language(c, dest_lang) for c in names.values()) and \
+            adapter_renpy.read_texts(game, dest_lang, check=interruption.check).official(dest_lang) is not None
+        return {c or n for n, c in names.items()}, {"kind": "renpy", "found": found}
     if engine == "GameMaker":
         from . import adapter_csv, adapter_gamemaker
         found = adapter_gamemaker.localization_file(folder)
@@ -248,7 +313,7 @@ def set_(folder, detection, dest_lang, log=print, consent=False):
     """Sets the language where it can be done safely. Returns (done, [lines to show]); done is None when the
     user's consent is needed (e.g. to modify the executables): then the lines are the proposal."""
     m = detection.get("engine") or {}
-    name = language.label(dest_lang)
+    name = _label(detection, dest_lang)
     in_menu = "choose %s in the game's options menu" % name
     if m.get("kind") == "sheet":
         from . import games as sheets
@@ -259,7 +324,7 @@ def set_(folder, detection, dest_lang, log=print, consent=False):
             return False, ["The folder contains %d copies of %s (%s): choose the folder of just one."
                            % (len(m["roots"]), sheet.NAME, "; ".join(m["roots"]))]
         if sheet and m.get("root"):
-            return sheet.set_language(m["root"], dest_lang, consent, log)
+            return sheet.set_language(m["root"], detection.get("language") or dest_lang, consent, log)
     if m.get("kind") == "unreal" and m.get("tag"):
         from . import language_unreal
         gus = language_unreal.settings_file(m.get("project"), folder)
@@ -490,8 +555,13 @@ def _restore_setting(folder, log):
 
 def message(detection, dest_lang, setting=None, done=False):
     """Lines to show the user when the official language is there."""
-    name = language.label(dest_lang)
-    lines = ["The game already has an official translation in %s: it's better than an automated translation." % name]
+    name = _label(detection, dest_lang)
+    if name == language.label(dest_lang):
+        lines = ["The game already has an official translation in %s: it's better than an automated translation."
+                 % name]
+    else:  # the other variety (e.g. only the Portuguese of Portugal for who chose the Brazilian one)
+        lines = ["The game already has an official translation in %s (you chose %s): an official translation is "
+                 "usually better than an automated one." % (name, language.label(dest_lang))]
     lines += ["  - " + f for f in detection["sources"]]
     if setting:
         lines += setting
@@ -501,7 +571,7 @@ def message(detection, dest_lang, setting=None, done=False):
         return lines  # the game sheet already said what it did, or why not and what to do
     info = detection.get("steam")
     if info:
-        if detection.get("steam_language") == _steam_name(dest_lang):
+        if detection.get("steam_language") == _steam_name(detection.get("language") or dest_lang):
             lines.append("Steam already uses %s for this game: if the game is in another language, select it from its "
                          "options." % name)
         elif detection.get("steam_selectable"):

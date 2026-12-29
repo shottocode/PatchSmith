@@ -103,6 +103,29 @@ def main(base):
               and language.best(["zh-Hans", "en"], "zh-TW") is None
               and language.best(["zh-Hans", "zh-Hant"], "zh-TW") == "zh-Hant"
               and language.best(["zh-Hans", "zh-Hant"], "zh-CN") == "zh-Hans")
+    sentences = {  # the game's language, from a few lines of dialogue
+        "id": ["Aku harus cari petunjuk...", "Kamu tidak bisa masuk ke sana.", "Ini untuk adik kita yang hilang."],
+        "vi": ["Tôi không biết bạn là người của làng này.", "Đó là một thanh kiếm cho những người đã mất."],
+        "da": ["Jeg er ikke bange for dig, og det ved du.", "Hvad er det, som du har til mig?"],
+        "no": ["Jeg er ikke redd for deg, og det vet du.", "Hva er det som du har til meg?"],
+        "fi": ["Minä olen täällä, mutta hän ei ole.", "Tämä on se avain, joka oli kadonnut, kun tulin."],
+        "cs": ["Já jsem ten, kdo to ví, ale ty jsi se neptal.", "Není to tak, jak se zdá, v lese jsou vlci."],
+        "hu": ["Ez az a kulcs, amit nem találtam meg.", "Ha el akarsz menni, csak vidd magaddal és ne félj."],
+        "ro": ["Nu este nimeni în casă, dar ușa este deschisă.", "Mai sunt trei chei pe care să le găsești cu mine."],
+        "en": ["Is that a key? It is not for you.", "You have to go to the tower with all of your men."],
+        "it": ["Non è la chiave che cerchi.", "Il re è nella torre con la sua spada, ma non lo sa."],
+        "fr": ["La clé est dans la tour avec le roi.", "Vous ne pouvez pas entrer, il est trop tard."],
+        "de": ["Der Schlüssel ist nicht hier, und ich weiß es.", "Sie sind mit dem König auf dem Turm."],
+        "es": ["La llave no está en la torre con el rey.", "No es para ti, pero lo puedes ver."],
+        "pt": ["A chave não está na torre com o rei.", "Você não pode entrar, mas o seu irmão pode."],
+        "nl": ["De sleutel is niet in het huis van je broer.", "Ik heb dat ook voor je gedaan, maar niet met hem."],
+        "sv": ["Jag är inte rädd för dig och det vet du.", "Nyckeln är inte på bordet, den har en tjuv."],
+        "pl": ["Nie jest tak, jak się wydaje, ale to nic.", "Klucz jest w wieży, czy nie wiesz, co to jest?"],
+        "tr": ["Bu bir anahtar değil, çok eski bir taş.", "Senin için ne var, ve bu ne kadar?"],
+    }
+    wrong = {code: language.detect(texts) for code, texts in sentences.items() if language.detect(texts)[0] != code}
+    check("the game's language is recognized from its words, also the less common ones%s"
+          % (": %s" % wrong if wrong else ""), not wrong)
 
     # === Steam ==========================================================================================
     steam_root = os.path.join(base, "Steam")

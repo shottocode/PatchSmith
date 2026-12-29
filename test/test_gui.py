@@ -11,7 +11,8 @@ install" with "Install…" and the model suited to the (simulated) graphics card
 copy of the game in another folder that reuses its translations; the "Re-translate" button after the check at
 startup. From step 6: "Fix translations…" (a line fixed in the window and saved: valid translation memory, Reapply on
 its own) and the "Fix translations" button in the end dialog (the rest in test/test_corrections.py).
-Also the notice of a newer version (once a day, turned off and on again) and the "Update" button.
+Also the notice of a newer version (once a day, turned off and on again) and the "Update" button, and "Steam games…"
+(a fake list of installed games: search, keyboard, choice, no Steam) with the main window at its minimum size.
 Game profile, translation memory and settings go to the PATCHSMITH_DATA folder (test/run_all.py creates a temporary
 one); without it, to "data-gui-test" next to the test game: never among PatchSmith's real data. The settings that
 were already in that folder are put back as they were at the end (even if PATCHSMITH_DATA points to the real data).
@@ -34,8 +35,8 @@ import tkinter as tk  # noqa: E402
 from tkinter import ttk  # noqa: E402
 
 import fake_web_game  # noqa: E402
-from patchsmith import (auto as automatic, github, outcome, gui, ollama, project, report,
-                        theme, updater)  # noqa: E402
+from patchsmith import (auto as automatic, github, interruption, outcome, gui, gui_steam, ollama, progress, project,
+                        report, steam, theme, ui_language, updater)  # noqa: E402
 
 # the expected title of the "Analyze and translate" end dialog for each outcome
 TITLES = {"OK": "Translation installed", "PARTIAL": "Translation partially installed",
@@ -94,6 +95,8 @@ def main(folder):
         path, outcome_ok = _trial(folder, reports)
         _trial_saved_languages()
         _trial_live_journal()
+        _trial_steam_games(os.path.dirname(os.path.abspath(folder)))
+        _trial_progress()
         _trial_updates()
         _trial_update_button()
     finally:  # even if the test stops halfway
@@ -204,6 +207,238 @@ def _pump(root, until, seconds=5):
     for _ in range(10):
         root.update()
         time.sleep(0.02)
+
+
+def _outside(window):
+    """The texts of the buttons, fields and menus that do not fit in the window, or that are narrower than their
+    text."""
+    window.update()
+    x, y, wrong = window.winfo_rootx(), window.winfo_rooty(), []
+
+    def visit(w):
+        for child in w.winfo_children():
+            if isinstance(child, tk.Toplevel) or not child.winfo_viewable():
+                continue
+            if isinstance(child, (ttk.Button, ttk.Combobox, ttk.Entry)) and (
+                    child.winfo_rootx() < x or child.winfo_rooty() < y
+                    or child.winfo_rootx() + child.winfo_width() > x + window.winfo_width()
+                    or child.winfo_rooty() + child.winfo_height() > y + window.winfo_height()
+                    or isinstance(child, ttk.Button) and child.winfo_width() < child.winfo_reqwidth()):
+                wrong.append(str(child.cget("text")) if isinstance(child, ttk.Button) else str(child))
+            visit(child)
+    visit(window)
+    return wrong
+
+
+def _trial_steam_games(base):
+    """"Steam games…": the window with the (fake) installed games, the search, the keyboard, the folder in the field as
+    with "Browse…"; and the main window that still fits at its minimum size, in every language."""
+    names = ["Azure Harbor", "Lantern Keeper", "Moonlit Caf\u00e9", "Stop", "Zeppelin Days"]
+    games = [{"appid": str(i), "name": n, "folder": os.path.join(base, "steamapps", "common", n)}
+             for i, n in enumerate(names)]
+    answer = {"games": games}
+    disk = threading.Event()  # (cleared: a disk that has to wake up)
+    disk.set()
+
+    def installed_games(steam=None):
+        disk.wait(20)
+        if isinstance(answer["games"], Exception):
+            raise answer["games"]
+        return answer["games"]
+    real, steam.installed_games = steam.installed_games, installed_games
+    real_choice = gui.filedialog.askdirectory
+    with open(gui._settings(), "w", encoding="utf-8") as f:
+        json.dump({"version": 2, "backend": "local", "interface": "en"}, f)
+    root = tk.Tk()
+    try:
+        app = gui.App(root)
+        app.forced_backend = "fake"
+
+        def window():
+            w = app._steam_games()
+            _pump(root, lambda: w.is_closed or w._waiting is None)
+            return w
+
+        def shown(w):
+            return [w.tree.item(i, "values")[0] for i in w.tree.get_children()]
+        misplaced = {}
+        for language in ui_language.languages():
+            app._change_ui(language)
+            root.geometry("%dx%d" % root.minsize())
+            wrong = _outside(root)
+            edges = {w.winfo_rootx() + w.winfo_width() for w in (app.btn_steam, app.btn_report, app.btn_restore)}
+            aligned = len({(w.winfo_rooty(), w.winfo_height()) for w in (
+                app.folder_entry, app.btn_browse, app.btn_steam)}) == 1 and len(edges) == 1
+            w = window()
+            wrong += _outside(w.top)
+            w.close()
+            if wrong or not aligned or app.folder_entry.winfo_width() < 250:
+                misplaced[language] = (wrong, aligned, app.folder_entry.winfo_width())
+        app._change_ui("en")
+        check("main window at its minimum size, in every language: everything inside, 'Steam games…' level with "
+              "'Browse…' and with the right edge (%s)" % (misplaced or "all right"), not misplaced)
+
+        gui.filedialog.askdirectory = lambda **_k: games[4]["folder"].replace(os.sep, "/")
+        app._browse()
+        browsed = app.folder.get()
+        w = window()
+        check("Steam games: the names as they are, the game already in the field selected, 'Choose' ready",
+              shown(w) == names and w.tree.selection() == ("4",) and browsed == games[4]["folder"]
+              and w.btn_choose.instate(["!disabled"]) and w.top.title() == "Steam games")
+        w.search.set("caf  MOON")
+        found = shown(w)
+        w.search.set("nothing like this")
+        nothing = (shown(w), str(w.message.cget("text")), w.message.winfo_manager(), w.btn_choose.instate(["disabled"]))
+        w.confirm()  # Enter with nothing found: nothing happens
+        still_open = not w.is_closed
+        w._esc()
+        check("Steam games: search without accents, capitals or order; nothing found is said; Esc empties the search",
+              found == ["Moonlit Caf\u00e9"] and nothing == ([], "No game with this name.", "grid", True) and still_open
+              and shown(w) == names and not w.is_closed and not w.message.winfo_manager())
+        w._esc()
+        check("Steam games: Esc again closes, and the folder stays as it was", w.is_closed
+              and not w.top.winfo_exists() and app.folder.get() == browsed)
+
+        chosen = []
+        for way in ("enter in the search", "enter in the list", "double click", "button"):
+            app.folder.set("")
+            w = window()
+            w.top.focus_force()
+            if way == "enter in the search":
+                w.search.set("azure")
+                w.search_entry.focus_force()
+                w.search_entry.event_generate("<Return>")
+            elif way == "enter in the list":
+                w.search_entry.focus_force()
+                w.search_entry.event_generate("<Down>")
+                root.update()
+                w.tree.event_generate("<Down>")
+                w.tree.event_generate("<Return>")
+            elif way == "double click":
+                x, y, width, height = w.tree.bbox("3")
+                for event in ("<ButtonPress-1>", "<ButtonRelease-1>", "<ButtonPress-1>"):  # (then it is closed)
+                    w.tree.event_generate(event, x=x + 5, y=y + height // 2)
+            else:
+                w._select(2)
+                root.update()
+                w.btn_choose.invoke()
+            root.update()
+            chosen.append(app.folder.get() if w.is_closed else None)
+        check("Steam games: Enter in the search and in the list, double click and 'Choose' put the folder in the field "
+              "and close (%s)" % [os.path.basename(c or "") for c in chosen],
+              chosen == [games[i]["folder"] for i in (0, 1, 3, 2)])
+        disk.clear()
+        app._steam_games().close()  # before the list is there
+        w = app._steam_games()
+        w.search.set("lantern")
+        _pump(root, lambda: False, seconds=0.3)
+        waiting = str(w.message.cget("text")), w.btn_choose.instate(["disabled"]), w.is_closed
+        disk.set()
+        _pump(root, lambda: w._waiting is None)
+        check("Steam games: while the list is being read the window answers; what was typed meanwhile counts (%s)"
+              % (waiting,), waiting == ("Looking for the games installed by Steam\u2026", True, False)
+              and shown(w) == ["Lantern Keeper"])
+        w.close()
+        first, second = window(), app._steam_games()
+        first.close()
+        check("Steam games: only one window at a time", first is second)
+
+        said = []
+        for answer["games"] in (None, []):
+            w = window()
+            said.append((str(w.message.cget("text")), w.message.winfo_manager(), w.btn_choose.instate(["disabled"])))
+            w.search.set("azure")
+            w.confirm()
+            said[-1] += (str(w.message.cget("text")) == said[-1][0] and not w.is_closed,)
+            w.close()
+        check("Steam games: without Steam, or without games, the window says so", said == [
+            (gui_steam.NO_STEAM, "grid", True, True), (gui_steam.NO_GAMES, "grid", True, True)])
+
+        answer["games"] = ValueError("test")
+        windows = len(WINDOWS)
+        app.btn_steam.invoke()
+        _pump(root, lambda: len(WINDOWS) > windows)
+        check("Steam games: an unexpected error is said, and the window closes", app._steam_window.is_closed
+              and len(WINDOWS) == windows + 1 and WINDOWS[-1][0] == "Unexpected error")
+        answer["games"] = games
+        app._change_theme()  # (the window takes the colors of the moment)
+        w = window()
+        colors = (str(w.top.cget("background")), app.colors["background"])
+        w.close()
+        app._change_theme()
+        check("Steam games: light and dark like the main window", colors[0] == colors[1])
+    finally:
+        disk.set()
+        steam.installed_games, gui.filedialog.askdirectory = real, real_choice
+        root.destroy()
+
+
+def _trial_progress():
+    """The bar while translating: it bounces in the phases without a count, fills up with the percentage and the time
+    left while the texts are translated, bounces again after "Stop"; the next operation starts from scratch."""
+    steps, go, now = [], [threading.Event() for _ in range(4)], [1000.0]
+    texts = ["Text number %03d" % i for i in range(200)]
+
+    def work(_folder):
+        steps.append("detection")
+        go[0].wait(10)
+        p = progress.start(texts)
+        p.clock = lambda: now[0]
+        try:
+            for start in range(0, 200, 50):
+                p.group(texts[start:start + 50])
+                now[0] += 60  # a minute for each group of 50
+                if start == 50:
+                    steps.append("half")
+                    go[1].wait(10)
+                    interruption.check()
+            steps.append("counted")
+        finally:
+            progress.finish()
+        steps.append("writing")
+        go[2].wait(10)
+    root = tk.Tk()
+    try:
+        app = gui.App(root)
+        app._check_code = lambda: None
+
+        def state():
+            return str(app.bar.cget("mode")), app.progress_text.get(), bool(app.progress_label.winfo_manager())
+        seen = {}
+        app._start("Analyze and translate", work, stoppable=True, needs_folder=False, keep_log=False)
+        _pump(root, lambda: steps == ["detection"])
+        seen["before"] = state()
+        go[0].set()
+        _pump(root, lambda: app.progress_text.get().endswith("left"))
+        seen["translating"], seen["value"] = state(), float(app.bar.cget("value"))
+        go[1].set()
+        _pump(root, lambda: steps[-1] == "writing")
+        seen["after"] = state()
+        go[2].set()
+        _pump(root, lambda: not app._busy())
+        seen["end"] = bool(app.bar_row.winfo_manager())
+        check("window: the bar bounces, then shows how much is done and how much is left, then bounces again (%s)"
+              % seen, seen["before"] == ("indeterminate", "", False)
+              and seen["translating"] == ("determinate", "25% translated, about 2 minutes left", True)
+              and seen["value"] == 25 and seen["after"] == ("indeterminate", "", False) and seen["end"] is False)
+        del steps[:]
+        for g in go:
+            g.clear()
+        go[0].set()
+        app._start("Analyze and translate", work, stoppable=True, needs_folder=False, keep_log=False)
+        _pump(root, lambda: steps[-1:] == ["half"] and app.progress_label.winfo_manager())
+        shown = state()[0]
+        app._stop()
+        _pump(root, lambda: not app.progress_label.winfo_manager())
+        stopping = state()
+        go[1].set()
+        _pump(root, lambda: not app._busy())
+        check("window: after 'Stop' no count, and nothing is left for the next operation",
+              shown == "determinate" and stopping == ("indeterminate", "", False) and progress.current() is None
+              and not app.bar_row.winfo_manager())
+    finally:
+        interruption.reset()
+        root.destroy()
 
 
 def _trial_updates():
@@ -430,6 +665,13 @@ def _trial(folder, reports):
     check("unsupported engine with text files: question about the experimental translation",
               len(WINDOWS) == windows + 1 and WINDOWS[-1][0] == "Engine not yet supported"
               and "RenPy" in WINDOWS[-1][1] and ("Yes", "experimental") in WINDOWS[-1][2])
+    reason = "The game's files are packed in one archive (app.asar), which PatchSmith cannot open yet."
+    app._show_outcome("Analysis and translation", outcome.Outcome("NOT_SUPPORTED", reason, actions=["experimental"],
+                                                             extra={"left_in": "app.asar"}))
+    check("game packed in an archive with other files with text: the question says why and what stays in the original",
+              len(WINDOWS) == windows + 2 and WINDOWS[-1][0] == "Game not yet supported"
+              and WINDOWS[-1][1].startswith(reason) and "stays in the original language" in WINDOWS[-1][1]
+              and ("Yes", "experimental") in WINDOWS[-1][2])
 
     # unexpected error during the job: dialog with the type, traceback in the log on disk
     real = automatic.analyze_and_translate

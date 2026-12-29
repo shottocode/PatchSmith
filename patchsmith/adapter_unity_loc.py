@@ -24,7 +24,7 @@ import struct
 
 from . import unityfs
 
-_TABLE = re.compile(r"^localization-string-tables-.*\(([A-Za-z]{2,3}(?:-[A-Za-z]+)?)\)_.*\.bundle$", re.I)
+_TABLE = re.compile(r"^localization-string-tables-.*\(([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)\)_.*\.bundle$", re.I)
 # fallback name: "localization-string-tables-<language>_assets_..." or "localization_<language>_assets_..."
 _LANGUAGE_NAME = re.compile(r"^locali[sz]ation[-_](?:string[-_]tables?[-_])?(.+?)_assets_.*\.bundle$", re.I)
 _CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$", re.I)

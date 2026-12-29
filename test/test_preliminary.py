@@ -124,7 +124,8 @@ def test_checks(base):
 
     # languages
     cases ={("Inglesse", "it"): None, ("en", "Italianoo"): None, ("xx", "it"): "continue", ("it", "it"): None,
-            ("en", "it"): "ok", (language.AUTO, "it"): "ok", ("en", "pt-BR"): "continue"}
+            ("en", "it"): "ok", (language.AUTO, "it"): "ok", ("en", "pt-BR"): "ok", ("en", "xx-YY"): "continue",
+            ("es", "es-419"): None}
     wrong_seeds = []
     for (src_lang, a), expected in cases.items():
         found = [p for p in automatic.preflight_checks(game, "fake", "translate", src_lang, a) if p.code == "LANGUAGE"]

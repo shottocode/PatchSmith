@@ -193,7 +193,8 @@ def _translate_core(text, depth=0):
     _verbatim, m, markers, translation = best
     values = list(m.groups())
     if depth < 2:  # the pieces of text inside (e.g. " (387 from other games)"): translated too
-        values = [_translate_piece(v, depth + 1) if s[-1] in "sr" else v for s, v in zip(markers, values)]
+        values = [_translate_piece(v, depth + 1, text[:m.start(i)].endswith(": ")) if s[-1] in "sr" else v
+                  for i, (s, v) in enumerate(zip(markers, values), 1)]
     return _fill(translation, markers, values)
 
 
@@ -219,7 +220,13 @@ def _by_sentences(text):
     return "".join(output)
 
 
-def _translate_piece(text, depth=0):
+def _uncapitalized(sentence):
+    """With a lowercase initial (as outcome._lowercase: 'IL2CPP', 'BepInEx' keep their capital)."""
+    first = sentence.split(" ", 1)[0]
+    return sentence if any(c.isupper() for c in first[1:]) else sentence[:1].lower() + sentence[1:]
+
+
+def _translate_piece(text, depth=0, after_colon=False):
     m = _PREFIX.match(text)
     prefix, core, tail = m.group(1), m.group(2), m.group(3)
     if not re.search(r"[A-Za-zÀ-ÿ]{2}", core):  # numbers and symbols: only an entry of the file (e.g. "A:" -> "To:")
@@ -231,8 +238,9 @@ def _translate_piece(text, depth=0):
         capital = core[:1].upper() + core[1:]
         found = _translate_core(capital, depth)
         if found != capital:
-            first = found.split(" ", 1)[0]  # (as outcome._lowercase: 'IL2CPP', 'BepInEx' keep their capital)
-            translated = found if any(c.isupper() for c in first[1:]) else found[:1].lower() + found[1:]
+            translated = _uncapitalized(found)
+    elif translated != core and after_colon and re.match(r"I\b", core):  # (the English "I" is always a capital)
+        translated = _uncapitalized(translated)
     if translated == core and core.endswith(("…", "...")):
         # an operation in progress ("Analysis and translation…" under the log): the file has its name without the dots
         stem = core.rstrip(".…")
@@ -415,8 +423,8 @@ def _looks_like_text(s):
         return False
     if re.search(r"\b(?:var|func|class|extends|return|elif|def|import)\b.*[:=(]|\(\)|\)\s*->|\[[^\]]*\]\?"
                  r"|^#|==|^if .*:$|^for \w+ in .+:$|^[a-z_][\w.]* = |\b[a-z_]\w*\.[a-z_]\w*\("
-                 r"|(?<![\w%])_[a-z]\w*", core):
-        return False  # code (e.g. the script for Godot) or regular expressions
+                 r"|(?<![\w%])_[a-z]\w*|^(?:init|except|translate) [\w% ]+:$|^(?:old|new) %s$", core):
+        return False  # code (e.g. the scripts for Godot and Ren'Py) or regular expressions
     if re.match(r"[A-Z][a-z]+=\S", core) or re.fullmatch(r"[a-z][\w-]*:", core):
         return False  # a line of a configuration file (Program=...), the prefix of a signal (removed:)
     if re.fullmatch(r"<.*>|-\w[\w-]*:?|\[assembly: .*\]|using [\w.]+;", core):
@@ -433,7 +441,8 @@ def _looks_like_text(s):
 
 
 def program_texts(folder=None):
-    """The texts of the code (patchsmith/*.py, in English), without the docstrings, as they go in a language file."""
+    """The texts of the code (patchsmith/*.py, in English), without the docstrings and the lists of words of the games
+    (constants called ..._WORDS), as they go in a language file."""
     folder = folder or os.path.dirname(os.path.abspath(__file__))
     texts = set()
     for name in sorted(os.listdir(folder)):
@@ -448,6 +457,8 @@ def program_texts(folder=None):
                 skip.add(id(n.body[0].value))
             if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "namedtuple":
                 skip.update(id(a) for a in n.args)
+            if isinstance(n, ast.Assign) and any("WORDS" in getattr(t, "id", "") for t in n.targets):
+                skip.update(id(a) for a in ast.walk(n.value))  # words looked for in the games: never shown
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
                 for piece in n.value.split("\n"):

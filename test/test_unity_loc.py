@@ -186,6 +186,18 @@ def test_languages(base):
     languages, data = official_language.languages_in_files(game, "Unity", "it")
     check("official language: Italian found from the tables (the catalog does not say it)",
               data.get("found") is True and {"en", "it"} <= {c.lower() for c in languages})
+    # "Translate anyway": the English table is translated, the official Italian one stays as it is
+    bundles = [os.path.join(d, n) for d, _, names in os.walk(game) for n in names if n.endswith(".bundle")]
+    before = {b: fingerprint(b) for b in bundles}
+    path, _, d = automatic.analyze_and_translate(game, "en", "it", backend="fake", log=silent)
+    first = d["outcome"].code
+    path2, completed, d = automatic.analyze_and_translate(game, "en", "it", backend="fake", log=silent,
+                                                          translate_anyway=True)
+    changed = [os.path.basename(b) for b in bundles if fingerprint(b) != before[b]]
+    check("official language and 'Translate anyway': only the English table changes, and 'Restore originals' puts it "
+          "back (%s)" % changed, not path and first == "OFFICIAL" and path2 and completed
+          and changed == ["localization-string-tables-english_assets_all.bundle"]
+          and automatic.restore(game, silent) and before == {b: fingerprint(b) for b in bundles})
 
 
 def _flow(base, name, bundle_aa, catalog, extra=None, origin="en"):

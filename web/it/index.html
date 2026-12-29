@@ -97,11 +97,12 @@
         <tr role="row"><th scope="row" role="rowheader">Godot 4</th><td role="cell" data-label="Nella cartella:">un file <code>.pck</code></td><td role="cell"><span class="yes">Sì</span>, se usa le tabelle delle traduzioni</td><td role="cell" data-label="Provato su:">You Know The Drill</td></tr>
         <tr role="row"><th scope="row" role="rowheader">Electron, NW.js, HTML5</th><td role="cell" data-label="Nella cartella:"><code>index.html</code>, spesso in <code>resources\app</code></td><td role="cell"><span class="yes">Sì</span>, se i file non sono chiusi in <code>app.asar</code></td><td role="cell" data-label="Provato su:">Sudoku Mansion, Now That's a Big Dragon</td></tr>
         <tr role="row"><th scope="row" role="rowheader">XNA, FNA, MonoGame</th><td role="cell" data-label="Nella cartella:">file <code>.xnb</code> in <code>Content</code>, oppure <code>FNA.dll</code> o <code>MonoGame.Framework.dll</code></td><td role="cell"><span class="yes">Sì</span>, se usa le risorse di lingua .NET</td><td role="cell" data-label="Provato su:">Rogue Legacy</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">RPG Maker MV e MZ</th><td role="cell" data-label="Nella cartella:"><code>rpg_core.js</code> o <code>rmmz_core.js</code></td><td role="cell"><span class="trial">Sperimentale</span>: prima PatchSmith ti chiede conferma</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">RPG Maker MV e MZ</th><td role="cell" data-label="Nella cartella:"><code>rpg_core.js</code> o <code>rmmz_core.js</code></td><td role="cell"><span class="yes">Sì (novità)</span>: dialoghi, scelte, menu e oggetti</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Ren'Py</th><td role="cell" data-label="Nella cartella:">una cartella <code>renpy</code> e una <code>game</code></td><td role="cell"><span class="yes">Sì (novità)</span>, dalla versione 6.18, se gli script non sono cifrati</td><td role="cell" data-label="Provato su:">The Question</td></tr>
       </tbody>
     </table>
     <div class="not">
-      <p><strong>Non ancora</strong> Ren'Py, Godot 3, KiriKiri, Wolf RPG Editor, Unity IL2CPP a 32 bit e GameMaker con i testi dentro <code>data.win</code>.</p>
+      <p><strong>Non ancora</strong> Godot 3, RPG Maker XP, VX, VX Ace, 2000 e 2003, TyranoBuilder, KiriKiri, Wolf RPG Editor, Unity IL2CPP a 32 bit e GameMaker con i testi dentro <code>data.win</code>.</p>
       <p><strong>No</strong> Giochi online o con anti-cheat, e giochi per console in un emulatore.</p>
     </div>
     <p class="intro">Tutti i casi, uno per uno, sono nella <a href="https://github.com/shottocode/PatchSmith/blob/main/LEGGIMI.md#giochi-supportati">tabella completa su GitHub</a>.</p>
@@ -114,7 +115,7 @@
     <div class="steps">
       <ol>
         <li><h3>Scarica ed estrai</h3>Estrai lo zip dove vuoi e apri <code>PatchSmith.exe</code>. Si avvia subito, senza installazione.</li>
-        <li><h3>Scegli la cartella del gioco</h3>È quella che contiene il file <code>.exe</code> del gioco. Su Steam: tasto destro sul gioco, Gestisci, Sfoglia i file locali.</li>
+        <li><h3>Scegli la cartella del gioco</h3>È quella che contiene il file <code>.exe</code> del gioco. Per un gioco di Steam, premi <b>Giochi Steam…</b> e sceglilo dall'elenco.</li>
         <li><h3>Premi «Analizza e traduci»</h3>La prima volta ti propone di installare il traduttore locale gratuito. Poi trova i testi, fa una copia dei file originali e scrive la traduzione. Quando ha finito, avvia il gioco.</li>
       </ol>
       <img src="../img/window-it.png" width="902" height="652" loading="lazy" alt="La finestra di PatchSmith dopo aver tradotto i 23 testi di Lantern Keeper">
@@ -127,7 +128,7 @@
   <div class="wrap">
     <h2>Scegli chi traduce</h2>
     <dl class="translators">
-      <div><dt>Traduttore locale</dt><dd>È quello consigliato: gira sul tuo PC, senza account e senza limiti, e poi funziona anche offline. Si installa una volta sola, se dici di sì: usa Ollama (1,5&nbsp;GB) e un modello TranslateGemma di Google (3,3 o 8,1&nbsp;GB). Va meglio con una scheda video NVIDIA.</dd></div>
+      <div><dt>Traduttore locale</dt><dd>È quello consigliato: gira sul tuo PC, senza account e senza limiti, e poi funziona anche offline. Si installa una volta sola, se dici di sì: usa Ollama (1,5&nbsp;GB) e un modello TranslateGemma di Google (3,3 o 8,1&nbsp;GB). Va meglio con una scheda video: provato con NVIDIA; dovrebbero funzionare anche le schede AMD e Intel, ma non sono ancora state provate.</dd></div>
       <div><dt>DeepL</dt><dd>Con la tua chiave gratuita «DeepL API Free»: 500.000 caratteri al mese.</dd></div>
       <div><dt>MyMemory</dt><dd>Senza registrazione: 5.000 caratteri al giorno, 50.000 se indichi un'email.</dd></div>
       <div><dt>Google</dt><dd>Gratuito ma non ufficiale: spesso blocca le richieste. PatchSmith tiene ciò che ha già tradotto.</dd></div>

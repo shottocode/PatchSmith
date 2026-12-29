@@ -10,15 +10,18 @@ import sys
 
 AUTO = "auto"
 
-# Google Translate codes with their English name.
+# Codes of the languages with their English name: those of Google Translate, plus the two regional ones (REGIONAL),
+# which each translator receives with the code it knows (see backend).
 NAMES = {
     "en": "English", "it": "Italian", "ja": "Japanese", "zh-CN": "Simplified Chinese",
     "zh-TW": "Traditional Chinese", "ko": "Korean", "fr": "French", "de": "German", "es": "Spanish",
     "pt": "Portuguese", "ru": "Russian", "pl": "Polish", "tr": "Turkish", "nl": "Dutch", "sv": "Swedish",
     "da": "Danish", "no": "Norwegian", "fi": "Finnish", "cs": "Czech", "hu": "Hungarian", "ro": "Romanian",
     "el": "Greek", "uk": "Ukrainian", "ar": "Arabic", "he": "Hebrew", "th": "Thai", "vi": "Vietnamese",
-    "id": "Indonesian", "hi": "Hindi",
+    "id": "Indonesian", "hi": "Hindi", "pt-BR": "Brazilian Portuguese", "es-419": "Latin American Spanish",
 }
+# Regional languages: only to translate into (the "To" menu). The game's language is recognized without its region.
+REGIONAL = ("pt-BR", "es-419")
 AUTO_LABEL = "Detect automatically"
 
 # Language names written in their own language: in language selection menus they must not be translated.
@@ -37,7 +40,11 @@ ENDONYM = {
     "ru": "Русский", "pl": "Polski", "ja": "日本語", "ko": "한국어", "zh-CN": "简体中文", "zh-TW": "繁體中文",
     "nl": "Nederlands", "tr": "Türkçe", "sv": "Svenska", "da": "Dansk", "no": "Norsk", "fi": "Suomi",
     "cs": "Čeština", "hu": "Magyar", "ro": "Română", "el": "Ελληνικά", "uk": "Українська",
+    "pt-BR": "Português (Brasil)", "es-419": "Español (Latinoamérica)",
 }
+
+# regions where the Spanish of Latin America is used (419 = Latin America; UR: Uruguay in Python's Windows list)
+_LATIN_AMERICA = set("419 latam ar bo br bz cl co cr cu do ec gt hn mx ni pa pe pr py sv us ur uy ve".split())
 
 
 def comparison_key(code):
@@ -54,13 +61,33 @@ def comparison_key(code):
 
 
 def same_language(a, b):
+    """True also for two varieties of the same language ('pt' and 'pt-BR'): see same_variety."""
     return comparison_key(a) == comparison_key(b)
 
 
+def variety(code):
+    """The variety of a language: 'pt-BR' for the Portuguese of Brazil, 'es-419' for the Spanish of Latin America
+    ('es-MX', 'es-AR'...), 'pt' and 'es' for the others (also without a region: it is not known which one it is), the
+    comparison key for the other languages."""
+    key = comparison_key(code)
+    regions = (code or "").strip().replace("_", "-").lower().split("-")[1:]
+    if key == "pt" and "br" in regions:
+        return "pt-BR"
+    if key == "es" and _LATIN_AMERICA.intersection(regions):
+        return "es-419"
+    return key
+
+
+def same_variety(a, b):
+    """True if a translation into 'a' is also one into 'b': the same language and, for Portuguese and Spanish, the same
+    side of the ocean."""
+    return variety(a) == variety(b)
+
+
 def best(candidates, dest_lang):
-    """The code among 'candidates' that best matches 'dest_lang': the same code, then the language without a
-    region ('it', 'zh-Hans'), then another variant of the same language (never the other Chinese script).
-    None if none matches."""
+    """The code among 'candidates' that best matches 'dest_lang': the same code, then the same variety of Portuguese or
+    Spanish ('es-MX' for 'es-419', 'pt-PT' for 'pt'), then the language without a region ('it', 'zh-Hans'), then another
+    variant of the same language (never the other Chinese script). None if none matches."""
     dest = (dest_lang or "").strip().replace("_", "-").lower()
     key = comparison_key(dest)
     votes = []
@@ -68,7 +95,8 @@ def best(candidates, dest_lang):
         n = (c or "").strip().replace("_", "-").lower()
         if not n or comparison_key(n) != key:
             continue
-        rank = 0 if n == dest else 1 if n in (key, dest.split("-")[0]) else 2
+        rank = 0 if n == dest else 1 if key in ("pt", "es") and same_variety(n, dest) else \
+            2 if n in (key, dest.split("-")[0]) else 3
         votes.append((rank, n, c))
     return min(votes)[2] if votes else None
 
@@ -84,10 +112,26 @@ def label(code):
     return "%s (%s)" % (NAMES[code], code) if code in NAMES else code
 
 
+def known_label(code):
+    """The label of a code written by a game ('fr-FR' -> 'French (fr)', 'pt-br' -> 'Brazilian Portuguese (pt-BR)',
+    'es-MX' -> 'Latin American Spanish (es-419)'); the code itself if it is no known language."""
+    known = next((c for c in NAMES if c.lower() == (code or "").strip().replace("_", "-").lower()), None)
+    return label(known or best(NAMES, code) or code) if code else ""
+
+
+def already_label(src_lang, dest_lang):
+    """The language to name in "The game is already in ...": the chosen one, or the game's if it is another variety of
+    it (a game in the Spanish of Spain for who chose the one of Latin America)."""
+    return label(dest_lang if src_lang in (None, AUTO) or same_variety(src_lang, dest_lang) else src_lang)
+
+
 def labels(with_auto=False):
-    main_languages = ["en", "it", "ja", "zh-CN", "ko", "fr", "de", "es", "pt", "ru"]
+    """The labels of the menus: with_auto=True for "From" ("Detect automatically" first, without the regional
+    languages), False for "To" (each regional language right after its own)."""
+    main_languages = ["en", "it", "ja", "zh-CN", "ko", "fr", "de", "es", "es-419", "pt", "pt-BR", "ru"]
     other_ones = sorted((c for c in NAMES if c not in main_languages), key=lambda c: NAMES[c])
-    return ([AUTO_LABEL] if with_auto else []) + [label(c) for c in main_languages + other_ones]
+    return ([AUTO_LABEL] if with_auto else []) + [label(c) for c in main_languages + other_ones
+                                                  if not (with_auto and c in REGIONAL)]
 
 
 def _italian():
@@ -102,22 +146,30 @@ def code(text):
     italian = _italian()
     if not t or t.lower() in (AUTO_LABEL.lower(), italian.get(AUTO_LABEL, AUTO_LABEL).lower(), AUTO):
         return AUTO
-    m = re.search(r"\(([A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?)\)\s*$", t)
+    m = re.search(r"\(([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\)\s*$", t)
     if m:
-        return m.group(1)
+        return next((c for c in NAMES if c.lower() == m.group(1).lower()), m.group(1))
     for c, name in NAMES.items():
-        if t.lower() in (name.lower(), c.lower(), italian.get(name, name).lower()):
+        if t.lower().replace("_", "-") in (name.lower(), c.lower(), italian.get(name, name).lower()):
             return c
     return t
 
 
+def _windows_locale(number):
+    """'pt_BR' from a Windows language number (LCID), or None. The Spanish ones missing from Python's list (Latin
+    America, Cuba...) are all from Latin America: only Spain has two, both in the list."""
+    name = locale.windows_locale.get(number)
+    return name or ("es_419" if number & 0x3FF == 0x0A and number >> 10 else None)
+
+
 def windows_language(default_language="it"):
-    """Code of the Windows interface language (or of the system), e.g. 'it'."""
+    """Code of the Windows interface language (or of the system), e.g. 'it'; 'pt-BR' for a Windows in Brazilian
+    Portuguese, 'es-419' for one in a Spanish of Latin America (Mexico, Argentina...)."""
     name = None
     if sys.platform.startswith("win"):
         try:
             import ctypes
-            name = locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+            name = _windows_locale(ctypes.windll.kernel32.GetUserDefaultUILanguage())
         except (AttributeError, OSError):
             name = None
     if not name:
@@ -128,7 +180,40 @@ def windows_language(default_language="it"):
     primary = name.split("_")[0].lower()
     if primary == "nb" or primary == "nn":
         primary = "no"
-    return primary if primary in NAMES else default_language
+    if primary not in NAMES:
+        return default_language
+    return variety(name) if variety(name) in REGIONAL else primary
+
+
+_DAY_WORDS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+_MONTH_WORDS = "January February March April May June July August September October November December".split()
+
+
+def calendar_names(code):
+    """{English name: name in the language} of days and months, long and short ("Monday", "Mon"), as Windows writes
+    them: alone, "Sun" and "March" are also other words for a translator. Empty if Windows does not know the
+    language."""
+    try:
+        import ctypes
+        read = ctypes.WinDLL("kernel32").GetLocaleInfoEx
+        read.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_int]
+    except (ImportError, AttributeError, OSError):
+        return {}
+
+    def name(number):
+        buffer = ctypes.create_unicode_buffer(90)
+        return buffer.value.strip() if read(code, number, buffer, 90) else ""
+
+    output, short = {}, {}
+    # LOCALE_SDAYNAME1, LOCALE_SABBREVDAYNAME1; LOCALE_SMONTHNAME1, LOCALE_SABBREVMONTHNAME1
+    for names, first, first_short in ((_DAY_WORDS, 0x2A, 0x31), (_MONTH_WORDS, 0x38, 0x44)):
+        for i, english in enumerate(names):
+            output[english], short[english[:3]] = name(first + i), name(first_short + i)
+            if not any(c.isalpha() for c in short[english[:3]]):  # Japanese and Korean: only the number of the month
+                short[english[:3]] = output[english]
+    if not all(output.values()) or all(k == v for k, v in output.items()):
+        return {}  # (for a language it does not know, Windows answers in English)
+    return dict(short, **output)  # ("May" is both: the long one)
 
 
 # --- detection ----------------------------------------------------------------------------------
@@ -162,6 +247,20 @@ _WORDS = {
     "sv": "och att det som en är på för med inte har till av den om",
 }
 _WORDS = {k: set(v.split()) for k, v in _WORDS.items()}
+# the other languages with the Latin alphabet: only to recognize the language of the game (detect), where they win if
+# their words are clearly more than those of the languages above
+_OTHER_WORDS = {
+    "id": "yang dan di ke dari ini itu aku kamu tidak untuk dengan akan ada saya kita kau bisa adalah apa sudah juga "
+          "pada",
+    "vi": "và là của không có cho được một này với các những bạn tôi người để trong đã",
+    "da": "og at det er en på ikke til med jeg du den af har som der hvad mig dig",
+    "no": "og å det er en på ikke til med jeg du den av har som hva meg deg",
+    "fi": "ja on ei se että hän mutta niin kuin olen sinä minä tämä mitä ovat oli joka kun",
+    "cs": "a je se na to že v s ne jsem ale jak tak pro jsi by co ten jsou není",
+    "hu": "a az és hogy nem egy ez de van is meg csak el ha mit vagy",
+    "ro": "și în nu este să cu pe la de un o ce din mai sunt pentru care",
+}
+_OTHER_WORDS = {k: set(v.split()) for k, v in _OTHER_WORDS.items()}
 # frequent words of a language that in the _WORDS lists appear only among those of other languages: in an Italian
 # text "se", "tu", "su", "no" do not mean that it is Spanish
 ALSO_IN = {"it": {"a", "o", "i", "no", "se", "su", "tu", "ne", "te", "mi", "ce", "sua", "do", "po", "ve", "qui"}}
@@ -221,6 +320,10 @@ def detect(texts, maximum=200_000):
         return "en", "unrecognized text: I will use English"
     scores = {language: sum(1 for p in words if p in item_set) for language, item_set in _WORDS.items()}
     best = max(scores, key=scores.get)
+    others = {language: sum(1 for p in words if p in item_set) for language, item_set in _OTHER_WORDS.items()}
+    other = max(others, key=others.get)
+    if others[other] >= max(5, 0.03 * len(words)) and others[other] > 1.5 * scores[best]:
+        return other, "common words (high reliability)"
     quota = scores[best] / len(words)
     if quota < 0.03:
         return "en", "unknown words: I'll use English"

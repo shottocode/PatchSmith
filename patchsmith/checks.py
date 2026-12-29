@@ -12,6 +12,7 @@ Signals read (read only):
 - games with translated files (GameMaker, web, Unity Localization...): the fingerprints of the files
   (.patchsmith-info) and, for GameMaker's added language, the language in the options saved by the game;
 - Unreal: PatchSmith's pak and the game's log (%LOCALAPPDATA%\\<Project>\\Saved\\Logs); XNA: the satellites;
+- Ren'Py: PatchSmith's scripts and the errors the engine writes next to the executable (traceback.txt, errors.txt);
 - the other engines: the crashes in the Windows Application log (events 1000 and 1026 of the game's executable).
 Only the signals that arrived after PatchSmith's last write to the game count (installation, Reapply, a fix made by
 this check).
@@ -40,7 +41,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from . import (__version__, adapter_unity, adapter_unreal, adapter_xna, components,
+from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, components,
                shared_file, interruption)
 from . import language, legacy, system
 from .adapter_webjson import write_atomic
@@ -71,7 +72,8 @@ KEY_DESCRIPTIONS = {  # keys of the XUnity and BepInEx configuration, in words f
     "Url": "who translates new phrases", "EnableShortDelay": "limits for new phrases",
     "DisableSpamChecks": "limits for new phrases", "MaxCharactersPerTranslation": "limits for new phrases",
     "EnableBatching": "limits for new phrases", "Language": "languages", "FromLanguage": "languages",
-    "EnableIMGUI": "texts drawn by the game (IMGUI)", "EnableTextPathLogging": "XUnity test options",
+    "EnableIMGUI": "texts drawn by the game (IMGUI)", "EnableTextMesh": "texts placed in the game world (TextMesh)",
+    "EnableTextPathLogging": "XUnity test options",
     "EnableTranslationHelper": "XUnity test options", "CopyToClipboard": "XUnity test options",
     "Type": "starting BepInEx (Unity 6)", "WriteUnityLog": "log of letters missing from the game's fonts",
 }
@@ -703,7 +705,8 @@ def _verify_config(c, manifest):
     google = adapter_unity.google_free() and choice != "none"
     src_lang, a = _unity_languages(c)
     url = adapter_unity.service_url(folder) if choice == "service" else None
-    expectations = adapter_unity._config_values(src_lang, a, adapter_unity.uses_imgui(folder), url, google)
+    expectations = adapter_unity._config_values(src_lang, a, adapter_unity.uses_imgui(folder), url, google,
+                                                adapter_unity.uses_textmesh(folder))
     ini = adapter_unity.read_ini(os.path.join(folder, *adapter_unity.CONFIG_XUNITY.split("/")))
     mismatches = [(sec, k, (ini.get(sec) or {}).get(k), v) for sec, keys in expectations.items()
                for k, v in keys.items() if (ini.get(sec) or {}).get(k) != v]
@@ -1202,6 +1205,46 @@ def _verify_xna(c):
     return problems
 
 
+RENPY_ERRORS = ("traceback.txt", "errors.txt")  # written by Ren'Py next to the executable when it shows its error page
+
+
+def _verify_renpy(c):
+    problems = []
+    manifest = adapter_renpy.read_manifest(c.folder)
+    if not manifest:
+        return []
+    dropped = adapter_renpy.missing_files(c.folder, manifest)
+    if dropped:
+        problems.append(Problem(
+            "TRANSLATION_REMOVED", "warning", "The files with the translations (%s) are no longer in the game: "
+                                          "perhaps due to an update. I'll re-add them with the saved translations."
+                                          % ", ".join(dropped[:2]),
+            remedy=lambda: _reapply(c), safe=True, signal="removed:" + "|".join(sorted(dropped)), key="reapply",
+            action="reapply"))
+    changed_files = adapter_renpy.changed_sources(c.folder, manifest)
+    if changed_files:
+        problems.append(Problem(
+            "UPDATED", "warning", 'The game has been updated (%s): press "Analyze and translate" to translate the '
+                                    "new texts too." % ", ".join(changed_files[:2]),
+            signal="sources:" + "|".join(changed_files), action="translate"))
+    for name in RENPY_ERRORS:
+        path = os.path.join(c.folder, name)
+        t = _mtime(path)
+        if not t or t <= c.reference:
+            continue
+        # the error may be the game's own: only one that names PatchSmith's files is surely due to the translation
+        ours = bool(re.search(r"patchsmith_(?:start|texts_\d+)\.rpy", _read(path)))
+        problems.append(Problem(
+            "GAME_ERROR", "error",
+            ("The last time you played, the game stopped with an error in the translation files (%s): press \"Restore "
+             "originals\" to go back to the original game (the translations stay saved)." % name) if ours else
+            ("The last time you played, the game showed an error (%s). If it happens again, press \"Restore "
+             "originals\" to see whether it depends on the translation (the translations stay saved)." % name),
+            remedy=lambda: _remove_file(c), safe=False, signal="%s:%d" % (name, int(t)), key="restore",
+            action="restore"))
+    return problems
+
+
 # --- crashes of the other engines (Windows Application log) -------------------------------------------------
 
 def crash_events(since):
@@ -1315,6 +1358,8 @@ def _installed(c):
         return adapter_unreal.manifest_present(c.folder)
     if c.engine == "xna":
         return adapter_xna.manifest_present(c.folder)
+    if c.engine == "renpy":
+        return adapter_renpy.manifest_present(c.folder)
     if c.engine == "web-live":  # the script in preload.js (or its backup, if the game put the original back)
         from . import adapter_web_live
         preload = adapter_web_live.find_preload(c.folder)
@@ -1342,6 +1387,8 @@ def reference(c):
         timestamps.append(_mtime(os.path.join(c.folder, adapter_unreal.MANIFEST)) or 0)
     elif c.engine == "xna":
         timestamps.append(_mtime(os.path.join(c.folder, adapter_xna.MANIFEST)) or 0)
+    elif c.engine == "renpy":
+        timestamps.append(_mtime(os.path.join(c.folder, adapter_renpy.MANIFEST)) or 0)
     for entry in c.profile.get("file") or []:
         rel = entry.get("path") if isinstance(entry, dict) else None
         if rel:
@@ -1389,6 +1436,14 @@ def signals(profile_path, profile=None):
         if profile.get("name") and profile.get("target_language"):  # pending fixes (PENDING_FIXES)
             from .corrections import to_write_path
             date("to_write", to_write_path(profile))
+    elif c.engine == "renpy":
+        date("manifest", os.path.join(c.folder, adapter_renpy.MANIFEST))
+        manifest = adapter_renpy.read_manifest(c.folder) or {}
+        for rel in manifest.get("file") or {}:
+            date(rel, os.path.join(c.folder, *rel.split("/")))
+        output["sources"] = _sha1("|".join(adapter_renpy.changed_sources(c.folder, manifest)).encode("utf-8"))
+        for name in RENPY_ERRORS:
+            date(name, os.path.join(c.folder, name))
     elif c.engine in ("unreal", "xna"):
         module = adapter_unreal if c.engine == "unreal" else adapter_xna
         date("manifest", os.path.join(c.folder, module.MANIFEST))
@@ -1489,13 +1544,15 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
     elif c.engine == "web-live":
         problems = _verify_web_live(c)
     else:
-        problems = _verify_file(c) if c.engine not in ("unreal", "xna") else []
+        problems = _verify_file(c) if c.engine not in ("unreal", "xna", "renpy") else []
         if c.engine == "unity-localization":  # (Unity's Player.log: without BepInEx it is the only log)
             problems += _verify_font(c, _player_logs(c))
         if c.engine == "unreal":
             problems += _verify_unreal(c)
         elif c.engine == "xna":
             problems += _verify_xna(c)
+        elif c.engine == "renpy":
+            problems += _verify_renpy(c)
         crash = _verify_crash_events(c, events)
         problems += crash
     problems += _verify_temp_files(c)

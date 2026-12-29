@@ -14,6 +14,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -485,6 +486,10 @@ class Server:
         with _NO_PROXY.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8") or "{}")
 
+    def cards(self):
+        """The graphics cards Ollama found at this startup (see graphics_cards)."""
+        return graphics_cards(self._log_start) if self.process is not None else []
+
     def stream(self, path, data, timeout=3600):
         """NDJSON lines of a streaming response (e.g. /api/pull)."""
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
@@ -530,6 +535,34 @@ def _log_tail(from_pos=0, lines=15):
         return "\n".join(text) or "(The server hasn't written anything)"
     except OSError:
         return "(server log not available)"
+
+
+_LOG_FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S*)')
+
+
+def graphics_cards(from_pos=0):
+    """What Ollama says about the graphics cards when it starts (from 'from_pos' in its log): the ones it uses, with the
+    library that drives them ('AMD Radeon RX 7800 XT (Vulkan, 16.0 GiB)'), and those built into the processor, which it
+    leaves out. [] if it says nothing (or only the processor is left)."""
+    try:
+        with open(os.path.join(folder(), "server.log"), "rb") as f:
+            f.seek(from_pos)
+            text = f.read(262144).decode("utf-8", "replace")  # (it writes them at the beginning)
+    except OSError:
+        return []
+    cards = []
+    for line in text.splitlines():
+        used = 'msg="inference compute"' in line
+        if not used and 'msg="dropping integrated GPU' not in line:
+            continue
+        data = {k: v.strip('"') for k, v in _LOG_FIELD.findall(line)}
+        if data.get("library", "cpu").lower() == "cpu":
+            continue
+        details = [data["library"], data.get("total") if used else "built into the processor: not used"]
+        card = "%s (%s)" % (data.get("description") or data.get("name") or "?", ", ".join(d for d in details if d))
+        if card not in cards:
+            cards.append(card)
+    return cards
 
 
 # --- installation (only with the user's consent) --------------------------------------------------------

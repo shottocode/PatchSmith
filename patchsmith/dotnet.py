@@ -7,6 +7,7 @@ Used for XNA/FNA/MonoGame games and for .NET games in general:
 - #US heap (strings written in the code), for analysis.
 None of this runs the game's code: only bytes are read.
 """
+import bisect
 import struct
 
 
@@ -101,6 +102,15 @@ def read_compressed(data, pos):
     if b & 0xE0 == 0xC0:
         return ((b & 0x1F) << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3], pos + 4
     raise DotnetError("invalid compressed integer")
+
+
+def _write_compressed(n):
+    """The opposite of read_compressed."""
+    if n < 0x80:
+        return bytes([n])
+    if n < 0x4000:
+        return struct.pack(">H", n | 0x8000)
+    return struct.pack(">I", n | 0xC0000000)
 
 
 class Assembly:
@@ -359,6 +369,48 @@ class Assembly:
                 if 2 <= len(parts) <= 4 and all(x.isdigit() and int(x) < 65535 for x in parts):
                     return ".".join(str(int(x)) for x in parts + ["0"] * (4 - len(parts)))
         return self.identity()["version"]
+
+    def classes_using(self, namespace, name):
+        """The classes of this assembly that use the type 'namespace.name' of another one: in their fields, by calling
+        its members (label.text = "...") or a generic method on it (GetComponent<TextMesh>()). Full names; a nested
+        class (a coroutine is one) counts as the outer one. None if the assembly never refers to the type."""
+        if any(self._start[t] + n * self._row_size[t] > len(self.data) for t, n in self.lines.items()):
+            raise DotnetError("metadata tables longer than the file")  # damaged: billions of rows to read
+        kinds = [i for i, (_, n, s) in enumerate(self.rows_of(0x01), 1)
+                 if self.read_string(n) == name and self.read_string(s) == namespace]
+        if not kinds:
+            return None
+        # in the signatures the type is CLASS (0x12) and its compressed TypeDefOrRef index
+        marks = [b"\x12" + _write_compressed(i << 2 | 1) for i in kinds]
+
+        def in_signature(blob):
+            return any(m in self.blob(blob) for m in marks)
+        members = {i for i, (parent, _, _) in enumerate(self.rows_of(0x0A), 1)
+                   if self.decode(parent, "MemberRefParent") in [(0x01, k) for k in kinds]}
+        tokens = {0x0A000000 | i for i in members} | {
+            0x2B000000 | i for i, (_, blob) in enumerate(self.rows_of(0x2B), 1) if in_signature(blob)}
+
+        types = self.rows_of(0x02)
+        outer = dict(self.rows_of(0x29))
+        first_field, first_method = [t[4] for t in types], [t[5] for t in types]
+
+        def class_of(starts, row):
+            """The outer class that owns the field or method 'row' (the owners list only their first one)."""
+            i = bisect.bisect_right(starts, row)
+            for _ in range(32):  # (a limit: an obfuscated assembly can have nonsense here)
+                i = outer.get(i, i)
+            return self._type_name(0x02, i) if i else ""
+        found = {class_of(first_field, i) for i, (_, _, blob) in enumerate(self.rows_of(0x04), 1) if in_signature(blob)}
+        bodies = sorted((self.offset(m[0]), i) for i, m in enumerate(self.rows_of(0x06), 1) if m[0])
+        starts = [p for p, _ in bodies]
+        for token in tokens:
+            for instruction in (b"\x28", b"\x6F", b"\x73"):  # call, callvirt, newobj
+                code = instruction + struct.pack("<I", token)
+                p = self.data.find(code, starts[0]) if starts else -1
+                while p >= 0:
+                    found.add(class_of(first_method, bodies[bisect.bisect_right(starts, p) - 1][1]))
+                    p = self.data.find(code, p + 1)
+        return found - {""}
 
     def code_strings(self):
         """Strings of the #US heap (literals written in the code), in order of appearance."""

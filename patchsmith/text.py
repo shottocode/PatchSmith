@@ -27,14 +27,19 @@ _PLACEHOLDER = re.compile(
     r"|\{\{[^{}]*\}\}(?:%|×|(?:ms|s|m|x)(?!\w))?"  # XUnity's {{A}}, with the unit attached ({{A}}s)
     r"|\{[^{}\s]{0,40}\}"
     r"|\{[^\W\d][\w ]{0,38}\w\}"  # {game mode}, {player name}: placeholders with words separated by spaces
+    r"|\{[a-z_]+=[^{}\n]{1,200}\}"  # tags with a value, also long ({font=fonts/Name of the font.ttf}, Ren'Py)
+    r"|%\([^()\n]{1,40}\)[-+0#]*\d*(?:\.\d+)?[sdifxXcr]"  # %(name)s, %(points)03d (Python, Ren'Py)
     r"|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdifxXc]"
+    r"|(?<![\d%])%[1-9](?![\d%])"  # numbered values: "%1 took %2 damage!" (RPG Maker)
     r"|<[^<>\n]{1,80}>"
     r"|(?<!\w)(?:[A-Za-z]:|%\w+%)(?:\\[\w.\-]+){2,}"  # whole Windows paths (C:\dir\file.txt)
     r"|\\[nrt](?![A-Za-z]*[\[<])"  # newline written as text (\n): on its own, without the word that follows
-    r"|\\[A-Za-z]+(?:\[[^\]\n]*\])?"
+    r"|\\[A-Za-z]+(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?"  # also one inside the other: \c[\v[1]]
     r"|\\[{}$.|!><^]"
     r"|\*\*"
     r"|\[[A-Za-z_][\w.:]*\]"  # [x], [Input:12], [Button:LeftStick]
+    r"|\[[A-Za-z_][\w.]*(?:\[[\w.'\"]{1,40}\][\w.]*)*(?::[\w.,+]+)?(?:![a-z]{1,4})?\]"  # Ren'Py: [name!t], [bag[0]]
+    r"|\[\[(?=[^\[\]\d])(?![^\[\]\n]*\]\])"  # Ren'Py: a bracket written as such ([[Enter]), not a link ([[Sword]])
     r"|\[[A-Za-z_]\w*(?:=[^\[\]\n]{1,60}| [\w.]+=[^\[\]\n]{1,80})\]"  # BBCode with values: [color=40ff40], [wave amp=5]
     r"|\[/[A-Za-z_]?[\w.:]*\]"  # closing color and font tags (GameMaker's Scribble: [/c], [/f], [/])
     r"|/[A-Za-z_]{1,16}/"  # codes between slashes: /name/ (the player's name), /n/ (newline)

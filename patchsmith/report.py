@@ -311,10 +311,14 @@ def create(folder, dest_lang=None, outcome=None, logs=None, extra=None):
                     adapter_unity.SERVICE_CONFIG, adapter_unity.SERVICE_STATE):
             add("game/" + rel, os.path.join(unity, *rel.split("/")))
         for d in dict.fromkeys((root, unity)):
-            for manifest in ("patchsmith-unity.json", "patchsmith-unreal.json", "patchsmith-xna.json"):
+            for manifest in ("patchsmith-unity.json", "patchsmith-unreal.json", "patchsmith-xna.json",
+                             "patchsmith-renpy.json"):
                 add("game/" + manifest, os.path.join(d, manifest), tail=False)
         for zip_name, p in _unity(unity):
             add(zip_name, p)
+        if os.path.isfile(os.path.join(root, "patchsmith-renpy.json")):  # the error pages of Ren'Py
+            for n in ("traceback.txt", "errors.txt"):
+                add("renpy/" + n, os.path.join(root, n))
         # Unreal: the game's log, from which the after-play check understands whether the translation pak was
         # loaded and which language is chosen (its problems propose the report itself)
         try:

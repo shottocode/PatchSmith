@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from patchsmith import backend, interruption, ollama, project  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
+from patchsmith.text import DETAIL  # noqa: E402
 
 OUTCOMES = []
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,6 +141,17 @@ def main(base):
                ("loading...", "caricamento...", "caricamento..."), ("U.S. army", "esercito U.S.A.", "esercito U.S.A."),
                ("Press (A) to jump.", "Premi (A) per saltare.", "Premi (A) per saltare.")]
     b, server = local(lambda t, o: "x")
+    cleanup_cases += [  # a line of dialogue split into sentences: one quote stays alone
+        ('"I must hurry...', '"Devo sbrigarmi..."', '"Devo sbrigarmi...'),
+        ('"I must hurry...', 'Devo sbrigarmi...', '"Devo sbrigarmi...'),
+        ('She can\'t be far."', 'Non può essere lontana.', 'Non può essere lontana."'),
+        ('She can\'t be far."', '"Non può essere lontana."', 'Non può essere lontana."'),
+        ('“She can\'t be far.', '«Non può essere lontana.»', '«Non può essere lontana.'),
+        ('"Stop!" he said.', '"Fermo!" disse.', '"Fermo!" disse.'),
+        ('"Where to, little one?"', '"Dove vai, piccolina?".', '"Dove vai, piccolina?"'),
+        ('A 5" blade', 'Una lama da 5"', 'Una lama da 5"'),
+        ('Blade: 5"', 'Lama: 5 pollici', 'Lama: 5 pollici'),
+    ]
     wrong = [(o, b._clean(t, o)) for o, t, expected in cleanup_cases if b._clean(t, o) != expected]
     check("cleanup of what the model adds (alternatives, notes, period, ellipsis, capital letter) without "
               "touching the rest%s" % (": %s" % wrong if wrong else ""), not wrong
@@ -210,6 +222,20 @@ def main(base):
               and "French" not in prompt["first line"] and 'identifier "dialogue"' in prompt["first line"]
               and "French: riga a" in prompt["a"] and "French: riga b" in prompt["b"]
               and p.memory["weather"] == "meteo")
+    # a word whose meaning is only of this game: not taken from the other games, nor given to them
+    path = project.shared_path("en", "it")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    before = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+    json.dump(dict(before, Escape="Fuga", Enter="Entra"), open(path, "w", encoding="utf-8"))
+    p.memory = {}
+    b, server = local(lambda t, o: {"Escape": "Esc", "Tab": "Tabulatore"}.get(t, "IT " + t))
+    p.translate_texts(["Escape", "Tab", "Enter", "Sword"], b, "en", "it", {
+        t: {"key": "keyboard: %s key" % t, "references": {}, "space": None, "own": True} for t in ("Escape", "Tab")})
+    after = json.load(open(path, encoding="utf-8"))
+    check("the name of a key does not come from the shared memory of the games and does not go into it", (
+        p.memory == {"Escape": "Esc", "Tab": "Tabulatore", "Enter": "Entra", "Sword": "IT Sword"}
+        and after["Escape"] == "Fuga" and "Tab" not in after and after["Sword"] == "IT Sword"))
+    json.dump(before, open(path, "w", encoding="utf-8"))
     b, server = local(lambda t, o: "configWeather")
     check("the model writes the key instead of translating -> rejected",
               b.translate_lines(["weather"], "en", "it", [{"key": "configWeather"}]) == [""])
@@ -399,6 +425,61 @@ def main(base):
     del os.environ["PATCHSMITH_FAKE_DIE"]
     check("server that does not start: error with the last lines of its log",
               "didn't start" in message and "simulated error" in message)
+
+    # the graphics cards Ollama says it found at startup (lines written by the real 0.40.4): in the log on disk
+    def card_line(message, library, name, description, extra=""):
+        return ('time=2026-12-28T12:36:18.700+01:00 level=INFO source=types.go:32 msg="%s" id=0 filter_id=0 library=%s '
+                'compute=8.6 name=%s description="%s" libdirs=ollama,x driver=13.5 pci_id=0000:01:00.0 %s'
+                % (message, library, name, description, extra))
+    cards_file = os.path.join(base, "cards.txt")
+    dropped = "dropping integrated GPU; to enable, set OLLAMA_IGPU_ENABLE=1"
+    startups = {
+        "NVIDIA": [card_line("inference compute", "CUDA", "CUDA0", "NVIDIA GeForce RTX 3060 Ti",
+                             'type=discrete total="8.0 GiB" available="7.0 GiB"')],
+        "AMD": [card_line(dropped, "Vulkan", "Vulkan1", "AMD Radeon(TM) Graphics"),
+                card_line("inference compute", "Vulkan", "Vulkan0", "AMD Radeon RX 7800 XT",
+                          'type=discrete total="16.0 GiB" available="15.1 GiB"')],
+        "none": ['time=2026-12-28T12:36:18.700+01:00 level=INFO source=types.go:60 msg="inference compute" id=cpu '
+                 'library=cpu compute="" name=cpu description=cpu libdirs=ollama driver="" pci_id="" type="" '
+                 'total="31.9 GiB" available="20.0 GiB"'],
+    }
+    seen = {}
+    os.environ["PATCHSMITH_FAKE_LOG"] = cards_file
+    for name, startup in startups.items():
+        with open(cards_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(["time=2026 level=INFO msg=\"Listening on 127.0.0.1:11434 (version 0.40.4)\""] + startup))
+        lines = []
+        server = ollama.Server(silent, command=command, startup_wait=20)
+        try:
+            backend.Local("4b", log=lines.append, server=server).translate_lines(["Start game"], "en", "it")
+        finally:
+            server.close()
+        seen[name] = [x for x in lines if "Graphics cards seen" in x]
+    del os.environ["PATCHSMITH_FAKE_LOG"]
+    check("graphics cards and library reported by Ollama: in the log on disk only, of this startup only (%s)" % seen,
+              [x[0].split(": ", 1)[1] for x in seen.values()]
+              == ["NVIDIA GeForce RTX 3060 Ti (CUDA, 8.0 GiB)",
+                  "AMD Radeon(TM) Graphics (Vulkan, built into the processor: not used), "
+                  "AMD Radeon RX 7800 XT (Vulkan, 16.0 GiB)", "none"]
+              and all(len(x) == 1 and x[0].startswith(DETAIL) for x in seen.values()))
+    messages = set()
+    for body in (b"CUDA error: out of date", b"vulkan: device lost", b"ROCm error"):
+        b, server = local(None, error=http_error(500, body))
+        try:
+            b.translate_lines(["Start game"], "en", "it")
+        except backend.BackendError as e:
+            messages.add(str(e))
+    check("error of the graphics card: the same words whatever its make",
+              messages == {"Graphics card error: update the graphics card driver and try again."})
+    b, server = local(lambda t, o: "Inizia")
+    real_call, lines = server.call, []
+    server.call = lambda path, data=None, timeout=180: {"models": [{"name": b.model, "size": 100, "size_vram": 0}]} \
+        if path == "/api/ps" else real_call(path, data, timeout)
+    b.log = lines.append
+    b.translate_lines(["Start game"], "en", "it")
+    check("only the processor: warning in the window, without naming a make", any(
+        "check the graphics card driver" in x and not x.startswith(DETAIL) for x in lines)
+        and not any("NVIDIA" in x for x in lines))
 
     # Stop while the server is starting: the process just launched does not stay running
     import threading

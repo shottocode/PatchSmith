@@ -227,6 +227,88 @@ def test_gamemaker_open(base):
               and ("Translate anyway", "translate_anyway") in f["buttons"] and fingerprints(italian) == before)
 
 
+def test_anticheat(base):
+    """A game with an anti-cheat system is refused once for every engine, whatever the player asks for."""
+    def files(folder, **contents):
+        for rel, data in contents.items():
+            path = os.path.join(folder, *rel.split("|"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").write(data)
+
+    texts = json.dumps(fake_web_game.TEXTS).encode()
+    games = {
+        "mono": lambda g: test_unity.create_game(g),
+        "il2cpp": lambda g: test_unity.create_il2cpp_game(g),
+        "il2cpp-tables": lambda g: unity_il2cpp_game(g, tables=True),
+        "unreal": lambda g: files(g, **{"Engine|Binaries|ThirdParty|x.dll": b"MZ", "Game.exe": b"MZ",
+                                        "Game|Content|Paks|pakchunk0.pak": bytes(64)}),
+        "xna": lambda g: files(g, **{"FNA.dll": b"MZ", "Game.exe": b"MZ"}),
+        "gamemaker": gamemaker_game,
+        "gamemaker-json": lambda g: files(g, **{"data.win": b"FORM" + bytes(60), "Game.exe": b"MZ",
+                                                "strings|dialogue.json": texts}),
+        "godot": lambda g: files(g, **{"game.pck": b"GDPC" + bytes(96), "Game.exe": b"MZ"}),
+        "web": fake_web_game.create,
+        "web-live": lambda g: files(g, **{
+            "chrome_100_percent.pak": b"pak", "v8_context_snapshot.bin": b"v8", "resources|app|preload.js": b"//",
+            "resources|app|main.js": b"new BrowserWindow({webPreferences: {contextIsolation: false, sandbox: false}})",
+            "resources|app|gemshell-assets": b"GS02" + bytes(60)}),
+        "unknown": lambda g: files(g, **{"game.exe": b"MZ", "strings|dialogue.json": texts}),
+    }
+    engines = {"mono": "unity", "il2cpp": "unity", "il2cpp-tables": "unity", "gamemaker-json": "gamemaker",
+               "web-live": "web", "unknown": None}
+    wrong = []
+    for name, create in games.items():
+        game = os.path.join(base, "anti-cheat", name, "Game " + name)
+        create(game)
+        open(os.path.join(game, "BEService.exe"), "wb").write(b"MZ")
+        before = fingerprints(game)
+        for options in ({}, {"force": True, "translate_anyway": True}):
+            lines = []
+            path, _, d = automatic.analyze_and_translate(game, "auto", "it", "fake", lines.append, **options)
+            e = outcome_of(d)
+            if path or e.code != "ANTICHEAT" or e.reason != automatic.REASON_ANTICHEAT or e.actions \
+                    or e.engine != engines.get(name, name) or fingerprints(game) != before \
+                    or automatic.find_profile(game) or any("== 2/3" in r for r in lines) \
+                    or outcome.window(e)["title"] != "Game with anti-cheat":
+                wrong.append((name, sorted(options), e.code, e.engine, e.actions))
+    check("anti-cheat: ANTICHEAT for every engine (%d kinds of game), also with 'Translate anyway' and the "
+          "experimental translation, no profile, nothing touched (%s)" % (len(games), wrong), not wrong)
+    # translated before, then an update of the game adds the anti-cheat: "Reapply" (which the check after playing
+    # presses on its own) must not touch it, and the way out is "Restore originals"
+    wrong = []
+    for name, create in (("web", fake_web_game.create), ("gamemaker", gamemaker_game)):
+        game = os.path.join(base, "anti-cheat", "later", name, "Game " + name)
+        create(game)
+        automatic.analyze_and_translate(game, "auto", "it", "fake", silent)
+        open(os.path.join(game, "BEService.exe"), "wb").write(b"MZ")
+        translated = next(p for p in project.find_info(game))
+        data = open(translated, "rb").read()
+        open(translated, "wb").write(data + b" ")  # (the update rewrote it)
+        before, d = fingerprints(game), {}
+        done = automatic.reapply(game, silent, test=True, outcome=d)
+        _, _, again = automatic.analyze_and_translate(game, "auto", "it", "fake", silent)
+        for e in (outcome_of(d), outcome_of(again)):
+            window = outcome.window(e, "reapply")
+            if done or e.code != "ANTICHEAT" or e.actions != ["restore"] or fingerprints(game) != before \
+                    or 'press "Restore originals"' not in window["text"]:
+                wrong.append((name, e.code, e.actions))
+        open(translated, "wb").write(data)
+        if not automatic.restore(game, silent):
+            wrong.append((name, "not restored"))
+    check("anti-cheat added by an update to a translated game: 'Reapply' changes nothing and proposes 'Restore "
+          "originals', which works (%s)" % wrong, not wrong)
+    italian = os.path.join(base, "anti-cheat", "official", "GM Game")
+    gamemaker_game(italian, italian=True)
+    open(os.path.join(italian, "BEService.exe"), "wb").write(b"MZ")
+    before = fingerprints(italian)
+    _, _, d = automatic.analyze_and_translate(italian, "auto", "it", "fake", silent)
+    first = outcome_of(d)
+    _, _, d = automatic.analyze_and_translate(italian, "auto", "it", "fake", silent, translate_anyway=True)
+    check("anti-cheat with the official language in the game: first the official language, then (translate anyway) "
+          "ANTICHEAT, nothing touched", first.code == "OFFICIAL" and first.extra.get("official_language")
+          and outcome_of(d).code == "ANTICHEAT" and fingerprints(italian) == before)
+
+
 def test_unity_games(base):
     test_unity.prepare_components(os.path.join(base, "components"))
     adapter_unity.is_running = lambda *_: False
@@ -639,6 +721,7 @@ def main(base):
     game = test_web(base)
     test_google_blocked(base, game)
     test_gamemaker_open(base)
+    test_anticheat(base)
     mono = test_unity_games(base)
     test_exceptions()
     test_windows()

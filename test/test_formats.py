@@ -240,9 +240,9 @@ def test_door(base):
     game = os.path.join(base, "Fake Door")
     door_game(game)
     loc = os.path.join(game, "localization")
-    check("code attached to the name: stringsEN -> en, stringsBR -> pt, stringsSC -> zh, stringsTC -> zh-TW",
+    check("code attached to the name: stringsEN -> en, stringsBR -> pt-BR, stringsSC -> zh, stringsTC -> zh-TW",
               adapter_gamemaker.path_language("localization/stringsEN.json") == "en"
-              and adapter_gamemaker.path_language("localization/stringsBR.json") == "pt"
+              and adapter_gamemaker.path_language("localization/stringsBR.json") == "pt-BR"
               and adapter_gamemaker.path_language("localization/stringsSC.json") == "zh"
               and adapter_gamemaker.path_language("localization/stringsTC.json") == "zh-TW"
               and adapter_gamemaker.path_language("data/levelUP.json") is None

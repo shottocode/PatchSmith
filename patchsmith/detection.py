@@ -5,15 +5,19 @@ paths, plus checks on the first bytes of the files and a second level for web ga
 (Electron / NW.js / HTML5). Each result has a score and the list of evidence.
 """
 import json
+import mmap
 import os
 import re
 import struct
+import zipfile
 
 try:  # regex tree (internal module of Python 3.11): only needed by the _index prefilter
     from re import _parser as _re_parser
     from re._constants import AT, AT_END, BRANCH, LITERAL, SUBPATTERN
 except ImportError:
     _re_parser = None
+
+from . import adapter_godot
 
 DATA_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 SECTIONS = ("Engine", "Container", "SDK", "AntiCheat", "Launcher", "Emulator", "Evidence")
@@ -27,32 +31,42 @@ KEY_LENGTH = 12  # maximum number of final characters used as a key by the suffi
 # Dependency installers included in some copies of the game: they say nothing about the engine.
 IGNORED_FOLDERS = {"_redist", "_commonredist", "redist", "redistributables", "directx", "vcredist"}
 
-# Recommended route per engine (state of Phase 0).
+# Advice per engine, shown by the "detect" command and in the log of a game that cannot be translated: only what
+# PatchSmith really does today (README.md, "Supported games"), no promises.
 ADVICE = {
     "Web": "Supported now: web-json adapter (scan and translate commands).",
     "Electron": "Supported now: web-json adapter (scan and translate commands).",
     "GemShell": "Text and code in an encrypted archive (GemShell): PatchSmith does not bypass developer protections, "
                 "so this game cannot be translated.",
     "NWJS": "Supported now: web-json adapter (scan and translate commands).",
-    "RPGMaker": "MV/MZ: the data is JSON (www/data), the web-json adapter works experimentally. Other versions: coming "
-                "with rvpacker-txt-rs (Phase 1).",
+    "RPGMaker": "Supported (RPG Maker MV and MZ): PatchSmith translates dialogues, choices, menus and database in the "
+                "game's data files, with a backup. Games made with XP, VX, VX Ace, 2000 or 2003: not supported.",
     "Unity": "Supported: PatchSmith installs and configures BepInEx + XUnity.AutoTranslator, which translates the "
              "texts inside the game (BepInEx 5 for Unity Mono, BepInEx 6 for 64-bit Unity IL2CPP). Unity IL2CPP with "
              "Unity Localization: the text tables in the bundles are translated, without mods.",
-    "RenPy": "Coming soon (Phase 1): Ren'Py tl/ framework + unrpyc.",
+    "RenPy": "Supported (Ren'Py 6.18 or newer): PatchSmith reads the dialogues and menus from the game's scripts and "
+             "adds the translation as new files (game/patchsmith), without modifying the game's own. Encrypted scripts "
+             "and archives in the developer's own format: not supported.",
     "Godot": "Supported (Godot 4) if the game uses Godot's translation tables: PatchSmith reads the English table from "
              "the data package (without modifying it) and adds the translation next to the executable (override.cfg).",
     "GameMaker": "Supported if the game has external localization files (e.g., Localization/english_*.txt): PatchSmith "
-                 "will translate them with a backup. Text written in the code (data.win): coming soon.",
-    "Unreal": "Supported (Unreal 4, unencrypted paks): PatchSmith translates the .locres files and adds a patch pak. "
-              "Unreal 5 / IoStore / encrypted paks: coming soon.",
+                 "will translate them with a backup. Text written in the code (data.win): not supported yet.",
+    "Unreal": "Supported (Unreal 4 and 5, also with IoStore) if the paks are not encrypted: PatchSmith translates the "
+              ".locres files and adds a patch pak. Encrypted paks are not opened: PatchSmith does not bypass developer "
+              "protections.",
     "XNA": "Supported if the game has localized .NET resources (.resources with satellites): PatchSmith adds "
-           "translated satellites without modifying the game files. Text written in the code: coming soon.",
+           "translated satellites without modifying the game files. Text written in the code: not supported yet.",
     "FNA": "Like XNA: localized .NET resources supported.",
     "MonoGame": "Like XNA: localized .NET resources supported.",
-    "KiriKiri": "Best case scenario (Phase 3): KirikiriTools / VNTextPatch.",
-    "WolfRPGEditor": "Best case scenario (Phase 3): UberWolf + WolfTL.",
+    "KiriKiri": "KiriKiri: the game is recognized, but PatchSmith cannot translate it.",
+    "WolfRPGEditor": "Wolf RPG Editor: the game is recognized, but PatchSmith cannot translate it.",
+    "TyranoBuilder": "TyranoScript (TyranoBuilder): the game is recognized, but its story is in scenario files (.ks), "
+                     "which PatchSmith cannot translate yet.",
 }
+WEB_ENGINES = ("Web", "Electron", "NWJS")
+NATIVE_ENGINES = ("Unity", "Unreal", "XNA", "FNA", "MonoGame", "GameMaker", "Godot")
+# (%s: the archive, e.g. app.asar)
+PACKED = "The game's files are packed in one archive (%s), which PatchSmith cannot open yet."
 
 # Signatures in the first bytes: (regex on the path, signature, engine, description)
 SIGNATURES = [
@@ -252,19 +266,6 @@ def _read_start(path, n=16):
         return b""
 
 
-def _read_end(path, n=4):
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            if size < n:
-                return b""
-            f.seek(size - n)
-            return f.read(n)
-    except OSError:
-        return b""
-
-
 def asar_entries(path):
     """List of the files contained in an Electron .asar archive (header only)."""
     try:
@@ -285,6 +286,52 @@ def asar_entries(path):
 
     _visit(header, "")
     return entries
+
+
+def _electron_archive_first(folder):
+    """With both resources/app.asar and resources/app in the game, True if its Electron starts the archive: it does
+    since version 15, the one whose executable has the list of switches ("fuses") with at least 6 of them."""
+    mark = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX"  # then the version of the list and how many switches, one byte each
+    try:
+        for name in sorted(os.listdir(folder)):
+            if name.lower().endswith(".exe"):
+                with open(os.path.join(folder, name), "rb") as f, mmap.mmap(f.fileno(), 0,
+                                                                            access=mmap.ACCESS_READ) as data:
+                    p = data.find(mark)
+                    if p >= 0:
+                        return data[p + len(mark) + 1:p + len(mark) + 2] >= b"\x06"
+    except (OSError, ValueError):  # (ValueError: empty file)
+        pass
+    return False
+
+
+def _packed_archive(folder, items, web_roots):
+    """The archive that holds the whole web game, page included (Electron's resources/app.asar, NW.js's package.nw or
+    the zip appended to the executable), or None. PatchSmith does not open it: the readable files next to it (those
+    of a launcher, a manual...) are not the game, or are only a small part of it."""
+    lowercase = {p.lower() for p in items}
+    for p in items:
+        parent, _, name = p.lower().rpartition("/")
+        parent += "/" if parent else ""
+        if name == "app.asar" and parent.endswith("resources/"):
+            if parent + "app/package.json" in lowercase and not _electron_archive_first(
+                    os.path.join(folder, *p.split("/")[:-2])):
+                continue  # the game starts from the resources/app folder: the archive is not used
+            entries = asar_entries(os.path.join(folder, p))
+            page = any(v.lower().endswith((".html", ".htm")) and "node_modules/" not in v for v in entries)
+            # an archive with only the code that opens the window and the page outside it: the game is readable
+            if page or not entries or all("!/" in r for r in web_roots):
+                return p
+        elif name == "package.nw" and parent + "package.json" not in lowercase:  # (NW.js prefers the loose files)
+            return p
+        elif name.endswith(".exe") and (parent + "nw.dll" in lowercase or parent + "nw.pak" in lowercase):
+            try:
+                with zipfile.ZipFile(os.path.join(folder, p)) as z:
+                    if "package.json" in z.namelist():
+                        return p
+            except (OSError, ValueError, zipfile.BadZipFile):
+                continue  # NW.js's own executable, without the game
+    return None
 
 
 def _web_framework(folder, items):
@@ -347,10 +394,10 @@ def detect(folder):
                 _add("Engine", engine, "%s: %s" % (description, path), 10)
                 break
 
-    # Godot with the data package embedded in the executable ("embed pck" export): "GDPC" at the end
+    # Godot with the data package embedded in the executable ("embed pck" export)
     for path in items:
         if (path.lower().endswith(".exe") and path.count("/") <= 1
-                and _read_end(os.path.join(folder, path)) == b"GDPC"):
+                and adapter_godot.has_package(os.path.join(folder, path))):
             _add("Engine", "Godot", "%s (built-in data package)" % path, 10)
             break
 
@@ -375,6 +422,10 @@ def detect(folder):
     if web_roots:
         _add("Engine", "Web", "index.html: %s" % web_roots[0], 4 + len(framework))
 
+    packed = _packed_archive(folder, items, web_roots)
+    if packed and not any(s == "Engine" for s, _ in results):
+        _add("Engine", "Web", "%s (packed)" % packed, 4)
+
     by_console = _filter([re.compile(path_re, re.I) for path_re, _ in CONSOLES], items)
     for (_, console_name), paths in zip(CONSOLES, by_console):
         if paths:
@@ -387,11 +438,17 @@ def detect(folder):
         key=lambda r: (section_order.get(r["section"], 9), -r["score"], r["name"]),
     )
     engines = [r for r in ordered if r["section"] in ENGINE_SECTIONS]
+    if packed and (engines[0]["name"] not in WEB_ENGINES or any(r["name"] in NATIVE_ENGINES for r in engines)):
+        packed = None  # the archive of a launcher or of a tool next to a game made with another engine
     best = max((r["score"] for r in engines), default=0)
     advice = []
     for r in engines:  # recommendations only for engines with at least half of the best score
         if r["score"] * 2 >= best and r["name"] in ADVICE and ADVICE[r["name"]] not in advice:
             advice.append(ADVICE[r["name"]])
+    is_tyrano = "TyranoScript" in framework or any(r["name"] == "TyranoBuilder" for r in engines)
+    if packed or is_tyrano:  # web games that PatchSmith cannot translate: not the advice for the other ones
+        advice = [c for c in advice if c not in {ADVICE[n] for n in WEB_ENGINES + ("TyranoBuilder",)}]
+        advice.append(PACKED % packed.split("/")[-1] if packed else ADVICE["TyranoBuilder"])
     return {
         "main_engine": engines[0]["name"] if engines else None,
         "files_examined": len(items),
@@ -399,6 +456,7 @@ def detect(folder):
         "results": ordered,
         "web_roots": web_roots,
         "framework_web": framework,
+        "packed": packed,  # the archive with the whole web game, which PatchSmith does not open (or None)
         "advice": advice,
     }
 
@@ -410,6 +468,12 @@ def encrypted_container(outcome):
     """The name of the container that encrypts the game's files (e.g. 'GemShell'), or None."""
     return next((r["name"] for r in outcome.get("results", ()) if r["section"] == "Container"
                  and r["name"] in ENCRYPTED), None)
+
+
+def tyrano(outcome):
+    """True for a game made with TyranoScript (TyranoBuilder, TyranoStudio): a web game whose story is in .ks files."""
+    return "TyranoScript" in outcome.get("framework_web", ()) or any(
+        r["section"] == "Engine" and r["name"] == "TyranoBuilder" for r in outcome.get("results", ()))
 
 
 def console(outcome):

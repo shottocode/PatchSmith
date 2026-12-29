@@ -36,12 +36,17 @@ LANGUAGE_NAMES = {
     "id": {"indonesian"},
 }
 _TRADITIONAL_CHINESE = re.compile(r"(?<![a-z])(?:traditional|tradition|tchinese|hant|cht|tw)(?![a-z])")
+# the regional varieties (see language.REGIONAL): brazilian, portuguese_br, ptBR, spanish_latam, es-419, es_mx
+_BRAZILIAN = re.compile(r"(?<![^\W\d_])(?:brazil|brazilian|brasil|brasileiro|ptbr|br)(?![^\W\d_])")
+_LATIN_AMERICAN = re.compile(r"(?<![^\W\d_])(?:latam|latin[\s_-]*america|(?:spanish|espa[nñ]ol)[\s_-]+latin|latino|"
+                             r"latinoam[eé]rica|m[eé]xico|mexican|es[\s_-]?mx|es[\s_-]?419)(?![^\W_])")
 # words that go with the language in a file name (chinese_traditional, portuguese_br): they are part of the language
 _QUALIFIERS = {"traditional", "tradition", "simplified", "hant", "hans", "tw", "cn", "hk", "br", "pt", "latam",
-                  "mx", "us", "uk", "gb", "eu", "es"}
+                  "mx", "us", "uk", "gb", "eu", "es", "brazil", "brasil", "latin", "america", "419"}
 LANGUAGE_CODES = {
     "en": {"en", "eng", "en-us", "en_us"}, "fr": {"fr", "fra", "fre"}, "de": {"de", "ger", "deu"},
-    "es": {"es", "spa"}, "it": {"it", "ita"}, "pt": {"pt", "ptbr", "pt-br", "pt_br", "por"}, "ru": {"ru", "rus"},
+    "es": {"es", "spa", "es-419", "es_419", "es-mx", "es_mx"}, "it": {"it", "ita"},
+    "pt": {"pt", "ptbr", "pt-br", "pt_br", "por"}, "ru": {"ru", "rus"},
     "ja": {"ja", "jp", "jpn"}, "ko": {"ko", "kr", "kor"}, "zh": {"zh", "cn", "chs", "cht", "zh-cn", "zh_cn"},
     "pl": {"pl", "pol"}, "tr": {"tr", "tur"},
 }
@@ -94,7 +99,8 @@ def path_language(rel):
 
     Full names (english, french...) are valid anywhere; short codes (en, it, pt...) only if they are
     a folder name, the whole file name, or the first/last part of the name (ui_it, en_ui), also
-    attached in uppercase at the end of the name (stringsEN)."""
+    attached in uppercase at the end of the name (stringsEN). Traditional Chinese, Brazilian Portuguese and Latin
+    American Spanish have their own code (zh-TW, pt-BR, es-419)."""
     parts = rel.lower().split("/")
     folders, name = parts[:-1], parts[-1].rsplit(".", 1)[0]
     matches = set()
@@ -117,6 +123,10 @@ def path_language(rel):
         matches.add(attached[1])
     if matches == {"zh"} and _TRADITIONAL_CHINESE.search(rel.lower()):
         return "zh-TW"
+    if matches == {"pt"} and (_BRAZILIAN.search(rel.lower()) or attached and _last_word(rel).endswith("BR")):
+        return "pt-BR"
+    if matches == {"es"} and _LATIN_AMERICAN.search(rel.lower()):
+        return "es-419"
     return matches.pop() if len(matches) == 1 else None
 
 
@@ -188,6 +198,8 @@ def choose_sources(found, origin="auto", folder=None):
     if base == "auto":
         base = "en" if "en" in languages else None
     sources = sorted(r for r, l in found.items() if l == base) if base else []
+    if not sources and base in ("pt", "es"):  # (a Brazilian game: brazilian.json is its original)
+        sources = sorted(r for r, l in found.items() if l and language.same_language(l, base))
     if not sources:
         # files without a language in the name next to the translations (e.g. ui.txt + french/ui.txt): they are
         # the original
@@ -885,8 +897,10 @@ def line_limits(data, others, marker):
 
 def new_language_name(dest_lang, folder, extension=".json"):
     """File name of the language to add (e.g. 'italiano.json'): the language's name in the language itself,
-    which the game shows in its menu. None if a file with that name already exists and is not PatchSmith's."""
-    name = (language.endonym(dest_lang) or dest_lang).split(" (")[0].strip().lower()
+    which the game shows in its menu ('português_brasil.json' for a regional one: 'português' is another language).
+    None if a file with that name already exists and is not PatchSmith's."""
+    name = language.endonym(dest_lang) or dest_lang
+    name = (name if dest_lang in language.REGIONAL else name.split(" (")[0]).strip().lower()
     name = re.sub(r"[^\w]+", "_", name).strip("_") or dest_lang
     file = name + extension
     if os.path.exists(os.path.join(folder, file)) and file not in created_by_patchsmith(folder):

@@ -141,6 +141,17 @@ def main(base, real_game=None):
     check("message: if the sheet explains the refusal, no contradictory 'I can't set it myself'",
               not any("I can't" in x for x in official_language.message(fake, "it", ["reason and remedy"], False)))
 
+    # --- game with an anti-cheat system: the official language is still announced, its executables are never changed
+    protected = os.path.join(base, "games", "with anti-cheat", "KH")
+    create_game(protected)
+    open(os.path.join(protected, "BEService.exe"), "wb").write(b"MZ")
+    before = fingerprints(protected)
+    path, outcome = automatic.prepare(protected, "auto", "it", "fake", silent, consent=True)
+    check("anti-cheat, even with consent: OFFICIAL, no executable changed, the reason and no question",
+              path is None and outcome["outcome"].code == "OFFICIAL" and fingerprints(protected) == before
+              and outcome.get("language_set") is False and not outcome.get("needs_consent")
+              and automatic.SHEET_ANTICHEAT in outcome["official_language_lines"])
+
     # --- refusals: nothing written
     configurator.smart_app_control = lambda: 1
     done, lines = official_language.set_(game, r, "it", silent, consent=True)

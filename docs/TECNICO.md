@@ -21,10 +21,12 @@ Fai doppio clic su **`PatchSmith.exe`** (oppure su `PatchSmith.pyw`, o lancia `p
 
 L'icona della finestra (un martello sopra una cartella, quella del gioco) è disegnata da `patchsmith/icon.py`, senza file scaricati: `python -I patchsmith/icon.py` rifà le immagini in `patchsmith/icon/` (PNG di ogni lato e `PatchSmith.ico`) e `PatchSmith.exe`.
 
-1. **Sfoglia…**: scegli la cartella del gioco (quella che contiene l'eseguibile). La casella si riempie solo così: non si può scrivere a mano, quindi niente percorsi sbagliati.
+1. **Sfoglia…**: scegli la cartella del gioco (quella che contiene l'eseguibile). Oppure **Giochi Steam…**: una piccola finestra con i giochi installati da Steam, in ordine alfabetico, e una casella di ricerca; doppio clic, Invio o **Scegli** mette la cartella del gioco nella casella. La casella si riempie solo in questi due modi: non si può scrivere a mano, quindi niente percorsi sbagliati.
+   - L'elenco (`patchsmith/gui_steam.py`, `steam.installed_games`) viene dai file di Steam sul PC (`appmanifest_<appid>.acf`, in tutte le sue librerie), senza rete e senza guardare dentro i giochi. Restano fuori gli strumenti di Steam (Proton, redistributable, server dedicati…), i giochi non installati del tutto e quelli senza più la cartella.
+   - Se Steam o i suoi giochi non ci sono, la finestra lo dice: **Sfoglia…** va bene per qualunque gioco.
 2. Le lingue di solito non vanno toccate:
    - **Da** è "Rileva automaticamente": il programma riconosce la lingua del gioco dai suoi testi, senza rete. Guarda l'alfabeto (giapponese, cinese, coreano, cirillico…) e, per le lingue con alfabeto latino, le parole più frequenti.
-   - **A** parte dalla lingua di Windows (per te: Italiano).
+   - **A** parte dalla lingua di Windows (per te: Italiano; portoghese brasiliano per un Windows del Brasile, spagnolo latinoamericano per uno del Messico, dell'Argentina e degli altri: vedi "Traduttori", lingue regionali).
 
    I menu mostrano i nomi, per esempio "Inglese (en)", e si sceglie solo dall'elenco. Una lingua salvata che non c'è più nell'elenco torna a quella predefinita.
 3. **Traduttore:** scegli quale usare (vedi "Traduttori" più sotto). Il predefinito è il **traduttore locale**, anche su un PC dove non è ancora installato: accanto c'è "da installare" con il pulsante **Installa…**, che elenca cosa scarica e parte solo dopo il tuo sì. Accanto scegli il modello: "Veloce (4B)" o "Qualità (12B, più lento)". Senza una scheda video adatta (grafica integrata nel processore, schede vecchie o con meno di 3,5 GB di memoria) il traduttore locale funziona lo stesso ma usa il processore, anche 10-20 volte più lento: la finestra di installazione lo dice prima di scaricare (e avvisa anche con meno di 8 GB di RAM), proponendo DeepL come alternativa. Se non ne hai ancora scaricato nessuno, PatchSmith propone quello adatto alla tua scheda video: il 12B con almeno 8 GB di memoria video, altrimenti il 4B (la memoria si legge con `nvidia-smi` del driver NVIDIA, dal registro di Windows o da WMI; non si scarica nulla). Dopo l'installazione traduce una frase di prova ("Start game") e la riga in basso dice se funziona, se usa la scheda video e quanto ci mette (se la prova non riesce, una finestra lo spiega); se usa solo il processore, accanto al traduttore compare "lento: senza scheda video" (installato e veloce: nessuna scritta). Google gratuito è indicato come "non ufficiale" e, quando lo scegli, una finestra spiega i blocchi. Per DeepL incolla la tua chiave; per MyMemory puoi indicare la tua email. Accanto compare se il servizio è in pausa dopo un blocco.
@@ -49,6 +51,8 @@ Gli altri pulsanti:
 4. PatchSmith dice com'è andata e cancella `patchsmith-update/`.
 
 Si sostituiscono solo i file del programma: profili, traduzioni, impostazioni, registri, componenti scaricati, plugin compilati e i file aggiunti da te in `docs/`, `data/` e tra le lingue dell'interfaccia non si toccano. Non parte con un gioco aperto e il traduttore di PatchSmith acceso, né con un'altra finestra di PatchSmith aperta: usano gli stessi file. Chi avvia PatchSmith dal sorgente, o in una cartella dove non si può scrivere, vede **Apri la pagina per scaricarla**.
+
+**Mentre traduce** la barra si riempie, e accanto c'è quanto è fatto e quanto manca ("45% tradotto, mancano circa 25 minuti"). Il tempo viene dalla velocità vista su questo PC negli ultimi minuti, senza contare il caricamento del modello, e si sposta verso una stima nuova un po' alla volta, quindi non salta a ogni gruppo di testi (`patchsmith/progress.py`). Nelle fasi senza un conteggio (riconoscimento del motore, nuovi tentativi per i testi scartati, scrittura nel gioco) e dopo **Ferma** la barra va avanti e indietro, come prima. Il registro e la riga di comando tengono la loro riga ogni 10%.
 
 **Alla fine di ogni operazione** una finestra dice com'è andata, con i pulsanti per il passo successivo:
 
@@ -153,6 +157,7 @@ Contano solo le tracce arrivate **dopo l'ultima volta che PatchSmith ha scritto 
 | Giochi con file tradotti: il gioco ha rimesso i suoi file originali (aggiornamento, verifica dei file di Steam), o ha tolto la lingua aggiunta; Unity Localization: un aggiornamento ha rimesso il controllo dell'impronta nel catalogo dei bundle | "Riapplica" da solo (per GameMaker rimette anche la lingua aggiunta nelle opzioni: l'aveva cambiata il gioco) |
 | Giochi con file tradotti, Unreal, XNA: il gioco è stato aggiornato con testi nuovi | Propone "Analizza e traduci" |
 | GameMaker: nelle opzioni del gioco è scelta un'altra lingua | Te lo dice e basta: potrebbe essere una tua scelta |
+| Ren'Py: il gioco ha lasciato una pagina di errore (`traceback.txt`, `errors.txt`) dopo l'aggiunta della traduzione | Propone "Ripristina originali", e dice se l'errore è nei file della traduzione |
 | Unreal: il registro del gioco dice che il pak della traduzione non è stato caricato, o che è scelta un'altra lingua | Te lo dice, con il rapporto o la lingua da scegliere |
 | Altri motori: il gioco si è chiuso all'improvviso (registro Applicazione di Windows, eventi 1000 e 1026) | Propone "Ripristina originali", che chiede conferma |
 
@@ -210,7 +215,7 @@ I messaggi parlano dei pulsanti dell'interfaccia; quando c'è un comando per rim
 
 ## Come funziona
 
-1. **Rilevamento.** Usa le regole di SteamDB sui nomi dei file (circa 125 motori, licenza MIT), controlla i primi byte dei file (`.pck` Godot, `data.win` GameMaker, `.xp3` KiriKiri, `.rpa` Ren'Py, `UnityFS`...) e riconosce i framework web dentro Electron/NW.js. Ogni motore riceve un punteggio con le evidenze. Segnala anche gli anti-cheat. Riconosce i **giochi fatti per una console** e fatti girare sul PC da un emulatore o da un port (Xbox `.xbe`, Xbox 360 `.xex`, PlayStation `SYSTEM.CNF` e il codice del disco come `SLES_531.92`, PSP `EBOOT.PBP`, PS3/PS4/Vita `PARAM.SFO`, GameCube/Wii `.dol`, Wii U `.rpx`, Switch `main.npdm`/`.nsp`, 3DS, DS, Game Boy, N64, NES/SNES): se non trova un motore per PC lo dice e si ferma prima di cercare i testi, perché i file leggibili sarebbero quelli dell'emulatore o del port, e i testi del gioco sono nei suoi formati propri. Un gioco per PC con dentro giochi per console (per esempio una raccolta fatta con Unity) resta un gioco per PC.
+1. **Rilevamento.** Usa le regole di SteamDB sui nomi dei file (circa 125 motori, licenza MIT), controlla i primi byte dei file (`.pck` Godot, `data.win` GameMaker, `.xp3` KiriKiri, `.rpa` Ren'Py, `UnityFS`...) e riconosce i framework web dentro Electron/NW.js. Ogni motore riceve un punteggio con le evidenze. Segnala anche gli anti-cheat: un gioco che ne ha uno viene rifiutato una volta per tutte, qualunque sia il motore, prima che un adapter guardi i suoi file (prima viene solo la lingua ufficiale del gioco, perché è una semplice impostazione; neanche quella per Kingdom Hearts, dove cambierebbe gli eseguibili). Riconosce i **giochi fatti per una console** e fatti girare sul PC da un emulatore o da un port (Xbox `.xbe`, Xbox 360 `.xex`, PlayStation `SYSTEM.CNF` e il codice del disco come `SLES_531.92`, PSP `EBOOT.PBP`, PS3/PS4/Vita `PARAM.SFO`, GameCube/Wii `.dol`, Wii U `.rpx`, Switch `main.npdm`/`.nsp`, 3DS, DS, Game Boy, N64, NES/SNES): se non trova un motore per PC lo dice e si ferma prima di cercare i testi, perché i file leggibili sarebbero quelli dell'emulatore o del port, e i testi del gioco sono nei suoi formati propri. Un gioco per PC con dentro giochi per console (per esempio una raccolta fatta con Unity) resta un gioco per PC. Riconosce anche i **giochi web di cui non può leggere i testi**: quelli chiusi in un unico archivio (`resources/app.asar` di Electron, `package.nw` di NW.js o lo zip in coda al suo eseguibile) e quelli fatti con TyranoScript/TyranoBuilder, che hanno la storia in file `.ks`. L'esito è "non supportato" con quel motivo, anche quando accanto ci sono altri file leggibili (un programma di avvio, un manuale): quelli si traducono solo se chiedi la traduzione sperimentale, e allora l'esito è "tradotto in parte". Se ci sono sia `resources/app.asar` sia la cartella `resources/app`, guarda quale dei due avvia quell'Electron (l'archivio dalla versione 15); un archivio con il solo programma che apre la finestra, con le pagine fuori, non conta.
 2. **Testi nei dati (adapter `web-json`).** Cerca i file JSON con testo leggibile e sceglie quali campi tradurre. Esclude automaticamente:
    - chiavi tecniche come `id`, `url`, `path`, `author`, `...Id`, `...Type`;
    - valori che non sono testo: nomi di file, colori, identificatori come `room_12` o `UnlockFirstNewRule`, righe di codice, valori di 1–2 caratteri;
@@ -232,7 +237,7 @@ I messaggi parlano dei pulsanti dell'interfaccia; quando c'è un comando per rim
    Anche i **pulsanti di una parola sola** (`PLAY`, `OK`, `quit`) entrano nel dizionario, quando di sicuro si vedono: il testo e gli attributi visibili dell'HTML e, nel JavaScript, le stringhe date a `textContent`, `innerText`, `title`…, disegnate con `fillText` o `add.text`, o scritte come `label:` o `text:`. Restano fuori codice, CSS, nomi in camelCase o con il trattino basso, tasti e font.
 4. **Lingua del gioco.** Con "Da" automatico viene riconosciuta dai testi estratti:
    - prima dall'alfabeto: kana → giapponese, hangul → coreano, ideogrammi → cinese, poi cirillico, greco, arabo e altri;
-   - per l'alfabeto latino, dalle parole più frequenti (inglese, italiano, francese, tedesco, spagnolo, portoghese, olandese, polacco, turco, svedese).
+   - per l'alfabeto latino, dalle parole più frequenti (inglese, italiano, francese, tedesco, spagnolo, portoghese, olandese, polacco, turco, svedese; e, quando le loro parole sono nettamente di più, indonesiano, vietnamita, danese, norvegese, finlandese, ceco, ungherese, romeno).
 
    Se il gioco è già nella lingua di arrivo, il programma non lo traduce.
 5. **Traduzione.** Usa il traduttore scelto (il predefinito è il traduttore locale, sul tuo PC; vedi "Traduttori"):
@@ -303,6 +308,7 @@ Poi li installa nella cartella del gioco scelto: `BepInEx/`, `winhttp.dll`, `doo
   - Filtri automatici: niente nomi di oggetti (`Paper (17)`), nomi interni (`Level_Grass_0`) o testi in altre lingue già presenti nel gioco.
   - Al massimo 20.000 testi (600.000 caratteri): gli altri si traducono mentre giochi.
 - **Interfacce IMGUI:** XUnity di solito non traduce i testi disegnati con IMGUI (`OnGUI`). Se il codice del gioco li usa, in `Assembly-CSharp` o in un altro suo modulo (non nelle librerie di terzi), PatchSmith accende la loro traduzione. Per i giochi già installati lo fa il controllo dopo aver giocato, che rimette a posto la configurazione.
+- **Testi messi nel mondo di gioco (`TextMesh`):** XUnity lascia spento anche il vecchio componente `UnityEngine.TextMesh`, perché da acceso cerca questi testi in ogni oggetto che il gioco attiva. PatchSmith lo accende solo se il codice del gioco usa quel componente (letto dai metadati .NET degli stessi moduli; le classi dimostrative di TextMeshPro, `TMPro.Examples`, non contano). Questi testi non vanno a capo da soli: una traduzione più lunga può sporgere. Nei giochi IL2CPP resta spento, perché i metadati del gioco non lo dicono in modo affidabile.
   - I nomi delle lingue nei menu (English, Español, 日本語…) restano invariati.
   - Le traduzioni già presenti nella cache, comprese le tue correzioni, non vengono sovrascritte. L'eccezione sono le righe sbagliate **scritte da PatchSmith**: a ogni "Analizza e traduci" (e "Riapplica") PatchSmith controlla la cache e segnala le righe rimaste uguali all'originale (con almeno due parole frequenti: "Xbox" o "Codec" sono nomi e restano), in un'altra lingua, con righe in più o in meno dell'originale, con un `{{A}}` perso o con un nome del gioco tradotto; in più le risposte provvisorie del traduttore dal vivo (nel diario: `relaxed`, `rejected`, `deferred`). Rifà solo quelle la cui traduzione è proprio quella della memoria, delle traduzioni automatiche o del diario, e le sostituisce solo con una traduzione nuova che non ha lo stesso problema. Una riga cambiata a mano (o scritta da altri, per esempio da XUnity con Google prima di PatchSmith) resta com'è, anche se sembra sbagliata.
 - **Traduzione dal vivo:** le frasi non trovate nei file, per esempio quelle composte al momento come "Previous save was 3 mins ago", vengono tradotte mentre giochi. La prima volta compaiono in originale per un attimo, poi tradotte. L'invio a blocchi di XUnity è disattivato perché con Google sbagliava e raddoppiava l'attesa. Nel gioco: **ALT+T** alterna originale e traduzione, **ALT+R** ricarica le traduzioni dopo una correzione.
@@ -374,7 +380,7 @@ PatchSmith **non modifica i file del gioco** e non scarica nulla:
    - Le frasi impossibili da adattare restano in originale.
 4. **Satelliti:** crea **nuovi** satelliti, per esempio `en/RogueLegacy.resources.dll` e `it/RogueLegacy.resources.dll`. Li compila con il compilatore C# che c'è in ogni Windows, quello di .NET Framework, e li verifica rileggendoli.
    - Il satellite della lingua originale (`en`) serve ai giochi che scelgono la lingua dal menu.
-   - Quello della lingua di arrivo (`it`) serve ai giochi che seguono la lingua di Windows.
+   - Quello della lingua di arrivo (`it`) serve ai giochi che seguono la lingua di Windows. Per il portoghese brasiliano e lo spagnolo latinoamericano è `pt` ed `es`, dove .NET cerca per ogni regione che non ha un satellite suo; se il gioco lo ha già, quello regionale (`pt-BR`, `es-419`).
 5. **Ripristino:** toglie solo i satelliti **creati da PatchSmith**, che riconosce da un marcatore interno. Funziona anche se il manifesto `patchsmith-xna.json` si è perso, e i file del gioco non vengono mai toccati.
    - Se il gioco ha già la lingua di arrivo (una traduzione ufficiale), PatchSmith non traduce e dice di sceglierla nel menu del gioco.
    - Se un font `.xnb` non si riesce a leggere (per esempio è compresso), per sicurezza usa solo caratteri ASCII.
@@ -454,12 +460,85 @@ Se modifichi a mano un file già tradotto, PatchSmith se ne accorge: non lo scam
 - i testi scritti nel codice del gioco (dentro `data.win`, o nell'eseguibile per i giochi compilati YYC) restano in originale;
 - altri formati di localizzazione (INI, file JSON in UTF-16) non sono ancora gestiti.
 
+## Giochi Ren'Py
+
+`patchsmith/adapter_renpy.py`. Per le visual novel fatte con **Ren'Py 6.18 o più recente** (2014). La traduzione è fatta **solo di file nuovi**: PatchSmith non modifica, non sostituisce e non sposta nessun file del gioco.
+
+**Che cosa legge:**
+- gli script `.rpy` e `.rpyc`, sciolti in `game/` o dentro gli archivi `.rpa` (RPA-3.0 e RPA-2.0). Come nel motore, i file sciolti contano più degli archivi. Se ci sono sia un `.rpyc` sia il suo `.rpy`, controlla con l'impronta scritta nel `.rpyc` che uno sia stato fatto dall'altro (dalla 8.4 il motore ci aggiunge un segno suo, che si legge da `renpy/script.py`): se è così legge il `.rpyc`, che è quello che il gioco esegue, altrimenti il `.rpy`;
+- un `.rpyc` contiene oggetti Python (*pickle*), un formato che aperto nel modo normale può eseguire qualsiasi programma. PatchSmith lo legge con un lettore suo che non esegue mai nulla: le classi del motore diventano contenitori vuoti, e qualsiasi altro nome (`os.system`, `eval`...) ferma la lettura. Prima guarda le operazioni scritte nel file, senza eseguirle: bastano dieci byte per chiedere 32 GB di memoria, e un file così si rifiuta subito. Lo stesso per l'indice degli archivi;
+- la versione del motore, da `renpy/vc_version.py` o `renpy/__init__.py`. Se non la capisce, o è più vecchia della 6.18, non aggiunge nulla.
+
+**Quali testi:** dialoghi, scelte e domande dei menu, testi segnati dallo sviluppatore (`_("...")`, `__("...")`, `_p("""...""")`), testi, pulsanti, etichette e suggerimenti delle schermate, nomi dei personaggi solo se segnati, e i menu propri di Ren'Py ("Are you sure you want to quit?"). Restano fuori il codice, i nomi dei file (anche quelli segnati per le immagini e le voci di ogni lingua), gli indirizzi web, il titolo del gioco e i nomi delle lingue. I nomi di giorni e mesi nelle date dei salvataggi (`{#weekday_short}Sun`, `{#month}March`) li dà Windows, non il traduttore: da soli sono anche il sole e una marcia. Nella schermata d'aiuto che Ren'Py mette in ogni gioco, Enter, Esc e Tab restano come sono scritti sulla tastiera, e al traduttore locale si dice che cosa sono le altre etichette (un tasto, il mouse, il salvataggio rapido); queste parole non vanno nella memoria condivisa tra i giochi.
+
+**Che cosa scrive** in `game/patchsmith/` (accanto agli script del gioco):
+- `patchsmith_texts_01.rpy`, `_02`... con le coppie nel formato proprio di Ren'Py, `translate patchsmith_it strings:` con `old` e `new`. Ogni testo compare una volta sola, perché Ren'Py si ferma con un errore se ne trova uno ripetuto;
+- `patchsmith_start.rpy`, che all'avvio del gioco mette quelle coppie al posto della lingua originale. La lingua scelta dal giocatore non cambia, e le altre lingue del gioco restano come sono nel suo menu, dove quella di PatchSmith non compare: **la lingua da scegliere è quella originale**. Se il gioco ha un menu della lingua, alla fine PatchSmith la nomina: alcuni giochi sono scritti in una lingua e partono in un'altra;
+- `patchsmith-renpy.json`, nella cartella del gioco, con l'elenco dei file aggiunti e le loro impronte.
+
+I testi si scrivono come li cerca il motore: `%%` diventa `%`, `extend` ripete la battuta di prima (anche quando sta in una delle strade di un `if`), più domande di un menu diventano un testo solo.
+
+Se qualcosa resta nella lingua originale (script che non si riescono a leggere, archivi lasciati chiusi, dialoghi con le vecchie variabili) l'esito è "Traduzione installata in parte", con il motivo.
+
+**Sicurezza:** una traduzione che ha perso, aggiunto o spostato una `[variabile]`, un `{codice}` o un `%d` dell'originale resta fuori e quel testo rimane nella lingua originale: in Ren'Py un codice sbagliato ferma il gioco. Prima di scrivere, i file si rileggono con il lettore di PatchSmith e si confrontano con le traduzioni; se qualcosa non torna, non si scrive nulla. Le lettere che mancano nei font del gioco si sostituiscono come negli altri motori (`è` → `e'`); se ai font manca tutto l'alfabeto (per esempio il giapponese), PatchSmith lo dice e non aggiunge nulla. Un font senza la maggior parte delle lettere dei testi del gioco (icone, simboli) non conta.
+
+**Traduzione già nel gioco:** una lingua in `tl/` conta come ufficiale solo se almeno un quarto dei dialoghi è davvero tradotto. Il launcher di Ren'Py crea anche cartelle vuote, o con i soli menu del motore.
+
+**Ripristina originali** toglie i file aggiunti, anche i `.rpyc` che Ren'Py ne ricava al primo avvio, e la cartella. Uno script cambiato a mano resta. Se l'elenco dei file aggiunti è perso o rovinato, si riconoscono dal nome e dalla prima riga. Tradurre di nuovo li sostituisce tutti, anche quelli cambiati a mano: un testo in due file fermerebbe il gioco.
+
+**Limiti:**
+- gli script cifrati e gli archivi in un formato proprio dello sviluppatore si rifiutano: PatchSmith non aggira le protezioni;
+- i dialoghi con le vecchie variabili `%(nome)s` e i testi composti dal codice mentre si gioca restano nella lingua originale, e così i testi disegnati nelle immagini;
+- la copia per macOS (`*.app`) non si tocca;
+- il formato viene dal codice sorgente del motore (dalla 6.18.3 alla 8.6.2). È stato provato nel motore stesso con i due giochi compresi nel kit di Ren'Py 8.6.2, The Question e il tutorial (con i sorgenti, solo compilati e chiusi in un `.rpa`): il controllo di Ren'Py (`lint`) e le prove che percorrono quei giochi danno gli stessi risultati di prima della traduzione, ogni testo disegnato a schermo è tradotto tranne i titoli e i nomi delle lingue, e le altre lingue del menu funzionano come prima. `lint` aggiunge una nota sulla priorità di avvio di `patchsmith_start.rpy` (1999): è voluta, per venire dopo gli script del gioco, e la guarda solo quel rapporto. Le versioni più vecchie del motore non sono state avviate.
+
+## Giochi RPG Maker MV e MZ
+
+Questi giochi girano in una finestra del browser e tengono tutto in file JSON: `www/data/` in MV, `data/` in MZ. Accanto ai dialoghi però ci sono i nomi di immagini e suoni, gli script e i comandi dei plugin: cambiarne uno può bloccare il gioco. Perciò PatchSmith (`patchsmith/adapter_rpgmaker.py`) non tira a indovinare: traduce solo i campi e i comandi degli eventi che sa essere testo per il giocatore.
+
+| Tradotti | Mai toccati |
+|---|---|
+| Messaggi (comando 101 con le sue righe 401), testi che scorrono (105 con le sue righe 405) | Script (355, 655), comandi dei plugin (356, 357, 657), commenti (108, 408) |
+| Scelte (102) e l'etichetta dei loro rami (402), sempre identiche fra loro: il motore va per posizione | Etichette (118, 119), condizioni (111), percorsi, immagini, suoni |
+| Il nome di chi parla in MZ, i cambi di nome, soprannome e profilo (320, 324, 325) | Nomi di eventi, eventi comuni, gruppi di nemici, interruttori e variabili |
+| Oggetti, armi, armature, abilità, stati, classi, nemici: nomi, descrizioni, messaggi di battaglia | Note (`<Tag: valore>`), formule dei danni, plugin (`js/`) |
+| Il nome della mappa mostrato entrando, le parole dei menu, la valuta, gli elementi e i tipi in `System.json` | Il titolo del gioco, i nomi dei file, animazioni, tileset |
+
+Come funziona:
+1. **Nomi che il gioco cerca.** Molti plugin cercano un oggetto o un'abilità dal nome (`<Weapon Unleash Fire: 20%>`). Un nome del database, una scelta o chi parla che compare anche fra virgolette in `js/plugins.js`, nei plugin o negli script degli eventi, in un comando di un plugin, nel tag di una nota o nelle righe fra due tag (`<Ingredients>` ... `</Ingredients>`), anche nei commenti degli eventi, resta in originale, e il registro dice quanti sono. Le risposte semplici ("Yes", "No", "Cancel") si traducono lo stesso: il motore va per posizione.
+2. **Personaggi.** I nomi dei personaggi restano come sono, anche dentro le frasi: entrano fra i nomi del gioco da non tradurre (vedi "Come funziona"). Un nome fatto di parole comuni del gioco ("Knight", "Old Harold") si traduce. In un gioco giapponese o cinese si traducono anche i nomi, altrimenti nessuno li leggerebbe.
+3. **Frasi intere.** Nell'editor ogni riga di un messaggio è un comando, e l'autore spezza le frasi a mano. PatchSmith le riunisce e le traduce intere; il nome di chi parla, gli elenchi, le righe vuote e le frasi chiuse apposta restano sulla loro riga. Le righe giapponesi e cinesi si uniscono senza spazi.
+4. **A capo.** Il motore non manda a capo i messaggi, quindi la traduzione viene divisa di nuovo in righe:
+   - non più lunghe della riga più lunga che il gioco stesso usa per quel tipo di messaggio (con o senza volto, testo che scorre, descrizione), misurata con le larghezze del font del gioco; i codici come `\C[2]`, `\V[1]`, `\!`, `\FS[20]`, `<br>` non si spezzano mai e non occupano spazio, le icone il loro;
+   - un messaggio può aver bisogno di più righe di prima. Oltre le quattro, PatchSmith usa prima le poche lettere che restano fino al bordo della finestra e rinuncia agli a capo fra le frasi; se sono ancora troppe il motore apre da solo una pagina nuova, con lo stesso volto, e aspetta un tasto;
+   - le descrizioni mostrano solo due righe (o quante ne usa il gioco): una traduzione che non ci sta viene chiesta più corta, e se non ci sta ancora resta in originale. In un gioco giapponese o cinese viene accorciata con "…";
+   - se un plugin manda a capo i messaggi da solo (il Message Core di Yanfly o di VisuStella, o il tag `<WordWrap>`) la traduzione è una riga sola, con i `<br>` del plugin. Questi plugin vanno a capo solo agli spazi: in giapponese, cinese e thailandese PatchSmith aggiunge da sé i `<br>`;
+   - una parola più larga dell'intera riga viene divisa, altrimenti la fine non si vedrebbe: il thailandese non ha spazi fra le parole.
+5. **Font.** PatchSmith legge i caratteri del font del gioco (`fonts/gamefont.css` in MV, `System.json` in MZ; `.ttf`, `.otf` e `.woff`) e adatta le lettere che mancano (`è` → `e'`). Quando non c'è modo la traduzione resta com'è: il motore è un browser, che disegna una lettera mancante con un font di Windows.
+6. **Scrittura sicura.** Nel file si sostituiscono solo i testi tradotti: un record per riga, rientri, BOM e codici `\u` restano com'erano. Prima di scrivere, il file nuovo viene riletto e confrontato con l'originale: tutto ciò che non è testo per il giocatore deve essere identico. Backup, "Ripristina originali", "Correggi traduzioni" e il controllo dopo il gioco funzionano come per gli altri giochi; con il gioco aperto non si scrive niente.
+
+I giochi tradotti con il metodo sperimentale di prima tornano prima all'originale; le traduzioni già fatte restano.
+
+La cartella del gioco è quella con il suo programma, anche quando i testi sono qualche cartella più in basso (`www/`, o `resources/app/` con Electron): è così che PatchSmith si accorge che il gioco è aperto. Una copia del gioco dentro la sua stessa cartella (es. `www - Copia`) resta com'è.
+
+Se le frasi sono in un file per ogni lingua o in una tabella CSV (alcuni plugin fanno così), PatchSmith traduce quello della lingua originale insieme al resto, e se la tua lingua c'è già lo dice.
+
+**Limiti:**
+- i nomi scritti con un codice di un plugin dentro il messaggio (`\n<Nome>`) e i testi dentro i parametri dei plugin restano in originale;
+- **i salvataggi** tengono nomi, soprannomi e profili dei personaggi com'erano al momento di salvare: appaiono tradotti in una partita nuova. Il resto viene dai file del gioco, quindi è tradotto anche nei vecchi salvataggi;
+- i giochi con i dati cifrati, o chiusi in un unico file (`package.nw`, o un solo `.exe`), non si traducono: PatchSmith lo dice senza toccare niente;
+- i giochi fatti con RPG Maker più vecchi (XP, VX, VX Ace, 2000, 2003) tengono i testi in altri formati e non sono supportati.
+
 ## Lingua ufficiale: se l'italiano c'è già
 
 Prima di tradurre, PatchSmith controlla se il gioco ha **già la traduzione ufficiale** nella lingua di arrivo. Se c'è, non fa una traduzione automatica, che sarebbe peggiore: usa quella ufficiale.
 
 **Come lo capisce:**
-- **Steam:** per un gioco installato da Steam legge, offline, la cache di Steam (`appcache/appinfo.vdf`) con le lingue ufficiali. Riconosce l'installazione anche attraverso junction e collegamenti.
+- **Steam:** per un gioco installato da Steam legge, offline, la cache di Steam con le lingue ufficiali. Riconosce l'installazione anche attraverso junction e collegamenti. `patchsmith/steam.py` conosce le due forme della cache:
+  - un file solo, `appcache/appinfo.vdf` (fino all'autunno 2026);
+  - 256 file, `appcache/appinfo/appinfo_00.vdf` … `appinfo_ff.vdf` (versioni di Steam successive): l'appid dice in quale sta il gioco, e si legge solo quello. Il formato è descritto nel README di [SteamAppInfo](https://github.com/SteamDatabase/SteamAppInfo).
+
+  Se ci sono entrambe, conta prima `appinfo.vdf`: lo Steam nuovo ne sposta il contenuto nei 256 file e lo cancella. Nella cartella di Steam non si scrive mai nulla. Le somme di controllo dei 256 file vengono verificate: un file che non torna (Steam potrebbe riscriverlo in quel momento) si rilegge qualche volta e poi si lascia stare. Quando le lingue non sono note, il log su disco dice perché (dati di Steam non trovati, nessun dato su quel gioco, nessun elenco di lingue).
 - **Cartella che non è un'installazione Steam:** il gioco si può riconoscere confrontando gli eseguibili della cartella con i percorsi di avvio dei giochi nella cache di Steam. Il riconoscimento è prudente:
   - non contano gli installatori (vcredist, DirectX, .NET...) né i nomi generici (`start_protected_game.exe`, `game.exe`, `launcher.exe`...);
   - non conta un eseguibile avviato da più giochi;
@@ -473,6 +552,8 @@ Prima di tradurre, PatchSmith controlla se il gioco ha **già la traduzione uffi
   - GameMaker: file per lingua (anche JSON con commenti e il codice attaccato al nome, come `stringsIT.json`) e colonne piene delle tabelle CSV.
 
 Le varianti contano: per il cinese la scrittura (zh-TW e zh-CN sono lingue diverse e non si scambiano mai); per le altre lingue si preferisce il codice esatto, poi la lingua senza regione.
+
+Il portoghese e lo spagnolo hanno due varianti ciascuno. Quella che hai scelto viene prima; se il gioco ha solo l'altra (per esempio solo il portoghese del Portogallo e tu vuoi quello brasiliano), PatchSmith dice lo stesso che c'è una traduzione ufficiale, con il nome di quella che c'è: "Il gioco ha già la traduzione ufficiale in Portoghese (pt) (tu hai scelto Portoghese brasiliano (pt-BR))". Puoi scegliere quella, oppure tradurre comunque. Un codice senza regione nei file del gioco (`pt`) non dice quale variante è: se Steam elenca quella brasiliana, vale quella.
 
 **Cosa fa:**
 - **Unreal:** imposta la lingua in `GameUserSettings.ini` dell'utente, sezione `[Internationalization]`. Cambia solo le chiavi `Language`/`Locale`/`Culture` già presenti, altrimenti aggiunge `Culture`. Usa il nome esatto della cartella della lingua, per esempio `it-IT`. Cerca il file in `%LOCALAPPDATA%\<Progetto>`, nella cartella del gioco e in `Documenti\My Games\<Progetto>`. Lo fa solo a gioco chiuso, e non scrive se il gioco ha una sua impostazione della lingua: in quel caso dà le istruzioni. Ogni riga mantiene il suo "a capo", anche se nel file sono misti.
@@ -517,19 +598,24 @@ In arrivo con lo stesso impianto: risoluzione, modalità finestra/schermo intero
 | Motore | Stato |
 |---|---|
 | Electron / NW.js / HTML5 | **Supportato**: dati JSON + menu (iniettore). Provato su Sudoku Mansion |
-| RPG Maker MV/MZ | Sperimentale, con richiesta di conferma (`www/data/*.json` + menu su canvas). I suoi eventi mescolano dialoghi e comandi dei plugin, spesso parole giapponesi usate come identificatori: senza un adapter dedicato tradurli può rompere il gioco |
+| RPG Maker MV/MZ | **Supportato**: dialoghi, scelte, menu e database nei file dei dati del gioco, divisi in righe secondo le finestre del gioco. I nomi che i plugin cercano, gli script e i comandi dei plugin restano come sono. Provato su giochi finti e sui file dei dati di progetti pubblici, non ancora giocando un gioco intero |
 | Unity (Mono, 32/64 bit) | **Supportato**: installa e configura in automatico BepInEx + XUnity.AutoTranslator, che traducono i testi dentro il gioco mentre giochi. Provato su Rubinite (Unity 6) |
 | Giochi con i file cifrati (es. Electron con GemShell) | **Tradotti mentre giochi**, se il gioco ha `resources/app/preload.js` in chiaro che gira nella sua pagina (`contextIsolation:false`, `sandbox:false`, come con GemShell). Il file cifrato non si apre e non si tocca. In fondo a `preload.js` (con backup) PatchSmith aggiunge uno script che traduce i testi della pagina: quelli già tradotti da `patchsmith-dizionario.json`, quelli nuovi chiesti al traduttore di PatchSmith, che parte e si chiude con il gioco. I numeri si tolgono e si rimettono ("{{A}} minutes"); le lettere accentate che i font non hanno diventano e', a'. Le frasi nuove di una schermata si chiedono insieme e il traduttore locale le fa in parallelo (prova: 40 frasi in circa 4 secondi). Una frase in attesa resta nascosta al massimo un secondo, poi si vede l'originale finché non arriva la traduzione. Senza quel `preload.js` il gioco non è traducibile, e PatchSmith lo spiega senza toccare nulla. Provato su Now That's a Big Dragon (prova dei testi a schermo). Le cartelle degli emulatori di Steam (`steam_settings`…) non si scansionano mai |
 | Unity con Unity Localization (anche IL2CPP) | **Supportato** per i giochi IL2CPP: traduce le tabelle dei testi inglesi dentro i loro bundle, senza mod, anche quando il catalogo controlla l'impronta dei bundle. Anche con il catalogo binario (`catalog.bin`). Nei giochi Mono si aggiunge a XUnity, per i dialoghi animati. Provato su SWORN; Big Dig con `catalog.bin` |
-| Unity IL2CPP (64 bit) senza Unity Localization | **Supportato (nuovo)**: installa BepInEx 6 e XUnity.AutoTranslator per IL2CPP, che traducono i testi dentro il gioco mentre giochi; il primo avvio richiede qualche minuto in più. 32 bit: non ancora |
+| Unity IL2CPP (64 bit) senza Unity Localization | **Supportato (nuovo)**: installa BepInEx 6 e XUnity.AutoTranslator per IL2CPP, che traducono i testi dentro il gioco mentre giochi; il primo avvio richiede qualche minuto in più. 32 bit: non ancora. Non ancora neanche per Unity 6.5.1 e successivi: BepInEx 6 non sa leggere i loro metadati IL2CPP (versione 107), e PatchSmith lo dice senza installare |
 | Unreal Engine 4 (pak non cifrati) | **Supportato**: traduce i `.locres` e li aggiunge come pak di patch, senza toccare i pak originali. Provato su Dungeon Defenders: Awakened |
-| Unreal Engine 5 / IoStore, pak cifrati | Rilevati. Non ancora supportati |
+| Unreal Engine 4.26+ e 5 (pak non cifrati, anche con IoStore) | **Supportato (nuovo)**, come Unreal 4. Se i testi sono compressi con Oodle, a PatchSmith serve una libreria Oodle (`oo2core_9_win64.dll`) presa da un gioco che possiedi e copiata in `components/oodle/`: non la scarica mai |
+| Unreal Engine con i pak cifrati | Rilevati, non supportati: PatchSmith non forza le protezioni degli sviluppatori |
 | XNA / FNA / MonoGame con risorse .NET localizzate | **Supportato**: aggiunge satelliti tradotti, con i caratteri adattati ai font del gioco. Provato su Rogue Legacy |
-| XNA / FNA / MonoGame senza risorse localizzate | Rilevati. File di testo del gioco (JSON, CSV): sperimentale, con i caratteri adattati ai font del gioco. Testi nel codice: in arrivo |
+| XNA / FNA / MonoGame senza risorse localizzate | Rilevati. File di testo del gioco (JSON, CSV): sperimentale, con i caratteri adattati ai font del gioco. Testi nel codice: non ancora supportati |
 | GameMaker con file di localizzazione esterni | **Supportato**: traduce i file della lingua originale con backup, adattando i caratteri ai font del gioco: file a righe (Dokimon), dizionari JSON per lingua (Forager; anche con sezioni, commenti e il codice attaccato al nome, come Another Door) e tabelle CSV con una colonna per lingua (come Megaloot) |
-| GameMaker con testi solo nel codice (data.win) | Rilevato. In arrivo |
-| Godot 4 | **Supportato** se il gioco usa le tabelle delle traduzioni di Godot (`.translation`, importate da CSV o PO), anche con il pacchetto dei dati incorporato nell'eseguibile. PatchSmith legge la tabella inglese dal pacchetto senza toccarlo: testi compressi (smaz), chiavi come impronte. Poi traduce e mette accanto all'eseguibile `override.cfg` (il modo previsto da Godot per cambiare le impostazioni del progetto) con un piccolo script, che all'avvio sostituisce la tabella inglese con il ponte verso l'italiano e aggiunge la lingua italiana. Codici di colore BBCode (`[color=...]`) protetti. Pacchetto cifrato: non si apre. Godot 3: in arrivo. Provato su You Know The Drill (Godot 4.4) |
-| Ren'Py, KiriKiri, Wolf | Rilevati. Adapter in arrivo |
+| GameMaker con testi solo nel codice (data.win) | Rilevato, non ancora supportato |
+| Godot 4 | **Supportato** se il gioco usa le tabelle delle traduzioni di Godot (`.translation`, create da file CSV; tutte le tabelle della lingua, se sono più di una), con il pacchetto dei dati in un `.pck` o incorporato nell'eseguibile (anche firmato). Legge i pacchetti di Godot 4.0-4.8 (formati 2, 3 e 4), senza toccarli, e confronta i contenuti con gli MD5 dell'elenco del pacchetto: un pacchetto fatto in un altro modo si rifiuta, non si legge mai sbagliato. Poi traduce e mette accanto all'eseguibile `override.cfg` (il modo previsto da Godot per cambiare le impostazioni del progetto) con un piccolo script, che all'avvio sostituisce le tabelle inglesi con il ponte verso l'italiano e aggiunge la lingua italiana. Codici di colore BBCode (`[color=...]`) protetti. Non si traducono, e l'esito dice perché: pacchetti cifrati, giochi senza tabelle delle traduzioni (testi nelle scene e negli script) o con file `.po`/`.mo`, giochi in cui gli sviluppatori hanno disattivato `override.cfg` (possibile da Godot 4.6). Godot 3: in arrivo. Provato su You Know The Drill (Godot 4.4); la lettura del pacchetto anche su Digseum (Godot 4.2, senza tabelle) |
+| Giochi web chiusi in un unico archivio (`app.asar`, `package.nw`, eseguibile di NW.js) | Rilevati, non ancora supportati: PatchSmith non sa aprire l'archivio, e lo dice senza toccare nulla |
+| TyranoScript / TyranoBuilder | Rilevati, non ancora supportati: la storia è in file di scenario (`.ks`) |
+| Ren'Py 6.18 o più recente | **Supportato (nuovo)**: legge dialoghi, menu e schermate dagli script (`.rpy`, `.rpyc`, anche dentro gli archivi `.rpa`) e aggiunge la traduzione come file nuovi, senza toccare quelli del gioco. Script cifrati e archivi in un formato proprio: rifiutati. Provato su The Question |
+| KiriKiri, Wolf | Rilevati, non ancora supportati |
+| Giochi per console fatti girare sul PC da un emulatore o da un port (Xbox, PlayStation, Nintendo...) | Riconosciuti, non supportati: i loro testi sono nei formati propri di ogni gioco, non in quelli di un motore per PC |
 
 **Limiti:**
 - La traduzione automatica non ha contesto: la qualità è da traduzione automatica.
@@ -538,10 +624,15 @@ In arrivo con lo stesso impianto: risoluzione, modalità finestra/schermo intero
 
 | Traduttore | Cosa serve | Quanto | Note |
 |---|---|---|---|
-| **Traduttore locale** (consigliato) | Un'installazione una tantum: Ollama (1,5 GB) e un modello TranslateGemma di Google (4B: 3,3 GB; 12B: 8,1 GB). Meglio con una scheda video NVIDIA | **Nessun limite** | Traduce sul tuo PC: niente account, niente quote, niente blocchi; dopo l'installazione funziona anche senza internet |
-| **DeepL** | Una tua chiave gratuita: account "DeepL API Free" su deepl.com/pro-api (chiede una carta per la verifica, non addebita nulla) | 500.000 caratteri al mese (Forager: circa 42.000) | API ufficiale, qualità migliore per l'italiano. Errori chiari: chiave sbagliata, caratteri del mese finiti. Il pulsante **Verifica** accanto alla chiave la prova subito e dice quanti caratteri hai usato questo mese |
+| **Traduttore locale** (consigliato) | Un'installazione una tantum: Ollama (1,5 GB) e un modello TranslateGemma di Google (4B: 3,3 GB; 12B: 8,1 GB). Meglio con una scheda video (vedi "Schede video") | **Nessun limite** | Traduce sul tuo PC: niente account, niente quote, niente blocchi; dopo l'installazione funziona anche senza internet |
+| **DeepL** | Una tua chiave gratuita: account "DeepL API Free" su deepl.com/pro-api (chiede una carta per la verifica, non addebita nulla) | 500.000 caratteri al mese (Forager: circa 42.000) | API ufficiale, qualità migliore per l'italiano. Errori chiari: chiave sbagliata, caratteri del mese finiti. Il pulsante **Verifica** accanto alla chiave la prova subito e dice quanti caratteri hai usato questo mese. PatchSmith gli chiede il tono informale, dove DeepL ce l'ha per quella lingua (`formality: prefer_less`), e gli dice che il testo viene da un videogioco (`context`, che DeepL non conta tra i caratteri). Se DeepL li rifiutasse (HTTP 400), lo richiede una volta senza e in quella sessione non li manda più |
 | **MyMemory** | Niente (nessun account); con la tua email si arriva a 50.000 caratteri al giorno. L'email non si conferma: serve solo ad alzare il limite. **Verifica** controlla che sia scritta bene e che MyMemory la accetti | 5.000 caratteri al giorno senza email, 50.000 con | API pubblica ufficiale. Una richiesta per riga: è più lento |
 | **Google gratuito** | Niente | Non dichiarato | **Non ufficiale**: Google non lo prevede per i programmi (il suo `robots.txt` lo esclude) e da settembre 2026 rifiuta spesso queste richieste fin dalla prima. Nel menu si chiama "Google gratuito (non ufficiale)"; quando lo scegli una finestra spiega i blocchi (una volta per sessione) |
+
+**Lingue regionali.** Oltre a portoghese e spagnolo, **A** ha **Portoghese brasiliano (pt-BR)** e **Spagnolo latinoamericano (es-419)**. La lingua del gioco (**Da**) resta senza regione.
+- **Cosa riceve ogni traduttore:** DeepL `PT-BR` ed `ES-419` (se rifiuta il secondo, il suo `ES`, e la finestra lo dice), MyMemory `pt-BR` ed `es-419`, il traduttore locale il nome per esteso della lingua con un codice dell'elenco di TranslateGemma (`pt-BR`; `es-MX`, perché `es-419` non c'è). Google gratuito riceve `pt` (il suo portoghese è quello brasiliano) ed `es` (ha un solo spagnolo).
+- **Nei giochi:** si usa il codice regionale dove il gioco, o il programma al suo interno, lo conosce (la cartella `Translation/pt-BR` di XUnity, il pak di Unreal, `pt_BR` in Godot, `português_brasil.json` in GameMaker) e la lingua senza regione dove è quella che funziona (i satelliti .NET, `es` in Godot, che ha solo regioni di due lettere). Il Google di XUnity non conosce questi codici: senza il traduttore di PatchSmith, le frasi incontrate giocando restano in originale, e il registro lo dice.
+- **Memorie:** ogni variante ha la sua (`memory/<gioco>.pt-BR.json`, `memory/comune.en-pt-BR.json`). Le traduzioni in `pt` e in `es` fatte prima restano dove sono, e scegliendo di nuovo quella lingua si ritrovano. Quando un gioco passa per la prima volta da una variante all'altra, le tue correzioni vengono con lui; il resto si traduce di nuovo.
 
 **Traduttore locale.**
 - **Cosa installa:** Ollama 0.40.4 (release ufficiale da GitHub, licenza MIT, impronta SHA-256 controllata) e il modello scelto, dal registro ufficiale di Ollama. I modelli Gemma hanno la loro licenza (Gemma Terms of Use), che accetti scaricandoli. Tutto va in `components/ollama`, accanto a PatchSmith: niente installazioni in Windows. PatchSmith ricorda dove si trova (`%LOCALAPPDATA%\PatchSmith\local-translator.json`): un'altra copia di PatchSmith sullo stesso PC, o la versione successiva estratta in un'altra cartella, usa lo stesso invece di riscaricare i gigabyte (prima viene un'installazione completa della copia stessa). Il server parte solo durante la traduzione, risponde solo a questo PC (127.0.0.1, porta propria) e si chiude alla fine, anche se PatchSmith si chiude male. Non usa e non tocca un Ollama già installato.
@@ -552,7 +643,8 @@ In arrivo con lo stesso impianto: risoluzione, modalità finestra/schermo intero
   | **Qualità (12B)**, predefinito se scaricato | circa 2,5 s (il modello sta per il 62% nella scheda video, il resto in memoria) | circa 1 ora | Sbaglia meno nomi di oggetti e meno grammatica |
   | **Veloce (4B)** | circa 0,5 s (tutto nella scheda video) | circa 15 minuti | Buona sulle frasi, più errori sui nomi brevi |
 
-  Prima di cominciare PatchSmith mostra il tempo stimato, e dopo le prime righe lo ricalcola sul tuo PC. Se il modello è lento (per esempio senza scheda video NVIDIA), lo dice e consiglia il modello Veloce. Prima di installare, l'interfaccia propone il modello adatto alla memoria della scheda video (12B da 8 GB in su, altrimenti 4B); dopo l'installazione una frase di prova dice se il modello sta nella scheda video e quanto è veloce.
+  Prima di cominciare PatchSmith mostra il tempo stimato, e dopo le prime righe lo ricalcola sul tuo PC. Se il modello è lento (per esempio senza scheda video), lo dice e consiglia il modello Veloce. Prima di installare, l'interfaccia propone il modello adatto alla memoria della scheda video (12B da 8 GB in su, altrimenti 4B); dopo l'installazione una frase di prova dice se il modello sta nella scheda video e quanto è veloce.
+- **Schede video:** PatchSmith è stato provato con una scheda NVIDIA (i tempi qui sopra). Dovrebbero funzionare anche le schede AMD e Intel, con Vulkan, che è incluso in Ollama e chiede soltanto il driver della scheda: la loro velocità con PatchSmith non l'ha ancora misurata nessuno. La grafica integrata nel processore viene lasciata fuori da Ollama, che in quel caso usa solo il processore (molto più lento). Il registro su disco, anche dentro **Crea rapporto**, ha la riga con le schede trovate da Ollama e la libreria che usa per ognuna ("Graphics cards seen by the local translator").
 - **Contesto:** il modello traduce una riga per volta, con un contesto fisso ("testo di un videogioco, dai del tu al giocatore"). Nei file di lingua con traduzioni ufficiali (es. Forager) riceve anche:
   - la chiave del testo, senza il numero finale (`configWeather`, `itemName`), come indizio di dove compare;
   - fino a 3 traduzioni ufficiali del gioco, solo per capire il senso. Per l'italiano si usano francese, tedesco e spagnolo, ma non spagnolo e portoghese insieme, perché il modello li copiava. Se le righe non corrispondono, il modello non le riceve.
@@ -602,10 +694,9 @@ In arrivo con lo stesso impianto: risoluzione, modalità finestra/schermo intero
 ## Roadmap
 
 - **Fase 1:**
-  - Ren'Py (`tl/` + unrpyc);
-  - RPG Maker (rvpacker-txt-rs);
+  - i vecchi RPG Maker (XP, VX, VX Ace, 2000/2003);
   - giochi web dentro `app.asar`.
-- **Fase 2:** Godot 3 e i testi di Godot fuori dalle tabelle delle traduzioni; i testi nel codice di GameMaker (`data.win`).
+- **Fase 2:** Godot 3 e i testi di Godot fuori dalle tabelle delle traduzioni (file `.po`/`.mo`, scene e script); i testi nel codice di GameMaker (`data.win`).
 - **Fase 3:** asset Unreal senza .locres e motori delle visual novel giapponesi.
 
 ## Test
@@ -622,6 +713,7 @@ Le singole prove:
 - `python -I test/test_regressions.py <cartella-vuota>`: i problemi già risolti sui giochi veri, perché non tornino. Copre:
   - Unity 6: BepInEx parte al primo MonoBehaviour, Unity 2022 non si tocca, la configurazione esistente si conserva;
   - interfacce IMGUI (anche in un modulo del gioco o in `Assembly-UnityScript`, non nelle librerie di terzi), le DLL del gioco e chiavi scritte nella configurazione di XUnity;
+  - testi in `UnityEngine.TextMesh`, con DLL compilate davvero dal compilatore C# di Windows: usato dal codice del gioco, solo dalle classi dimostrative di TextMeshPro, da una libreria di terzi o da nessuno;
   - catalogo di Unity Localization che controlla l'impronta (CRC) dei bundle, anche con il testo a una posizione dispari;
   - numeri con la virgola ('2.5') nel controllo del traduttore locale;
   - nomi dei tasti nei giochi web (`<kbd>`, `class="key"`), con node.js anche sull'iniettore vero;
@@ -657,6 +749,10 @@ Le singole prove:
   - pagina `test/web/index-inline.html` con i pulsanti PLAY e OK, e le stringhe del JavaScript che si vedono (`textContent`, `fillText`, `label:`, `add.text`) separate da identificativi, classi, font e confronti;
   - Unreal senza `.locres` (nessun profilo, il motivo), con i `.locres` fuori dagli archivi (motivo diverso), con un pak illeggibile (saltato, profilo creato) e con un pak montato in una cartella più profonda (tradotto in un pak di patch con i percorsi completi);
   - i file saltati nel registro: `.json` non validi o troppo grandi, file con pochi testi, file web troppo grandi.
+- `python -I test/test_godot.py <cartella-vuota>`: i giochi fatti con Godot 4, con pacchetti finti scritti come fa ogni versione del motore. Copre:
+  - pacchetti da 4.0 a 4.8 in un `.pck` e incorporati nell'eseguibile (anche firmato), letti con i contenuti giusti; quelli che non si possono leggere rifiutati con il motivo (elenco cifrato, sparse bundle, Godot 3, formato sconosciuto, file tagliato, contenuti non dove dice l'elenco, un file rovinato); il pacchetto del gioco distinto dai `.pck` di altri programmi;
+  - tabelle: `Translation` da 4.0 a 4.5 e da 4.6 in poi (contesti, plurali), `OptimizedTranslation` (smaz, e la versione dopo la 4.8), risorse compresse, più tabelle per lingua, quelle dei componenti aggiuntivi;
+  - il flusso intero con il traduttore finto: `override.cfg` (anche quello del gioco), Riapplica (anche con un profilo della versione 0.2.3 e dopo un aggiornamento del gioco), Ripristina con la cartella identica, e che cosa legge il giocatore quando non si può fare.
 - `python -I test/test_font_length.py <cartella-vuota>`: lettere che i font non hanno ed etichette troppo lunghe, per tutti i motori, con giochi, font e registri finti (`test/fake_unity.py`, `test/data/signals/`; nessun gioco vero, nessuna rete, traduttori finti in memoria). Copre:
   - font di Unity: la tabella cmap di un `.ttf`, i font TextMeshPro nei bundle (con l'albero dei campi) e in `resources.assets` (senza, riconosciuti dalla forma), un font dinamico con il suo `.ttf`, nessun limite quando non si sa, il risultato tenuto in `font.json` e riletto dopo un aggiornamento del gioco;
   - Unity Localization: `è` → `e'` solo nella tabella del gioco (in memoria resta `è`, la tabella francese non cambia), un carattere che non si può adattare (`→`) in "Non scritte nel gioco", le lettere annotate dal controllo valide anche se un font le ha, nessun cambiamento con un font che ha tutte le lettere, un errore imprevisto nella lettura dei font che non ferma la scrittura;
@@ -671,7 +767,8 @@ Le singole prove:
   - "Ripristina originali" e "Crea rapporto" (lo zip va in `reports-gui-test`, accanto alla copia, mai sul Desktop vero; con quella cartella bloccata va in `logs/`);
   - il primo avvio senza traduttore salvato ("Traduttore locale" da installare con "Installa…" e il modello per la scheda video simulata), i controlli prima di partire (gioco aperto e "Riprova", cartella protetta, lingua, Google in pausa, traduttore locale da installare: l'operazione non parte), una copia del gioco in `copy-gui-test` che riusa le traduzioni e il pulsante "Ritraduci N frasi" dopo il controllo all'apertura; l'installazione chiesta prima di partire (con la frase di prova riuscita l'operazione riparte, altrimenti una finestra e niente operazione) e il controllo all'apertura che aspetta la chiusura di una finestra aperta.
 
-  - "Correggi traduzioni…": una riga corretta nella finestra e salvata (memoria valida con il valore nuovo, "Riapplica" da sola che cambia il file del gioco) e il pulsante "Correggi traduzioni" nella finestra di fine con testi rimasti.
+  - "Correggi traduzioni…": una riga corretta nella finestra e salvata (memoria valida con il valore nuovo, "Riapplica" da sola che cambia il file del gioco) e il pulsante "Correggi traduzioni" nella finestra di fine con testi rimasti;
+  - "Giochi Steam…" con un elenco finto: ricerca, tastiera, doppio clic, la cartella nella casella come con "Sfoglia…", un disco che si deve svegliare, niente Steam e niente giochi; e la finestra principale che ci sta alla sua dimensione minima in ogni lingua.
 
   Senza `PATCHSMITH_DATA` profilo e impostazioni vanno in `data-gui-test`, accanto alla copia. Le impostazioni che c'erano già in quella cartella tornano com'erano alla fine.
 - `python -I test/test_web.py <cartella-vuota>`: la pagina web (`web/`), costruita come la pubblica GitHub: versione e link per scaricare, link e immagini che esistono, lo stesso contenuto nelle due lingue, motori e giochi provati come nel README, niente caricato da altri siti.
@@ -692,13 +789,15 @@ Le singole prove:
 - `python -I test/test_outcomes.py <cartella-vuota>`: l'esito di ogni operazione e le sue finestre, con giochi finti (web, GameMaker, Unity Mono, IL2CPP e Unity Localization) e il traduttore di test. Copre:
   - tradotto, in parte (con i testi rimasti da mostrare), riapplicato, ripristinato, già originale, niente da riapplicare;
   - gioco aperto (nessun file toccato), Google in pausa scritto in uno stato dei traduttori di prova (nessuna richiesta), lingua ufficiale;
-  - Unity IL2CPP a 64 bit senza tabelle (BepInEx 6 e XUnity per IL2CPP installati) e a 32 bit (non supportato, niente toccato), Unity Localization con l'impronta (CRC) controllata (senza "serve BepInEx 6"), anti-cheat;
+  - Unity IL2CPP a 64 bit senza tabelle (BepInEx 6 e XUnity per IL2CPP installati) e a 32 bit (non supportato, niente toccato), Unity Localization con l'impronta (CRC) controllata (senza "serve BepInEx 6");
+  - anti-cheat: 11 tipi di gioco di ogni motore rifiutati senza toccare nulla, anche con "Traduci comunque" e con la traduzione sperimentale; la lingua ufficiale viene comunque prima;
   - gli errori trasformati in esiti (anche quelli imprevisti) e una finestra con un titolo diverso per ogni esito;
   - i pulsanti del traduttore locale ("Usa" se è installato, "Installa" se no) e le finestre delle operazioni che non toccano il gioco (rapporto, installazione: niente "Riprova");
   - "Crea rapporto": i file attesi ci sono, chiave DeepL ed email no (neanche dentro un registro o in un indirizzo web);
   - chi traduce le frasi nuove mentre giochi (Google, traduttore di PatchSmith, nessuno, con la spiegazione e "Installa il traduttore locale") e un file rovinato in `profiles/` (saltato);
   - nessun testo che arriva all'interfaccia rimanda a `smith.py`; la riga di comando scrive il comando per rimediare sotto l'errore e in `smith services`.
   - le traduzioni che il gioco non saprebbe mostrare, scartate quando si scrivono: la finestra di fine e "Correggi traduzioni" portano all'elenco "Non scritte nel gioco".
+- `python -I test/test_encrypted.py <cartella-vuota>`: i giochi di cui PatchSmith non può raggiungere i testi, tutti finti: file cifrati (GemShell), giochi web chiusi in `app.asar`, `package.nw` o nell'eseguibile di NW.js (anche con un programma di avvio o un manuale accanto, un archivio illeggibile, sia `app` sia `app.asar`, un archivio senza pagine), TyranoScript, giochi per console. Mai "tradotto", niente toccato, il motivo giusto; i file accanto solo su richiesta, con un esito parziale. Le cartelle degli emulatori di Steam non si scansionano mai.
 - `python -I test/test_xunity_service.py <cartella-vuota> [<cartella _Data di un gioco Unity Mono>]`: traduttore delle frasi nuove per XUnity con traduttori di prova (nessuna rete, nessuna scheda video). Copre:
   - risposte, segnaposto `{{A}}` intatti, memoria, diario delle frasi, porta già in uso dallo stesso gioco, chiusura insieme al processo del gioco (503 mentre si chiude; porta liberata subito anche con una frase in traduzione, che finisce e si salva), `.tmp` vecchi tolti all'avvio;
   - traduttori in fila (uno che non risponde o in pausa si salta; 500 solo se nessuno risponde) e quali userebbe il servizio;
@@ -716,12 +815,19 @@ Le singole prove:
 - `python -I test/test_unity.py <cartella-vuota>`: adapter Unity con un gioco e pacchetti finti, senza download (installazione, configurazione, mod dell'utente, antivirus, interruzioni, manifesto alterato, ripristino). Poi chi traduce le frasi nuove con "Analizza e traduci" e "Riapplica" (con un plugin finto): il traduttore di PatchSmith anche scegliendo Google e anche dopo "Ripristina originali", il traduttore scelto salvato nel profilo, nessun traduttore disponibile, compilatore C# mancante con Google libero o in pausa. La pre-traduzione dei giochi Unity di oggi: un modulo del gioco con le sue stringhe (non le librerie di terzi), `data.unity3d` compresso con un testo a cavallo di due blocchi (non le immagini), un bundle LZMA, la tabella dei testi inglese (non le altre lingue), un file grande letto a pezzi, un bundle rovinato, il limite di tempo dei bundle. Infine i nomi del gioco nel profilo (da `app.info`; un nome tolto a mano non torna) e la cache di XUnity: righe sbagliate scritte da PatchSmith o dal traduttore dal vivo rifatte e sostituite, righe cambiate a mano e nomi lasciati come sono. Infine un gioco IL2CPP a 64 bit: BepInEx 6 con il suo .NET (`dotnet/`, anche le sottocartelle) e XUnity per IL2CPP, nessuna impostazione di avvio di BepInEx 5, il plugin compilato con `-define:IL2CPP` contro BepInEx 6 e il suo .NET, la disinstallazione che lascia la cartella come prima anche con quello che BepInEx genera al primo avvio; una cartella `dotnet` già nel gioco e un gioco IL2CPP a 32 bit rifiutati senza scrivere nulla.
 - `python -I test/test_unreal.py <cartella-vuota>`: adapter Unreal con un gioco finto (pak v9 e `.locres` costruiti dal test). Copre lettura, traduzione, cambio lingua, pak altrui, manifesto alterato, installazione interrotta, pak firmati, aggiornamento del gioco e ripristino.
 - `python -I test/test_xna.py <cartella-vuota>`: adapter XNA/.NET con un gioco finto, creato dal test con il compilatore C# di Windows, e un font XNB finto. Controlla le traduzioni con il vero ResourceManager di .NET e copre i font, gli accenti, il ripristino, i satelliti altrui, il manifesto alterato, l'installazione interrotta e l'aggiornamento del gioco.
-- `python -I test/test_placeholders.py`: protezione dei codici di gioco, comune a tutti i motori. Copre `{0}`, `%s`, `[Input:12]`, `\n` scritto come testo, i codici RPG Maker (`\C[3]`, `\nc<Nome>`), i tag di colore e font di GameMaker (`[yellow1]`, `[/c]`, `[/]`) e i percorsi Windows.
+- `python -I test/test_placeholders.py`: protezione dei codici di gioco, comune a tutti i motori. Copre `{0}`, `%s`, `[Input:12]`, `\n` scritto come testo, i codici RPG Maker (`\C[3]`, `\c[\v[1]]`, `\nc<Nome>`, `%1`), i tag di colore e font di GameMaker (`[yellow1]`, `[/c]`, `[/]`) e i percorsi Windows.
+- `python -I test/test_rpgmaker.py <cartella-vuota>`: RPG Maker MV e MZ, con giochi finti costruiti dal test. Copre:
+  - righe riunite in frasi (anche giapponesi e coreane), a capo con codici, icone e larghezze del font, descrizioni che non ci stanno;
+  - il flusso completo su MV: ogni valore cambiato nei dati controllato uno per uno, tutto il resto identico, etichette delle scelte, nomi che plugin, script e note cercano, seconda esecuzione, lettere che mancano nel font, gioco aperto, un file rimesso dal gioco, aggiornamento del gioco, ripristino identico;
+  - un gioco già tradotto con il vecchio metodo sperimentale;
+  - MZ: nome di chi parla, comandi dei plugin, un font `.woff`, file con BOM, `\u` o rientri, un plugin che manda a capo da solo;
+  - rifiuti senza toccare niente: dati cifrati, un unico file, RPG Maker più vecchi, due giochi nella cartella, italiano già nel gioco;
+  - le cartelle: il programma sopra i testi (Electron) con il gioco aperto, una copia del gioco lì accanto, un gioco molte cartelle più in basso, la vecchia traduzione sperimentale registrata con una cartella più esterna.
 - `python -I test/test_limiter.py <cartella-vuota>`: limitatore e traduttori online con risposte simulate (nessuna rete, orologio finto). Copre:
   - finestre e pause;
   - stop al primo 429 / pagina "Sorry" / redirect, pausa ricordata tra un avvio e l'altro, livelli e disattivazione;
   - righe non allineate senza raffiche, errori di rete, Ferma durante una pausa, stima del tempo;
-  - DeepL (chiave, lingue, 403/456/429) e MyMemory (email, 500 byte, quota del giorno);
+  - DeepL (chiave, lingue, 403/456/429; tono e contesto, non più mandati dopo un 400; `ES-419` rifiutato) e MyMemory (email, 500 byte, quota del giorno);
   - credenziali lette dalle impostazioni.
 - `python -I test/test_local.py <cartella-vuota>`: traduttore locale senza rete e senza scheda video. Usa un server simulato in memoria e un Ollama simulato (`test/fake_ollama.py`) avviato davvero su 127.0.0.1. Copre:
   - formato del prompt, una richiesta per riga;
@@ -734,6 +840,7 @@ Le singole prove:
   - errori comprensibili (modello mancante, memoria);
   - **Ferma** a metà con il salvataggio di quanto fatto, e la scheda video liberata;
   - stima del tempo;
+  - le schede video e la libreria lette dal registro di Ollama (NVIDIA, AMD con una seconda scheda integrata nel processore, nessuna);
   - avvio e chiusura del server, con un ambiente pulito (le variabili `OLLAMA_*` dell'utente non passano), server che non parte, **Ferma** durante l'avvio, porta occupata da un altro programma;
   - installazione: zip con percorsi pericolosi rifiutato, cartella rovinata rifatta, scaricamento ripreso da dove era;
   - messaggio quando non è installato e modello scelto non scaricato;
@@ -751,7 +858,15 @@ Le singole prove:
   - **Ferma** durante la traduzione: gioco non toccato, si riparte da dove ci si era fermati;
   - attesa del 429 interrotta subito e messaggio comprensibile.
 - `python -I test/test_gamemaker.py <cartella-vuota>`: adapter GameMaker con un gioco finto (file a righe e a blocchi, una seconda lingua, un `data.win` minimo con tre font). Copre il formato, la scelta dei file, i font e gli accenti, il flusso completo con il traduttore di test, il ripristino identico e il caso del gioco che ha già l'italiano.
-- `python -I test/test_official_language.py <cartella-vuota>`: lingua ufficiale con uno Steam finto (appinfo.vdf costruito dal test), un gioco Unreal finto con l'italiano (impostazione e ripristino di GameUserSettings.ini) e un gioco Unity finto con I2 (preferenza nel registro, in una chiave di prova che viene cancellata).
+- `python -I test/test_progress.py <cartella-vuota>`: quanto è fatto e quanto manca, con un orologio simulato (testi di ogni lunghezza, il modello da caricare, un PC che rallenta) e in `Project` (gruppi, righe del traduttore locale, un gruppo saltato, traduttore bloccato, **Ferma**, nuovi tentativi, il traduttore acceso durante il gioco, le righe della riga di comando invariate). La barra della finestra è in `test_gui.py`.
+- `python -I test/test_regional.py <cartella-vuota>`: portoghese brasiliano e spagnolo latinoamericano. Copre la lingua di Windows, i menu, il codice che riceve ogni traduttore, i codici nei giochi (nomi dei file, colonne CSV, XUnity, .NET, Godot, Unity Localization, Unreal), le memorie con le correzioni portate dietro, un gioco che ha solo l'altra variante e "Traduci comunque".
+- `python -I test/test_official_language.py <cartella-vuota>`: lingua ufficiale con uno Steam finto (appinfo.vdf costruito dal test; per i file di Steam vedi anche `test_steam`), un gioco Unreal finto con l'italiano (impostazione e ripristino di GameUserSettings.ini) e un gioco Unity finto con I2 (preferenza nel registro, in una chiave di prova che viene cancellata).
+- `python -I test/test_steam.py <cartella-vuota>`: i file di Steam, tutti costruiti dal test con giochi inventati. Copre:
+  - la cache in un file solo e in 256 file: lingue ufficiali e selezionabili, letto solo il file del gioco richiesto, le due forme insieme, un gioco fuori da Steam riconosciuto dall'eseguibile;
+  - una cache danneggiata o riscritta mentre la si legge (mezzo file, un file bloccato, dati che non corrispondono al loro SHA-1), e nulla di scritto nella cartella di Steam;
+  - la riga nel log su disco quando le lingue non sono note;
+  - l'elenco dei giochi installati: più librerie, senza strumenti, download a metà, cartelle mancanti e file danneggiati.
+- `python -I test/test_renpy.py <cartella-vuota>`: l'adapter Ren'Py, con giochi finti costruiti dal test (solo `.rpy`, solo `.rpyc`, dentro un archivio RPA-3.0; nessun gioco vero, niente Ren'Py). Copre i testi letti, gli stessi dalle tre forme; gli script aggiunti, le cui coppie si cercano come fa il motore, con lo script di avvio eseguito su imitazioni dei suoi oggetti; seconda esecuzione, aggiornamento del gioco, Riapplica, Ripristina con la cartella identica; il controllo dopo il gioco; le traduzioni ufficiali, vere e vuote; pickle che eseguirebbero un programma, archivi e script in un formato proprio, versioni troppo vecchie o sconosciute: rifiutati, senza scrivere nulla; pickle fatti per riempire la memoria; ciò che resta nella lingua originale viene detto.
 - `python -I test/test_configurator.py <cartella-vuota> [<cartella di Kingdom Hearts>]`: configuratore e scheda di Kingdom Hearts su un'installazione finta (eseguibili PE costruiti dal test). Copre:
   - riconoscimento ed eseguibili di versioni diverse;
   - consenso;

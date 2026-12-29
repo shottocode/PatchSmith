@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import interruption, legacy
+from . import interruption, legacy, progress
 from .system import https_context
 from .text import DETAIL
 
@@ -144,7 +144,9 @@ class GoogleFree(Backend):
 
     def _request(self, text, origin, dest_lang):
         from .limiter import Paused
-        params = urllib.parse.urlencode({"client": "gtx", "sl": origin, "tl": dest_lang, "dt": "t"})
+        # (its 'pt' is the Portuguese of Brazil, and it has only one Spanish)
+        target = {"pt-BR": "pt", "es-419": "es"}.get(dest_lang, dest_lang)
+        params = urllib.parse.urlencode({"client": "gtx", "sl": origin, "tl": target, "dt": "t"})
         body = urllib.parse.urlencode({"q": text}).encode("utf-8")
         errors = 0
         while True:
@@ -252,27 +254,41 @@ def _blocks(pieces, maximum, texts_limit=None):
 # --- DeepL (official API, personal key: free up to 500,000 characters a month) ----------------------
 
 def _deepl_language(code, dest_lang):
+    from .language import comparison_key, variety
     c = (code or "").replace("_", "-")
     base = c.split("-")[0].lower()
     if base == "zh":
-        from .language import comparison_key
         return ("ZH-HANT" if comparison_key(c) == "zh-hant" else "ZH-HANS") if dest_lang else "ZH"
     if dest_lang and base == "en":
         return "EN-GB" if c.lower() in ("en-gb", "en-uk") else "EN-US"
     if dest_lang and base == "pt":
         return "PT-BR" if c.lower() == "pt-br" else "PT-PT"
+    if dest_lang and variety(c) == "es-419":
+        return "ES-419"
     return {"no": "NB"}.get(base, base.upper())
+
+
+class _Rejected(BackendError):
+    """DeepL rejects the content of the request (HTTP 400): the same request would be rejected again."""
 
 
 class DeepL(Backend):
     """Official DeepL API with the user's key (free account: 500,000 characters a month). Free keys end with ':fx'
-    and use api-free.deepl.com. Lists of texts are sent: no lines to line up."""
+    and use api-free.deepl.com. Lists of texts are sent: no lines to line up.
+
+    With each request go the informal tone, as in the local translator (prefer_less: where DeepL has no informal tone
+    it uses the usual one, without errors), and one sentence of context (not translated, and not counted among the
+    characters of the account)."""
 
     name = "deepl"
     max_texts = 50
     max_chars = 30_000
     WAITS = (5, 15, 45)
     LONGEST_WAIT = 300.0  # seconds: at most those asked by DeepL (Retry-After) before retrying
+    STYLE = {"formality": "prefer_less",
+             "context": "This is a text of a video game: a menu entry, an item, a skill, a message or a line of "
+                        "dialogue addressed to the player."}
+    refused = set()  # what DeepL rejected in this session ("style", "ES-419"): no longer sent
 
     def __init__(self, key, log=print, opener=None, limiter=None):
         from .limiter import Limiter
@@ -335,8 +351,8 @@ class DeepL(Backend):
                     raise BackendError("You've used up this month's free DeepL characters: the translations done stay "
                                        "saved; resume next month or choose another translator.") from e
                 if e.code == 400:
-                    raise BackendError("DeepL rejects the request (%s): maybe the language isn't supported."
-                                        % detail) from e
+                    raise _Rejected("DeepL rejects the request (%s): maybe the language isn't supported."
+                                    % detail) from e
                 if e.code != 429 and e.code < 500:
                     raise BackendError("DeepL: HTTP error %d (%s)" % (e.code, detail)) from e
                 error = "HTTP %d" % e.code
@@ -363,6 +379,29 @@ class DeepL(Backend):
         except BackendError:
             return None
 
+    def _ask(self, request):
+        """The answer to a translation request. If DeepL rejects it (HTTP 400) it is sent once more without the tone and
+        the context; for Latin American Spanish, then with DeepL's other Spanish. What turns out to be the reason is no
+        longer sent in this session. If it is rejected anyway, the reason is another one: the error stays."""
+        target, error = request["target_lang"], None
+        choices = [(t, style) for t in ([target, "ES"] if target == "ES-419" else [target]) for style in (True, False)
+                   if t not in self.refused and not (style and "style" in self.refused)]
+        for t, style in choices:
+            body = dict(request, target_lang=t, **(self.STYLE if style else {}))
+            try:
+                data = self._call("/v2/translate", json.dumps(body, ensure_ascii=False).encode("utf-8"))
+            except _Rejected as e:
+                error = error or e
+                continue
+            if t != target and target not in self.refused:
+                self.refused.add(target)
+                self.log("    ! DeepL doesn't accept Latin American Spanish: I'm asking for its other Spanish")
+            if not style and "style" not in self.refused:
+                self.refused.add("style")
+                self.log(DETAIL + "    (DeepL refused the informal tone and the context: no longer sent)")
+            return data
+        raise error
+
     def translate_lines(self, lines, origin, dest_lang):
         output = []
         for indices in _blocks(lines, self.max_chars, self.max_texts):
@@ -370,7 +409,7 @@ class DeepL(Backend):
             if origin and origin != "auto":
                 request["source_lang"] = _deepl_language(origin, False)
             self.log("    DeepL: %d texts" % len(indices))
-            data = self._call("/v2/translate", json.dumps(request, ensure_ascii=False).encode("utf-8"))
+            data = self._ask(request)
             translations = [t.get("text", "") for t in data.get("translations", [])]
             if len(translations) != len(indices):
                 raise BackendError("DeepL provided %d translations instead of %d"
@@ -509,8 +548,10 @@ ENGLISH_NAMES = {
     "zh-CN": "Chinese (Simplified)", "zh-TW": "Chinese (Traditional)", "zh": "Chinese", "nl": "Dutch",
     "sv": "Swedish", "da": "Danish", "no": "Norwegian", "fi": "Finnish", "cs": "Czech", "hu": "Hungarian",
     "ro": "Romanian", "el": "Greek", "tr": "Turkish", "uk": "Ukrainian", "ar": "Arabic", "he": "Hebrew",
-    "th": "Thai", "vi": "Vietnamese", "id": "Indonesian", "hi": "Hindi",
+    "th": "Thai", "vi": "Vietnamese", "id": "Indonesian", "hi": "Hindi", "es-419": "Latin American Spanish",
 }
+# TranslateGemma's list of languages has pt-BR but not es-419: the Spanish of Mexico is the closest one with a code
+TRANSLATEGEMMA_CODES = {"es-419": "es-MX"}
 # official format of the TranslateGemma prompt (ollama.com/library/translategemma): two lines, two empty lines, text
 # The official TranslateGemma prompt with one line of context: in the tests on Forager (October 2026) it improved
 # the short names ("max hp" -> "punti vita massimi", "buffs" -> "effetti positivi") and the informal "tu" to the
@@ -538,6 +579,9 @@ CHARS_FIX = "The game's font cannot draw these characters, so do not use them: %
 # short label requested again because the translation was too long for its space (Project._shorten)
 WIDTH_CONTEXT = ("In the game this text is a short label with little space: the %s translation must be at most %d "
                       "characters long. Use a shorter word or synonym if needed, keeping the meaning.\n")
+# the same for a whole sentence, too long for the window that shows it (RPG Maker's descriptions)
+ROOM_CONTEXT = ("In the game this text has little space: the %s translation must be at most %d characters long. "
+                "Say the same thing in fewer words.\n")
 _CONTROL_CHARS = re.compile(r"<\s*/?\s*(?:end_of_turn|start_of_turn)\s*>|<\|[^|>]*\|>|<｜[^｜>]*｜?>")
 _PREAMBLE = re.compile(r"^\s*(?:translation|translated text|traduzione|testo tradotto|here is the translation|"
                         r"here's the translation|ecco la traduzione|note|nota)\b[^:\n]{0,40}:", re.I)
@@ -685,6 +729,7 @@ def _numbers_in_words(o, t, dest_lang):
 
 _BROKEN_TOKEN = re.compile(r"\[\[?\s*(\d{1,2})\s*[\]\u3015\u3011]{0,2}")
 _QUOTES = "\"'\u201c\u201d\u2018\u2019\u00ab\u00bb\u201e\u300c\u300e"
+_DOUBLE_QUOTES = "\"\u201c\u201d\u201e\u00ab\u00bb\u300c\u300d\u300e\u300f"
 _THOUSANDS = re.compile(r"(?<=\d)[.,\u00a0\u202f ](?=\d{3}(?!\d))")
 
 
@@ -723,6 +768,22 @@ def numbers_difference(original, translated):
     absent = [s for (v, s) in o if v in vo - vt]
     additional = [s for (v, s) in t if v in vt - vo]
     return absent, additional
+
+
+def _same_quote(original, translated):
+    """A line of dialogue split into sentences leaves a quote alone: open in the first one, closed in the last one.
+    The model completes the pair or drops the one left: here the translation gets back only the original's."""
+    if sum(map(original.count, _DOUBLE_QUOTES)) != 1 or len(translated) < 2:
+        return translated
+    quotes = sum(map(translated.count, _DOUBLE_QUOTES))
+    opened = original[0] in _DOUBLE_QUOTES
+    closed = original[-1] in _DOUBLE_QUOTES and not original[-2:-1].isdigit()  # 12": inches
+    pair = quotes == 2 and translated[0] in _DOUBLE_QUOTES and translated[-1] in _DOUBLE_QUOTES
+    if opened:
+        return translated[:-1].rstrip() if pair else original[0] + translated if not quotes else translated
+    if closed:
+        return translated[1:].lstrip() if pair else translated + original[-1] if not quotes else translated
+    return translated
 
 
 def _weight(text):
@@ -873,6 +934,9 @@ class Local(Backend):
             raise BackendError(self._explain(e)) from None
         except (OSError, ValueError) as e:
             raise BackendError("The local translator is not responding (%s)." % type(e).__name__) from None
+        if hasattr(self._server, "cards"):  # (for the report: which card and library were used)
+            self.log(DETAIL + "    Graphics cards seen by the local translator: %s"
+                     % (", ".join(self._server.cards()) or "none"))
         for m in loaded:
             if m.get("name") == self.model and m.get("size"):
                 quota = m.get("size_vram", 0) / m["size"]
@@ -880,7 +944,7 @@ class Local(Backend):
                          "    Local translator ready: %.0f%% of the model in the graphics card%s" % (
                     100 * quota, "" if quota > 0.95 else (" (the rest in memory: slower)" if quota > 0 else
                                                          " - WARNING: using only the processor, much slower: check the "
-                                                         "NVIDIA driver")))
+                                                         "graphics card driver")))
         self._ready = True
 
     def _explain(self, e):
@@ -890,8 +954,8 @@ class Local(Backend):
         if "memory" in body or "out of memory" in body:
             return ("Insufficient memory for the local translator: close the game and other heavy programs, or choose "
                     "the Fast (4B) model.")
-        if "cuda" in body:
-            return "Graphics card error (CUDA): update the NVIDIA driver and try again."
+        if any(library in body for library in ("cuda", "vulkan", "rocm")):  # (NVIDIA; AMD and Intel; AMD)
+            return "Graphics card error: update the graphics card driver and try again."
         return "The local translator encountered an error (HTTP %d)." % e.code
 
     @staticmethod
@@ -916,7 +980,8 @@ class Local(Backend):
             lines += CHARS_FIX % " ".join(do_not_use)
         width = context.get("width")
         if isinstance(width, int) and width > 0:  # (only when a label is requested shorter)
-            lines += WIDTH_CONTEXT % (self._english_name(dest_lang), width)
+            lines += (ROOM_CONTEXT if context.get("sentence") else WIDTH_CONTEXT) % (
+                self._english_name(dest_lang), width)
         return lines
 
     def _attempts(self, text, round_):
@@ -951,9 +1016,9 @@ class Local(Backend):
         return Local(other, log=self.log, server=self._server, parallel=self.parallel)
 
     def _chat(self, text, origin, dest_lang, temperature, seed, num_predict, context=""):
-        sc, tc = origin, dest_lang
-        prompt = PROMPT_TRANSLATEGEMMA.format(sl=self._english_name(sc), sc=sc, tl=self._english_name(tc), tc=tc,
-                                              context=context, text=text)
+        sc, tc = origin, TRANSLATEGEMMA_CODES.get(dest_lang, dest_lang)
+        prompt = PROMPT_TRANSLATEGEMMA.format(sl=self._english_name(sc), sc=sc, tl=self._english_name(dest_lang),
+                                              tc=tc, context=context, text=text)
         data = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": False,
                 "keep_alive": "30m", "options": {"temperature": temperature, "seed": seed, "num_ctx": self.NUM_CTX,
                                                  "num_predict": num_predict, "top_k": 64, "top_p": 0.95}}
@@ -1018,6 +1083,9 @@ class Local(Backend):
         if language != "de" and o[:1].isalpha() and o[:1].islower() and t[:1].isupper() \
                 and (t[1:2].islower() or (t[1:2] == " " and language != "en")):  # games all in lowercase (Forager)
             t = t[:1].lower() + t[1:]
+        if len(t) > 2 and o and o[-1] in _QUOTES and t[-1] == "." and t[-2] in _QUOTES:  # period after the quote
+            t = t[:-1]
+        t = _same_quote(o, t)
         if original[:1].isspace() or original[-1:].isspace():
             t = original[:len(original) - len(original.lstrip())] + t + original[len(original.rstrip()):]
         return t
@@ -1088,6 +1156,8 @@ class Local(Backend):
         that of the lines. With 'Stop' or an error, those already translated are in e.partials. rounds: for each line
         how many times it has already been tried (0 or missing: first round, see _attempts)."""
         self._ensure_server()
+        if progress.current():  # for the window's bar: the model is loaded, these lines start
+            progress.current().lines(lines)
         contexts = list(contexts or [])
         rounds = list(rounds or [])
         output = [None] * len(lines)
@@ -1101,14 +1171,14 @@ class Local(Backend):
             if self.parallel <= 1 or len(lines) <= 1:
                 for i in range(len(lines)):
                     output[i] = one(i)
-                    self._line_done()
+                    self._line_done(lines[i])
             else:
                 pool = concurrent.futures.ThreadPoolExecutor(self.parallel)
                 futures = {pool.submit(one, i): i for i in range(len(lines))}
                 try:
                     for f in concurrent.futures.as_completed(futures):
                         output[futures[f]] = f.result()
-                        self._line_done()
+                        self._line_done(lines[futures[f]])
                 except BaseException:
                     pool.shutdown(wait=True, cancel_futures=True)  # the requests already sent finish
                     for f, i in futures.items():
@@ -1123,8 +1193,10 @@ class Local(Backend):
             self.lines_elapsed += time.monotonic() - start
         return output
 
-    def _line_done(self):
+    def _line_done(self, line):
         self.lines_done += 1
+        if progress.current():
+            progress.current().line(line)
         if self.lines_done == 20 and self.seconds > 0 and not self._warned_slow:
             per_second = self.token / self.seconds
             self._warned_slow = True

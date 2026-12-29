@@ -1,10 +1,10 @@
-# PatchSmith (v0.2.3)
+# PatchSmith (v0.3.0)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.2.3 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.3.0 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -20,9 +20,9 @@ Solo per Windows. L'interfaccia è in italiano e in inglese (si cambia con la ba
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.2.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.3.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
-3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile).
+3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati con **Giochi Steam…**.
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.
 5. Avvia il gioco.
 
@@ -43,13 +43,15 @@ Dal sorgente serve **Python 3.10+** con Tkinter (nessun'altra libreria): avvia `
 | Unreal Engine 4 (pak non cifrati) | **Supportato**: i `.locres` tradotti in un nuovo pak di patch; i pak del gioco non si toccano. Provato su Dungeon Defenders: Awakened |
 | GameMaker con file di localizzazione esterni | **Supportato**: file a righe, dizionari JSON per lingua, tabelle CSV. Provato su Dokimon, Forager, Another Door, Megaloot |
 | XNA / FNA / MonoGame con risorse .NET localizzate | **Supportato**: aggiunge i file di lingua .NET tradotti. Provato su Rogue Legacy |
-| Godot 4 con le tabelle delle traduzioni | **Supportato** senza toccare i file del gioco (`override.cfg` e un piccolo script). Provato su You Know The Drill |
+| Godot 4 con le tabelle delle traduzioni | **Supportato** (4.0-4.8, pacchetto dei dati in un `.pck` o dentro l'eseguibile) senza toccare i file del gioco (`override.cfg` e un piccolo script). Provato su You Know The Drill |
 | Electron / NW.js / HTML5 | **Supportato**: dati JSON e menu. Provato su Sudoku Mansion |
 | Giochi web con i file cifrati (es. GemShell) | **Tradotti mentre giochi**, se il gioco ha un `preload.js` leggibile. Il file cifrato non si apre mai. Provato su Now That's a Big Dragon |
-| RPG Maker MV/MZ | Sperimentale, dopo averti chiesto |
+| RPG Maker MV e MZ | **Supportato (nuovo)**: dialoghi, scelte, menu, oggetti e abilità, nei file dei dati del gioco. Script, comandi dei plugin e nomi che i plugin cercano restano come sono |
+| Ren'Py 6.18 o più recente | **Supportato (nuovo)**: dialoghi, menu e schermate, letti dagli script del gioco (anche dentro gli archivi `.rpa`). La traduzione si aggiunge come file nuovi, senza toccare quelli del gioco. Provato su The Question |
 | Unity IL2CPP (64 bit) senza Unity Localization | **Supportato (nuovo)**: installa BepInEx 6 + XUnity.AutoTranslator per IL2CPP. Il primo avvio del gioco richiede qualche minuto in più (BepInEx si prepara una volta, con internet). Non ancora per Unity 6.5.1 e successivi: BepInEx 6 non sa leggere i loro metadati IL2CPP (versione 107), e PatchSmith lo dice senza installare |
 | Unreal Engine 4.26+ e 5 (pak non cifrati, anche con IoStore) | **Supportato (nuovo)**, come Unreal 4. Se i testi sono compressi con Oodle, a PatchSmith serve una libreria Oodle (`oo2core_9_win64.dll`) presa da un gioco che possiedi e copiata in `components/oodle/`: non la scarica mai |
-| Unity IL2CPP a 32 bit senza Unity Localization, pak Unreal cifrati, GameMaker con i testi nel codice (`data.win`), Godot 3, Ren'Py, KiriKiri, Wolf | Riconosciuti, non ancora supportati |
+| Unity IL2CPP a 32 bit senza Unity Localization, pak Unreal cifrati, GameMaker con i testi nel codice (`data.win`), Godot 3, Godot 4 senza tabelle delle traduzioni, i vecchi RPG Maker (XP, VX, VX Ace, 2000, 2003), KiriKiri, Wolf | Riconosciuti, non ancora supportati |
+| Giochi web chiusi in un unico archivio (`app.asar`, `package.nw`), TyranoScript / TyranoBuilder | Riconosciuti, non ancora supportati: PatchSmith dice perché e non cambia niente |
 | Giochi per console fatti girare sul PC da un emulatore o da un port (Xbox, PlayStation, Nintendo...) | Riconosciuti, non supportati: i loro testi sono nei formati propri di ogni gioco, non in quelli di un motore per PC |
 
 La traduzione automatica non ha contesto: la qualità è quella di una traduzione automatica.
@@ -58,7 +60,7 @@ La traduzione automatica non ha contesto: la qualità è quella di una traduzion
 
 | Traduttore | Cosa serve | Limite |
 |---|---|---|
-| **Traduttore locale** (predefinito, consigliato) | Un'installazione una tantum, dopo il tuo sì: Ollama e un modello TranslateGemma di Google (4B: 3,3 GB; 12B: 8,1 GB). Meglio con una scheda video NVIDIA. Gira sul tuo PC e funziona anche senza internet | **Nessuno** |
+| **Traduttore locale** (predefinito, consigliato) | Un'installazione una tantum, dopo il tuo sì: Ollama e un modello TranslateGemma di Google (4B: 3,3 GB; 12B: 8,1 GB). Meglio con una scheda video: provato con NVIDIA; dovrebbero funzionare anche le schede AMD e Intel, ma non sono ancora state provate. Gira sul tuo PC e funziona anche senza internet | **Nessuno** |
 | **DeepL** | La tua chiave gratuita "DeepL API Free" (deepl.com/pro-api); **Verifica** la prova subito | 500.000 caratteri al mese |
 | **MyMemory** | Niente; la tua email (facoltativa) alza il limite | 5.000 caratteri al giorno, 50.000 con l'email |
 | **Google gratuito (non ufficiale)** | Niente | Non dichiarato: Google blocca spesso queste richieste. PatchSmith allora si mette in pausa, tiene quello che ha tradotto e riparte da lì con un altro traduttore |
@@ -90,7 +92,7 @@ Lo zip di ogni release lo costruisce GitHub Actions ([.github/workflows/release.
 
 ## Note legali
 
-- Se condividi una traduzione, condividi solo la memoria delle traduzioni di PatchSmith (`memory/*.json`) e il profilo, mai i file del gioco.
+- Non pubblicare i file del gioco né la memoria delle traduzioni di PatchSmith (`memory/*.json`): accanto a ogni traduzione contiene il testo originale del gioco, quindi per condividerla serve il permesso di chi ne ha i diritti.
 - Non usarlo su giochi online o con anti-cheat.
 - L'endpoint gratuito di Google non è un servizio ufficiale.
 - I modelli TranslateGemma sono di Google e si usano secondo i Gemma Terms of Use (ai.google.dev/gemma/terms), che si accettano scaricandoli.

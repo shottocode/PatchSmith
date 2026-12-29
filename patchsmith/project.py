@@ -23,10 +23,10 @@ import shutil
 import stat
 import unicodedata
 
-from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_unity_loc,
+from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_unity_loc,
                adapter_webjson)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, interruption,
-               language, legacy, names as game_names)
+               language, legacy, names as game_names, progress)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, typical_letters, undrawable
 from .backend import BackendError, _weight, _unchanged, translation_problems, clean
 from .system import game_open
@@ -391,6 +391,8 @@ def _core_contexts(split_parts, cores, contexts):
             by_core[n] = {"key": context.get("key"), "references": selected,
                              "width": context.get("width") if len(lines) == 1 else None,
                              "do_not_use": context.get("do_not_use")}
+            if context.get("sentence") and context.get("width"):  # a description: each line has its share of the room
+                by_core[n].update(sentence=True, width=max(1, context["width"] * len(n) // sum(map(len, lines))))
     return [by_core.get(n) for n in cores]
 
 
@@ -439,6 +441,38 @@ def label_space(original, references=(), space=None):
 def memory_path(profile, test=False):
     return data_folder("memory", "%s.%s%s.json" % (
         profile["name"], profile["target_language"], ".prova" if test else ""))
+
+
+def carry_fixes(profile, log=print):
+    """A game already translated into the other variety of Portuguese or Spanish ('pt', and now 'pt-BR'): each variety
+    has its own translation memory (the previous one stays as it is, for who goes back to it), but the fixes made by
+    hand come along, when the new one does not exist yet. Next to them, in .automatiche.json, the machine translation
+    they replaced: so they are still recognized as fixes (and never touched). Returns how many."""
+    dest, new = profile["target_language"], memory_path(profile)
+    if os.path.exists(new):
+        return 0
+    for other in language.NAMES:
+        if not language.same_language(other, dest) or language.same_variety(other, dest):
+            continue
+        old = memory_path(dict(profile, target_language=other))
+        tail = ".automatiche.json"
+        try:
+            memory, machine = shared_file.read_json(old), shared_file.read_json(old[:-len(".json")] + tail)
+            fixes = {t: v for t, v in memory.items() if isinstance(v, str) and v.strip()
+                     and isinstance(machine.get(t), str) and machine[t] != v}
+            if not fixes:
+                continue
+            shared_file.save_merging(new[:-len(".json")] + tail, {t: machine[t] for t in fixes}, {})
+            shared_file.save_merging(new, fixes, {})
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError) as e:  # damaged or in use: translated from scratch
+            log("  ! I couldn't read the translations in %s (%s)" % (language.label(other), e))
+            continue
+        log("  Corrections made by hand in %s, kept in %s too: %d" % (language.label(other), language.label(dest),
+                                                                     len(fixes)))
+        return len(fixes)
+    return 0
 
 
 def problems_path(profile, test=False):
@@ -554,6 +588,7 @@ class Project:
         # False in the live translator (xunity_service): one sentence at a time while playing, no second rounds,
         # no revalidation nor problemi.json (its diary notes the rejected sentences)
         self.recovery = True
+        self._counted = True  # the window shows how much of the translation is done (see progress)
         self._min_round = {}  # {text: round}: saved translations to redo already count one round (see _rounds)
         self.last_failed = []  # texts of the last translation left without a valid translation (after new rounds)
         self.redone = 0  # saved translations redone in the last translation (suspect or unfit for the game)
@@ -664,6 +699,8 @@ class Project:
                 texts = [t for _, t in f.texts(self._column(f, entry))]
             elif entry.get("format") == "unity-tables":
                 texts = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
+            elif entry.get("format") == "rpgmaker":
+                texts = [t for _, t in self._rpgmaker_file(path, entry).texts()]
             else:
                 texts = [t for _, t in self._extract_json(adapter_webjson.JSONFile(path).data, entry)]
         except (OSError, ValueError, KeyError):
@@ -734,8 +771,15 @@ class Project:
         if entry.get("format") == "unity-tables":
             f = adapter_unity_loc.TablesFile(source)
             return f, f.texts()
+        if entry.get("format") == "rpgmaker":
+            f = self._rpgmaker_file(source, entry)
+            return f, f.texts()
         f = adapter_webjson.JSONFile(source)
         return f, self._extract_json(f.data, entry)
+
+    def _rpgmaker_file(self, path, entry):
+        """The RPG Maker data file (or its backup, in 'path') with what is known of the game (profile["rpgmaker"])."""
+        return adapter_rpgmaker.RpgMakerFile(path, self.profile.get("rpgmaker"), entry["path"].rsplit("/", 1)[-1])
 
     def _once(self, message):
         """Writes a message to the log only once (the files are read several times: translation, writing)."""
@@ -849,14 +893,17 @@ class Project:
     def _with_fixes(self, texts, contexts):
         """The contexts for the local translator with the instructions for the texts whose translation could not be
         written to the game: the characters not to use (those the game's fonts cannot draw, or the game's line break
-        sign written inside the sentence). The labels noted as too long ('length', see _shorten), if
-        re-translated (e.g. "Re-translate" in the "Too long" list), are requested with their space ('width')."""
+        sign written inside the sentence), or the characters that fit ('width': RPG Maker's descriptions). The labels
+        noted as too long ('length', see _shorten), if re-translated (e.g. "Re-translate" in the "Too long" list), are
+        requested with their space ('width')."""
         output = dict(contexts or {})
         for t in texts:
             problem = self._problems.get(t) or {}
             do_not_use = problem.get("do_not_use")
             if do_not_use:
                 output[t] = dict(output.get(t) or {}, do_not_use=do_not_use)
+            if problem.get("where") == "game" and isinstance(problem.get("width"), int):
+                output[t] = dict(output.get(t) or {}, width=problem["width"], sentence=True)
             space = problem.get("space")
             if problem.get("where") == "length" and isinstance(space, int) and space > 0 and short_label(t):
                 output[t] = dict(output.get(t) or {}, width=space)
@@ -938,8 +985,12 @@ class Project:
         dest = self.profile["target_language"]
         texts, contexts = [], {}
         for entry in self.profile["file"]:
-            _, units = self._load(entry)
+            f, units = self._load(entry)
             texts += [t for _, t in units or []]
+            if units and entry.get("format") == "rpgmaker":  # what each text is, except for the dialogues
+                for pos, t in units:
+                    if f.key_of(pos):
+                        contexts.setdefault(t, {"key": f.key_of(pos), "references": {}, "space": None})
             if units and entry.get("localization"):
                 # key and official translations: to the local translator as context, and to recognize a copied
                 # official translation among the saved ones (see _to_redo)
@@ -950,9 +1001,10 @@ class Project:
             self.log("Game language detected: %s" % language.label(orig))
             self.log(DETAIL + "  (language detected from: %s)" % reason)
         if orig.split("-")[0] == dest.split("-")[0]:
-            self.log("The game is already in %s: nothing to translate." % language.label(dest))
+            name = language.already_label(orig, dest)
+            self.log("The game is already in %s: nothing to translate." % name)
             self.translation_outcome = "NOTHING_TO_DO"
-            self.translation_reason = "The game is already in %s: there's nothing to translate." % language.label(dest)
+            self.translation_reason = "The game is already in %s: there's nothing to translate." % name
             interruption.check()
             return self.apply()
         present = set(texts)
@@ -973,7 +1025,11 @@ class Project:
                      "instruction"
                      % len(redo))
             leading, redone = list(self.last_failed), self.redone
-            failed += self.translate_texts(redo, backend, orig, dest, contexts)
+            self._counted = False  # (a few texts: the window's bar does not start again from zero)
+            try:
+                failed += self.translate_texts(redo, backend, orig, dest, contexts)
+            finally:
+                self._counted = True
             self.last_failed = list(dict.fromkeys(leading + self.last_failed))
             self.redone += redone
             interruption.check()
@@ -1134,7 +1190,8 @@ class Project:
         (see _to_redo; in 'redo' {text: reason} others to redo, if machine translations: e.g. the wrong lines of the
         XUnity cache), in groups, saving after each group. Returns how many texts are left without a translation.
         - Short texts already translated for other games come from the shared translation memory (see
-          _shared_memory).
+          _shared_memory), except those whose context says "own": their meaning is only of this game (a key of the
+          keyboard called "Escape").
         - Texts rejected by the checks are retried right away in another way (see _recover); those left
           without a translation go into problemi.json (see problems_path) and next time they are tried with
           new parameters.
@@ -1150,6 +1207,7 @@ class Project:
         self._current_texts = unique  # for labels that are too long (see _shorten)
         self._too_long = {}
         from_shared, shared = 0, None
+        own = {t for t, c in (contexts or {}).items() if c.get("own")}
         if not getattr(self, "test", False) and orig != language.AUTO:
             shared = self._shared_memory(orig, dest)
         else:
@@ -1165,7 +1223,7 @@ class Project:
             pattern = protected_pattern(self._protected())
             problems_removed = False
             for t in unique:
-                if (t in self.memory and t not in redo) or not _is_short(t) or t not in shared:
+                if (t in self.memory and t not in redo) or not _is_short(t) or t not in shared or t in own:
                     continue
                 v = shared[t]
                 if v == self.memory.get(t):
@@ -1203,7 +1261,7 @@ class Project:
             if not getattr(self, "test", False):
                 self._update_machine(missing)
             if shared is not None:
-                self._update_shared(shared, orig, dest, [t for t in missing if t not in still], before)
+                self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own], before)
             self._update_problems(missing, redo, still)
             self._record_long()
             self._min_round = {}
@@ -1541,7 +1599,12 @@ class Project:
         if own_rejects:
             backend.rejects = {}
         try:
-            failed, not_attempted = self._translate_groups(backend, groups, missing, orig, dest, contexts)
+            if self.recovery and self._counted:  # (not in the live translator)
+                progress.start(missing)
+            try:
+                failed, not_attempted = self._translate_groups(backend, groups, missing, orig, dest, contexts)
+            finally:  # also with Stop or an error: what comes next has no count
+                progress.finish()
             if failed and self.recovery and self.translation_outcome is None:
                 failed = self._recover(backend, failed, orig, dest, contexts)
             if failed and self.recovery:
@@ -1568,6 +1631,8 @@ class Project:
             start = handled
             handled += len(group)
             self.log(DETAIL + "  texts %d-%d of %d" % (start + 1, start + len(group), len(missing)))
+            if progress.current():
+                progress.current().group(group)
             # in the window the progress every 10% (not every group of texts)
             if start and len(groups) > 2 and start * 10 // len(missing) > (start - len(group)) * 10 // len(missing):
                 self.log("  Translated %d of %d (%d%%)..." % (start, len(missing), start * 100 // len(missing)))
@@ -1781,7 +1846,7 @@ class Project:
         The rejected translations go into problemi.json with the reason (see _record_applied)."""
         self.last_apply = {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0, "is_open": False}
         self._refused, self._applied = {}, set()
-        if self.profile.get("engine") == "gamemaker" and game_open(self.profile["game_folder"]):
+        if self.profile.get("engine") in ("gamemaker", "rpgmaker") and game_open(self.profile["game_folder"]):
             self.log("  ! The game is open: close it and try again (it rereads some texts only when restarted).")
             self.last_apply["is_open"] = True
             return False
@@ -1798,6 +1863,8 @@ class Project:
                     ok, missing = self._apply_csv(entry)
                 elif entry.get("format") == "unity-tables":
                     ok, missing = self._apply_unity_tables(entry)
+                elif entry.get("format") == "rpgmaker":
+                    ok, missing = self._apply_rpgmaker(entry)
                 else:
                     ok, missing = self._apply_json(entry)
             except (OSError, ValueError, UnicodeDecodeError) as e:
@@ -1813,10 +1880,11 @@ class Project:
         self._record_applied()
         return total_missing == 0
 
-    def _refuse(self, text, reason, entry, do_not_use=""):
-        """A saved translation that cannot be written to the game (the original stays): noted for problemi.json."""
+    def _refuse(self, text, reason, entry, do_not_use="", width=None):
+        """A saved translation that cannot be written to the game (the original stays): noted for problemi.json.
+        width: the characters that fit, if it is too long."""
         if isinstance(text, str) and text not in self._refused:
-            self._refused[text] = {"reason": reason, "file": entry.get("path"),
+            self._refused[text] = {"reason": reason, "file": entry.get("path"), "width": width,
                                      "do_not_use": "".join(dict.fromkeys(do_not_use or ""))}
 
     def _record_applied(self):
@@ -1846,7 +1914,7 @@ class Project:
                                  value=self.memory.get(t), is_machine=is_machine,
                                  do_not_use="".join(dict.fromkeys((before.get("do_not_use") or "")
                                                                   + info["do_not_use"]))
-                                 or None,
+                                 or None, width=info.get("width"),
                                  attempts=max(before.get("attempts", 0), 1))  # redone: new seeds
             has_changed = True
         if machine:
@@ -2198,6 +2266,76 @@ class Project:
         self.log("  %s: %d texts translated, %d still untranslated" % (os.path.basename(entry["path"]),
                                                                        len(replacements), missing))
         return len(replacements), missing
+
+    def _rpgmaker_font(self):
+        """(ruler, characters) of the game's font: the ruler measures the lines (adapter_rpgmaker.Ruler), the
+        characters are None if they are not known (no limit). Read once."""
+        if not hasattr(self, "_rpgmaker_ruler"):
+            settings = self.profile.get("rpgmaker") or adapter_rpgmaker.default_settings()
+            widths = adapter_rpgmaker.font_widths(self._game_path(settings["font"])) if settings.get("font") else None
+            self._rpgmaker_ruler = (adapter_rpgmaker.Ruler(settings, widths), set(widths) if widths else None)
+            absent = [c for c in typical_letters(self.profile["target_language"]) if widths and c not in widths]
+            if absent:
+                self.log(DETAIL + "  Game font (%s): it doesn't have %s, adapting them (e.g. e')" % (
+                    os.path.basename(settings["font"]), " ".join(absent)))
+        return self._rpgmaker_ruler
+
+    def _apply_rpgmaker(self, entry):
+        """Data file of RPG Maker MV/MZ (adapter_rpgmaker): only the player's texts are rewritten; the messages are
+        wrapped again to the lines of the game, so they may take more or fewer commands. The letters the game's font
+        lacks are adapted; if a character cannot be, the translation is written as it is, because the engine (a
+        browser) draws it with a Windows font. A description that does not fit in its window stays untranslated."""
+        f, units = self._load(entry)
+        if units is None:
+            self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
+            return 0, 0
+        ruler, chars = self._rpgmaker_font()
+        dest = self.profile["target_language"]
+        replacements, adapted, long = {}, 0, []
+        done, rejected = set(), set()
+        for pos, text in units:
+            translated = self.memory.get(text)
+            if not isinstance(translated, str) or not translated.strip():
+                continue
+            if translated.count("\n") != text.count("\n"):
+                rejected.add(text)
+                self._refuse(text, "different lines from the original (%d instead of %d)" % (
+                    translated.count("\n") + 1, text.count("\n") + 1), entry)
+                continue
+            if translated == text:  # e.g. only a name: the lines stay as the game has them
+                done.add(pos)
+                continue
+            is_ready = adapt_chars(translated, Filter(chars, added=text), dest) if chars else translated
+            is_ready = translated if is_ready is None else is_ready
+            arranged = f.arrange(pos, is_ready, ruler)
+            if arranged is None:
+                rejected.add(text)
+                long.append(text)
+                self._refuse(text, "too long: it doesn't fit in the rows of the game's description window", entry,
+                               width=f.room(pos, ruler))
+                continue
+            adapted += is_ready != translated
+            replacements[pos] = arranged
+            done.add(pos)
+        long = list(dict.fromkeys(long))
+        if len(long) == 1:
+            self.log("  ! %s: a description is too long for the game's window and stays in the original: %r (you can "
+                     "shorten it with 'Fix translations')" % (entry["path"], long[0][:60]))
+        elif long:
+            self.log("  ! %s: %d descriptions are too long for the game's window and stay in the original, e.g. %r "
+                     "(you can shorten them with 'Fix translations')" % (entry["path"], len(long), long[0][:60]))
+        self._rejected += len(rejected)
+        data_bytes = f.serialize(replacements)  # RpgMakerError (ValueError) if the file read back differs: not written
+        missing = len(units) - len(done)
+        self._remaining(t for pos, t in units if pos not in done)
+        path = self._game_path(entry["path"])
+        self._prepare_write(path, data_bytes)
+        adapter_webjson.write_atomic(path, data_bytes)
+        self._writes += 1
+        self._applied.update(t for pos, t in units if pos in done)
+        self.log(DETAIL + "  %s: %d texts translated, %d still untranslated%s" % (
+            entry["path"], len(done), missing, ", %d adapted to the font characters" % adapted if adapted else ""))
+        return len(done), missing
 
     def _apply_lines(self, entry):
         f, units = self._load(entry)

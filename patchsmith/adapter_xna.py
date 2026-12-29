@@ -185,11 +185,15 @@ def analyze(folder):
     return {"resource_sets": resource_sets, "problems": problems}
 
 
+def present_cultures(resource_sets):
+    """Languages the game already has (satellites and declared neutral language), as written ('de', 'pt-BR'...)."""
+    present = {c for i in resource_sets for cultures in i["bases"].values() for c in cultures}
+    return present | {i["neutral_language"] for i in resource_sets if i["neutral_language"]}
+
+
 def present_languages(resource_sets):
-    """Languages the game already has (satellites and declared neutral language), as base codes ('de', 'fr'...)."""
-    present = {c.split("-")[0].lower() for i in resource_sets for cultures in i["bases"].values() for c in cultures}
-    return present | {(i["neutral_language"] or "").split("-")[0].lower()
-                      for i in resource_sets if i["neutral_language"]}
+    """The same as present_cultures, as base codes ('de', 'pt'...)."""
+    return {c.split("-")[0].lower() for c in present_cultures(resource_sets)}
 
 
 # --- manifest -----------------------------------------------------------------------------------
@@ -351,12 +355,19 @@ def texts_to_translate(folder, log=print):
 
 def cultures_to_create(item_set, origin, dest_lang):
     """Cultures of the satellites to add: the original language (games that choose it explicitly,
-    e.g. "English" in the menu) and the target one (games that follow the Windows language)."""
+    e.g. "English" in the menu) and the target one (games that follow the Windows language). For Brazilian Portuguese
+    and Latin American Spanish the target one is the language without a region ('pt', 'es': .NET looks there for every
+    region that has no satellite of its own); if the game already has it (its official translation stays), the
+    regional one."""
     cultures = []
     neutral = (item_set["neutral_language"] or "").lower()
     present = {b.split("-")[0].lower() for cultures_b in item_set["bases"].values() for b in cultures_b}
     for c in (origin.split("-")[0].lower(), dest_lang.split("-")[0].lower()):
         if c in present:
+            exact = {b.lower() for cultures_b in item_set["bases"].values() for b in cultures_b} | {neutral}
+            if dest_lang in language.REGIONAL and c == dest_lang.split("-")[0] and dest_lang.lower() not in exact \
+                    and dest_lang not in cultures:
+                cultures.append(dest_lang)
             continue  # the game already has that language
         if neutral.split("-")[0] == c:
             # .NET does not look for the satellite of the declared neutral language ([NeutralResourcesLanguage]):

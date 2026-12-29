@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import (__version__, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
+from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
                detection, scan)
 from . import components, dotnet, legacy, project, ui_language as ui, xnb
 from .backend import BACKEND, BackendError, create_backend, default
@@ -68,6 +68,9 @@ def cmd_scan(a):
     outcome = detection.detect(folder)
     detection.print_summary(outcome, lambda m: _log("  " + m))
     _log()
+    if "RPG Maker MV/MZ" in outcome["framework_web"]:  # the generic rules would also choose names of files and commands
+        _log("RPG Maker games have their own procedure:  python -I smith.py auto \"%s\"" % folder)
+        return 1
     candidates, others = scan.scan_folder(folder, _log)
     scan.print_summary(candidates, others, _log, detail=a.detail)
     existing = automatic.find_profile(folder)
@@ -128,6 +131,10 @@ def _xna_profile(path):
     return _engine_profile(path, "xna")
 
 
+def _renpy_profile(path):
+    return _engine_profile(path, "renpy")
+
+
 def cmd_translate(a):
     path = _profile(a.profile)
     with open(path, encoding="utf-8") as f:
@@ -139,6 +146,8 @@ def cmd_translate(a):
         return 0 if automatic.unreal_full(path, _log, network=True, backend=a.backend or profile_backend) else 2
     if _xna_profile(path):
         return 0 if automatic.xna_full(path, _log, network=True, backend=a.backend or profile_backend) else 2
+    if _renpy_profile(path):
+        return 0 if automatic.renpy_full(path, _log, network=True, backend=a.backend or profile_backend) else 2
     with open(path, encoding="utf-8") as f:
         backend_name = a.backend or legacy.load(f).get("backend", "google")
     p = Project(path, _log, test=(backend_name == "fake"))
@@ -154,6 +163,8 @@ def cmd_apply(a):
                                                backend="fake" if a.test else "google") else 2
     if _xna_profile(path):
         return 0 if automatic.xna_full(path, _log, network=False, backend="fake" if a.test else "google") else 2
+    if _renpy_profile(path):
+        return 0 if automatic.renpy_full(path, _log, network=False, backend="fake" if a.test else None) else 2
     return 0 if Project(path, _log, test=a.test).apply() else 2
 
 
@@ -183,6 +194,10 @@ def cmd_status(a):
     xna = _xna_profile(path)
     if xna:
         adapter_xna.state(xna["game_folder"], _log)
+        return 0
+    renpy = _renpy_profile(path)
+    if renpy:
+        adapter_renpy.state(renpy["game_folder"], _log)
         return 0
     Project(path, _log).show_status(a.examples)
 
@@ -477,7 +492,7 @@ def main(argv=None):
     try:
         return a.fn(a) or 0
     except (adapter_unity.UnityError, adapter_unreal.UnrealError, adapter_xna.XnaError, components.ComponentError,
-            dotnet.DotnetError, xnb.XnbError, BackendError,
+            dotnet.DotnetError, xnb.XnbError, BackendError, adapter_renpy.RenpyError,
             RuntimeError, ValueError) as e:
         _log("ERROR: %s" % e)
         if getattr(e, "command", None):  # the messages talk about the interface buttons: here the command

@@ -39,7 +39,8 @@ class Outcome:
     playing, 'local', 'google', 'none' (None: there is no live translation). reason: one sentence for the user.
     actions: from ACTIONS. extra: data for the interface's questions (official language, added language...) and what
     PatchSmith has already redone on its own (retried, redone, cache_fixed, hand_fixes_discarded, font_adapted,
-    shortened, too_long: see automatic._extra_attempts)."""
+    shortened, too_long: see automatic._extra_attempts). left_in: where the texts PatchSmith cannot read are (an
+    archive, or ".ks"), when only the files next to them were translated."""
     code: str
     reason: str = ""
     engine: str = None
@@ -122,9 +123,10 @@ def _actions_for(code):
 def _known_error(error):
     """True for the errors with a message written for the user (the same ones the command line shows as
     'ERROR: ...')."""
-    from . import adapter_unity, adapter_unreal, adapter_xna, components, dotnet, ollama, xnb
-    known = (adapter_unity.UnityError, adapter_unreal.UnrealError, adapter_xna.XnaError, components.ComponentError,
-            dotnet.DotnetError, xnb.XnbError, ollama.LocalError, RuntimeError, ValueError, OSError)
+    from . import adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, components, dotnet, ollama, xnb
+    known = (adapter_renpy.RenpyError, adapter_unity.UnityError, adapter_unreal.UnrealError, adapter_xna.XnaError,
+            components.ComponentError, dotnet.DotnetError, xnb.XnbError, ollama.LocalError, RuntimeError, ValueError,
+            OSError)
     return isinstance(error, known) and type(error) not in (UnicodeDecodeError, NotImplementedError, RecursionError)
 
 
@@ -145,6 +147,8 @@ HOW_TO_SEE_IT = {
     "unreal": "The translation is installed as an additional patch pak (the original files have not been "
               "modified).\n\nIn the game, you need to select the original language, usually English: the translation "
               "will then take its place.",
+    "renpy": "The translation is installed as new files in the game's folder (the original files have not been "
+             "modified).\n\nStart the game as usual.",
     None: 'The game texts are translated (the originals are saved and can be put back with "Restore '
           'originals").\n\nStart the game as usual.',
 }
@@ -216,7 +220,15 @@ def _how_to_see_it(e):
                     if added_lang.get("is_set") else
                     'In the game, open Options > Language and select "%s" using the arrows.'
                     % added_lang["name"].upper()))
-    return HOW_TO_SEE_IT.get(e.engine, HOW_TO_SEE_IT[None])
+    if e.extra.get("left_in"):  # (automatic._out_of_reach: most of the game's texts could not even be read)
+        return ('Only a part of the game is translated (the originals are saved and can be put back with "Restore '
+                'originals").\n\nStart the game as usual.')
+    original = e.extra.get("original_language")  # (Ren'Py: the game has a language menu, and may start in another one)
+    text = HOW_TO_SEE_IT.get(e.engine, HOW_TO_SEE_IT[None])
+    if original:
+        text += ("\n\nIn the game's language menu, the language to select is the original one (%s): its texts are now "
+                 "translated." % original)
+    return text
 
 
 def _counts(e):
@@ -446,6 +458,9 @@ def _problem_text(e, op, other=True):
     lines = [reason] if reason else []
     if e.code == "ANTICHEAT":
         lines.append("Just to be safe, I haven't made any changes.")
+        if "restore" in e.actions:
+            lines.append('PatchSmith\'s translation is still in the game: press "Restore originals" to remove it '
+                         "before you play.")
     elif e.code == "GAME_OPEN" and "reapply" in e.actions:
         lines.append('Close the game and press "Reapply": the translations are already done, no need to translate them '
                      "again.")
@@ -478,9 +493,9 @@ def _problem_text(e, op, other=True):
 
 def _lowercase(text):
     """The sentence after the colon: lowercase initial, except acronyms and names with other capitals in their first
-    word (e.g. 'IL2CPP', 'BepInEx', 'PatchSmith')."""
+    word (e.g. 'IL2CPP', 'BepInEx', 'PatchSmith') and the English "I" ("I can't read...")."""
     first = text.split(" ", 1)[0]
-    return text if any(c.isupper() for c in first[1:]) else text[:1].lower() + text[1:]
+    return text if first.split("'")[0] == "I" or any(c.isupper() for c in first[1:]) else text[:1].lower() + text[1:]
 
 
 def remaining_text(e):

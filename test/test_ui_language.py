@@ -23,6 +23,7 @@ os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask fo
 
 from patchsmith import (gui, icon, ui_language as ui, language,  # noqa: E402
                         project)
+from patchsmith.text import readable  # noqa: E402
 
 OUTCOMES = []
 
@@ -38,7 +39,7 @@ def test_translation():
     check("identical texts, with values inside, pieces inside, log prefixes, fallbacks and lines not in the file",
               t("Create report") == "Crea rapporto"
               and t("Translated 400 of 1654 (24%)...") == "Tradotti 400 di 1654 (24%)..."
-              and t("  ! The game is open: close it and try again.") == "  ! Il gioco e' aperto: chiudilo e riprova."
+              and t("  ! The game is open: close it and try again.") == "  ! Il gioco è aperto: chiudilo e riprova."
               and t("Analysis and translation: D:\\games\\x") == "Analisi e traduzione: D:\\games\\x"
               and t("English (en)") == "Inglese (en)"
               and t("A sentence that is not in the file") == "A sentence that is not in the file"
@@ -58,29 +59,44 @@ def test_translation():
                   t("à, è are missing. I'll add them. 3 sentences are left.")
                   == "Mancano à, è. Le metto io. 3 frasi sono rimaste."
                   and t("The game is open: close it and try again. A new sentence.")
-                  == "Il gioco e' aperto: chiudilo e riprova. A new sentence.")
+                  == "Il gioco è aperto: chiudilo e riprova. A new sentence.")
     finally:
         for k in test:
             del entries[k]
         ui._state["models"] = None
     # the "not supported" window: the reason goes after a colon with a lowercase initial, and the paragraph after it
     # must not end up inside it (with Oodle's and the consoles' reasons, of two sentences, both stayed in English)
-    from patchsmith import adapter_unreal, auto as automatic, outcome
+    from patchsmith import adapter_unreal, auto as automatic, detection, outcome
     from patchsmith import adapter_unity
     too_new = "its IL2CPP metadata is version 107 (Unity 6000.5.5f1), BepInEx 6 reads versions 23-106 for now"
     reasons = [adapter_unreal.REASON_OODLE % "D:\\PatchSmith\\components\\oodle", automatic.REASON_CONSOLE % "Xbox",
                automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell",
                adapter_unity.REASON_BEPINEX6 % (too_new, adapter_unity.RESTORE_BEPINEX6),
-               adapter_unity.REASON_BEPINEX6 % (too_new, "")]
+               adapter_unity.REASON_BEPINEX6 % (too_new, ""), detection.PACKED % "app.asar", automatic.REASON_TYRANO,
+               automatic.REASON_GODOT_ENCRYPTED, automatic.REASON_GODOT_NO_TABLES, automatic.REASON_GODOT_OVERRIDE,
+               automatic.REASON_GODOT_UNREADABLE % ("it was made with Godot 3, and for now PatchSmith only reads "
+                                                    "Godot 4")]
     untranslated = []
     for reason in reasons:
         text = t(outcome.window(outcome.Outcome("NOT_SUPPORTED", reason, actions=["create_report"]))["text"])
         translated_reason = t(reason)
-        expected = outcome._lowercase(translated_reason)  # ('BepInEx' keeps its capital)
+        expected = ui._uncapitalized(translated_reason)  # ('BepInEx' keeps its capital)
         if expected not in text or "I haven't made" in text or reason[:30].lower() in text.lower():
             untranslated.append(reason[:40])
     check("'not supported' window: the reason after the colon (lowercase) and the paragraph after it translated, "
           "also for reasons of several sentences (%s)" % untranslated[:2], not untranslated)
+    text = "I couldn't recognize the game's engine and found no files with texts to translate."
+    text = outcome.window(outcome.Outcome("NOT_SUPPORTED", text, actions=["create_report"]))["text"]
+    check("'not supported' window: the English \"I\" after the colon keeps its capital, in Italian it does not",
+          "translated: I couldn't recognize" in text and "tradurre: non ho riconosciuto" in t(text))
+    partial = [outcome.window(outcome.Outcome("PARTIAL", automatic._left_in_note(where), written=True,
+                                              translated_items=12, extra={"left_in": where}), "translate")["text"]
+               for where in ("app.asar", ".ks")]
+    check("'partially installed' window of a game with texts out of reach: every paragraph translated",
+              all("Solo una parte del gioco è tradotta" in x for x in map(t, partial))
+              and "Sono tradotti solo i testi nei file accanto a app.asar: quelli" in t(partial[0])
+              and "la storia resta nella lingua originale" in t(partial[1])
+              and t("Partly done. " + automatic._left_in_note(".ks")).startswith("Fatto in parte. Sono tradotti"))
     ui.set_("en")
     check("in English (the code's language) no translation", ui.translate("Create report") == "Create report")
     languages = ui.languages()
@@ -108,6 +124,8 @@ def test_file():
                != collections.Counter(ui._MARKER.findall(v))]
     check("Italian file: %d texts, every translation with the same placeholders (%s)" % (len(texts), mismatched[:3]),
               len(texts) > 1000 and not mismatched)
+    plain = [v for v in texts.values() if readable(v) != v]
+    check("Italian file: accents, not apostrophes (%s)" % plain[:2], not plain)
     # the code's texts that are not English (markers written into games, words to recognize the languages) stay as
     # they are, and the code (e.g. the script for Godot) is not among the texts to translate
     changed_files = [k for k, v in texts.items() if language.obvious_language(k.replace("e.g.", ""), "en")

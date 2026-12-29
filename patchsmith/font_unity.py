@@ -26,6 +26,7 @@ import os
 import re
 import struct
 import time
+import zlib
 
 from . import interruption, unityfs
 from .adapter_webjson import write_atomic
@@ -45,50 +46,100 @@ _TMP_ENTRY = re.compile(rb"(?s)\x01\x00\x00\x00.{8}\x00\x00\x80\x3f")
 _CACHE = {}  # (folder, fingerprint of the files) -> result of game_fonts
 
 
-# --- .ttf / .otf files: cmap table -----------------------------------------------------------------------------
+# --- .ttf / .otf / .woff files: characters and widths -----------------------------------------------------------
+
+def _tables(data, start):
+    """({tag: offset}) of the tables of the TrueType/OpenType font at 'start', or None if it is not one."""
+    first, label = start, data[start:start + 4]
+    if label == b"ttcf":  # font collection: the first one
+        start = struct.unpack_from(">I", data, start + 12)[0] + start
+        label = data[start:start + 4]
+    if label not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+        return None
+    ntab = struct.unpack_from(">H", data, start + 4)[0]
+    if not 1 <= ntab <= 100:
+        return None
+    tables = {}
+    for k in range(ntab):
+        tag, _, off, _length = struct.unpack_from(">4sIII", data, start + 12 + 16 * k)
+        tables[tag] = first + off  # (in collections, too, the offsets are from the start of the file)
+    return tables
+
+
+def _glyphs(data, cmap):
+    """{code: glyph} of the best Unicode subtable of the cmap table at 'cmap'."""
+    subtables = []
+    for k in range(struct.unpack_from(">H", data, cmap + 2)[0]):
+        platform_id, encoding, off = struct.unpack_from(">HHI", data, cmap + 4 + 8 * k)
+        fmt = struct.unpack_from(">H", data, cmap + off)[0]
+        unicode = platform_id == 0 or (platform_id == 3 and encoding in (1, 10))
+        if unicode and fmt in (4, 12):
+            subtables.append((0 if fmt == 12 else 1, cmap + off, fmt))
+    output = {}
+    for _, p, fmt in sorted(subtables)[:1]:
+        output = _cmap_12(data, p) if fmt == 12 else _cmap_4(data, p)
+    return {c: g for c, g in output.items() if 0 < c < 0x110000 and not 0xD800 <= c <= 0xDFFF}
+
 
 def ttf_chars(data, start=0):
     """The characters (set of str) of the cmap table of a TrueType/OpenType font starting at 'start', or None."""
     try:
-        label = data[start:start + 4]
-        if label == b"ttcf":  # font collection: the first one
-            start = struct.unpack_from(">I", data, start + 12)[0] + start
-            label = data[start:start + 4]
-        if label not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
-            return None
-        ntab = struct.unpack_from(">H", data, start + 4)[0]
-        if not 1 <= ntab <= 100:
-            return None
-        cmap = None
-        for k in range(ntab):
-            tag, _, off, length = struct.unpack_from(">4sIII", data, start + 12 + 16 * k)
-            if tag == b"cmap":
-                cmap = start + off  # (in collections the offsets are from the start of the file)
-        if cmap is None:
-            return None
-        subtables = []
-        for k in range(struct.unpack_from(">H", data, cmap + 2)[0]):
-            platform_id, encoding, off = struct.unpack_from(">HHI", data, cmap + 4 + 8 * k)
-            fmt = struct.unpack_from(">H", data, cmap + off)[0]
-            unicode = platform_id == 0 or (platform_id == 3 and encoding in (1, 10))
-            if unicode and fmt in (4, 12):
-                subtables.append((0 if fmt == 12 else 1, cmap + off, fmt))
-        output = set()
-        for _, p, fmt in sorted(subtables)[:1]:
-            output = _cmap_12(data, p) if fmt == 12 else _cmap_4(data, p)
-        return {chr(c) for c in output if 0 < c < 0x110000 and not 0xD800 <= c <= 0xDFFF} or None
+        cmap = (_tables(data, start) or {}).get(b"cmap")
+        return {chr(c) for c in _glyphs(data, cmap)} or None if cmap is not None else None
     except (struct.error, IndexError, ValueError):
         return None
 
 
+def ttf_advances(data):
+    """{character: width, as a fraction of the font size} of a TrueType/OpenType font (tables cmap, head, hhea and
+    hmtx), or None: to measure a text as the game will draw it."""
+    try:
+        tables = _tables(data, 0) or {}
+        if not all(tag in tables for tag in (b"cmap", b"head", b"hhea", b"hmtx")):
+            return None
+        em = struct.unpack_from(">H", data, tables[b"head"] + 18)[0]
+        n = struct.unpack_from(">H", data, tables[b"hhea"] + 34)[0]
+        if not em or not n:
+            return None
+        start = tables[b"hmtx"]
+        widths = [w for w, _left in struct.iter_unpack(">Hh", data[start:start + 4 * n])]
+        if len(widths) < n:
+            return None
+        return {chr(c): widths[min(g, n - 1)] / em for c, g in _glyphs(data, tables[b"cmap"]).items()} or None
+    except (struct.error, IndexError, ValueError):
+        return None
+
+
+def unpack_woff(data):
+    """The .ttf/.otf font inside a .woff file (version 1: every table compressed on its own with zlib), or None."""
+    try:
+        if data[:4] != b"wOFF":
+            return None
+        ntab = struct.unpack_from(">H", data, 12)[0]
+        head, body = data[4:8] + struct.pack(">HHHH", ntab, 0, 0, 0), b""
+        for k in range(ntab):
+            tag, off, packed, length, check = struct.unpack_from(">4sIIII", data, 44 + 20 * k)
+            table = data[off:off + packed]
+            if packed < length:
+                table = zlib.decompressobj().decompress(table, length)
+            if len(table) != length:
+                return None
+            head += struct.pack(">4sIII", tag, check, 12 + 16 * ntab + len(body), length)
+            body += table + b"\0" * (-length % 4)
+        return head + body
+    except (struct.error, zlib.error):
+        return None
+
+
 def _cmap_4(data, p):
+    """{code: glyph} of a format 4 subtable."""
     n = struct.unpack_from(">H", data, p + 6)[0] // 2
     end = struct.unpack_from(">%dH" % n, data, p + 14)
     start = struct.unpack_from(">%dH" % n, data, p + 16 + 2 * n)
     delta = struct.unpack_from(">%dh" % n, data, p + 16 + 4 * n)
     p_offset = p + 16 + 6 * n
     offset = struct.unpack_from(">%dH" % n, data, p_offset)
-    codes = set()
+    codes = {}
     for i in range(n):
         if start[i] == 0xFFFF:
             continue
@@ -101,17 +152,18 @@ def _cmap_4(data, p):
                 if glyph:
                     glyph = (glyph + delta[i]) & 0xFFFF
             if glyph:
-                codes.add(c)
+                codes[c] = glyph
     return codes
 
 
 def _cmap_12(data, p):
+    """{code: glyph} of a format 12 subtable."""
     groups = struct.unpack_from(">I", data, p + 12)[0]
-    codes = set()
+    codes = {}
     for k in range(min(groups, 100000)):
-        a, b, _ = struct.unpack_from(">III", data, p + 16 + 12 * k)
+        a, b, glyph = struct.unpack_from(">III", data, p + 16 + 12 * k)
         if b >= a and b - a < 0x110000:
-            codes.update(range(a, b + 1))
+            codes.update(zip(range(a, b + 1), range(glyph, glyph + b - a + 1)))
     return codes
 
 

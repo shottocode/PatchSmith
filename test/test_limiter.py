@@ -300,6 +300,58 @@ def main(base):
     check("DeepL 429: waits as long as asked (Retry-After) and tries again",
               backend.DeepL("x:fx", log=silent, opener=Opener(first_429, clock), limiter=lim)
               .translate_lines(["one"], "en", "it") == ["IT one"] and network_waits == [2.0])
+    check("DeepL: informal tone (where there is one) and a sentence of context, not among the texts",
+              body["formality"] == "prefer_less" and "video game" in body["context"]
+              and body["text"] == ["one", "two", "three"])
+
+    # (what an account or an older API refuses with HTTP 400)
+    def refusing(refused):
+        bodies = []
+
+        def answer(req):
+            data = json.loads(req.data.decode("utf-8"))
+            bodies.append(data)
+            if refused(data):
+                return http_error(400, b'{"message": "Bad request"}')
+            return Response(json.dumps({"translations": [{"text": "X " + t} for t in data["text"]]}).encode())
+        return answer, bodies
+    answer, bodies = refusing(lambda data: "formality" in data or "context" in data)
+    log = []
+    first = backend.DeepL("x:fx", log=log.append, opener=Opener(answer, clock), limiter=lim)
+    outcome = first.translate_lines(["one"], "en", "it")
+    second = backend.DeepL("x:fx", log=log.append, opener=Opener(answer, clock), limiter=lim)
+    outcome += second.translate_lines(["two"], "en", "it")
+    check("DeepL 400 with the tone and the context: once more without them, then never again in this session",
+              outcome == ["X one", "X two"] and ["formality" in x for x in bodies] == [True, False, False]
+              and len([x for x in log if "refused the informal tone" in x]) == 1)
+    backend.DeepL.refused.clear()
+    answer, bodies = refusing(lambda data: data["target_lang"] == "ES-419")
+    d = backend.DeepL("x:fx", log=log.append, opener=Opener(answer, clock), limiter=lim)
+    outcome = d.translate_lines(["one"], "en", "es-419") + d.translate_lines(["two"], "en", "es-419")
+    check("DeepL refuses ES-419: its other Spanish, with the tone, and a line in the window",
+              outcome == ["X one", "X two"] and [x["target_lang"] for x in bodies] == ["ES-419", "ES-419", "ES", "ES"]
+              and "formality" in bodies[-1]
+              and len([x for x in log if "doesn't accept Latin American Spanish" in x]) == 1)
+    backend.DeepL.refused.clear()
+    answer, bodies = refusing(lambda data: data["target_lang"] == "ES-419" or "formality" in data)
+    d, log = backend.DeepL("x:fx", log=silent, opener=Opener(answer, clock), limiter=lim), []
+    d.log = log.append
+    for text in ("one", "two", "three"):
+        d.translate_lines([text], "en", "es-419")
+    check("DeepL refuses both ES-419 and the tone: learned with the first group, the others need one request each",
+              [(x["target_lang"], "formality" in x) for x in bodies]
+              == [("ES-419", True), ("ES-419", False), ("ES", True), ("ES", False), ("ES", False), ("ES", False)]
+              and len([x for x in log if "refuse" in x or "doesn't accept" in x]) == 2)
+    backend.DeepL.refused.clear()
+    answer, bodies = refusing(lambda data: True)
+    try:
+        b = backend.DeepL("x:fx", log=silent, opener=Opener(answer, clock), limiter=lim)
+        b.translate_lines(["one"], "en", "xx")
+        message = ""
+    except backend.BackendError as e:
+        message = str(e)
+    check("DeepL refuses the request anyway: two attempts, the usual message, nothing given up for later",
+              len(bodies) == 2 and "DeepL rejects the request" in message and not backend.DeepL.refused)
     try:
         backend.DeepL("", log=silent)
         message = ""

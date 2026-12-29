@@ -1,10 +1,10 @@
-# PatchSmith (v0.2.3)
+# PatchSmith (v0.3.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.2.3 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.3.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -20,9 +20,9 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 ## Download and start
 
-1. Download [`PatchSmith-0.2.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.2.3/PatchSmith-0.2.3-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.3.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
-3. **Browse…**: choose the game's folder (the one with its executable).
+3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed with **Steam games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
 5. Start the game.
 
@@ -43,13 +43,15 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | Unreal Engine 4 (unencrypted paks) | **Supported**: translated `.locres` files in a new patch pak; the game's paks are not touched. Tested on Dungeon Defenders: Awakened |
 | GameMaker with external localization files | **Supported**: line files, per-language JSON dictionaries, CSV tables. Tested on Dokimon, Forager, Another Door, Megaloot |
 | XNA / FNA / MonoGame with localized .NET resources | **Supported**: adds translated satellite assemblies. Tested on Rogue Legacy |
-| Godot 4 with translation tables | **Supported** without touching the game's files (`override.cfg` and a small script). Tested on You Know The Drill |
+| Godot 4 with translation tables | **Supported** (4.0-4.8, data pack in a `.pck` or inside the executable) without touching the game's files (`override.cfg` and a small script). Tested on You Know The Drill |
 | Electron / NW.js / HTML5 | **Supported**: JSON data and menus. Tested on Sudoku Mansion |
 | Web games with encrypted files (e.g. GemShell) | **Translated while you play**, when the game has a readable `preload.js`. The encrypted file is never opened. Tested on Now That's a Big Dragon |
-| RPG Maker MV/MZ | Experimental, after asking you |
+| RPG Maker MV and MZ | **Supported (new)**: dialogues, choices, menus, items and skills, in the game's data files. Scripts, plugin commands and the names that plugins look up stay as they are |
+| Ren'Py 6.18 or newer | **Supported (new)**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. Tested on The Question |
 | Unity IL2CPP (64-bit) without Unity Localization | **Supported (new)**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). Not yet for Unity 6.5.1 and later: BepInEx 6 cannot read their IL2CPP metadata (version 107), PatchSmith says so without installing |
 | Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported (new)**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
-| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker text compiled in `data.win`, Godot 3, Ren'Py, KiriKiri, Wolf | Detected, not supported yet |
+| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker text compiled in `data.win`, Godot 3, Godot 4 without translation tables, older RPG Makers (XP, VX, VX Ace, 2000, 2003), KiriKiri, Wolf | Detected, not supported yet |
+| Web games packed in one archive (`app.asar`, `package.nw`), TyranoScript / TyranoBuilder | Detected, not supported yet: PatchSmith says why and changes nothing |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |
 
 Machine translation has no context: expect machine-translation quality.
@@ -58,7 +60,7 @@ Machine translation has no context: expect machine-translation quality.
 
 | Translator | What it needs | Limit |
 |---|---|---|
-| **Local translator** (default, recommended) | A one-time install, on your confirmation: Ollama and a Google TranslateGemma model (4B: 3.3 GB, 12B: 8.1 GB). Best with an NVIDIA graphics card. It runs on your PC and works offline | **None** |
+| **Local translator** (default, recommended) | A one-time install, on your confirmation: Ollama and a Google TranslateGemma model (4B: 3.3 GB, 12B: 8.1 GB). Best with a graphics card: tested with NVIDIA; AMD and Intel cards should work too, but have not been tested yet. It runs on your PC and works offline | **None** |
 | **DeepL** | Your free "DeepL API Free" key (deepl.com/pro-api); **Check** tests it right away | 500,000 characters a month |
 | **MyMemory** | Nothing; your email (optional) raises the limit | 5,000 characters a day, 50,000 with an email |
 | **Google free (unofficial)** | Nothing | Not stated: Google often blocks these requests. PatchSmith then pauses, keeps what it has translated and resumes from there with another translator |
@@ -90,7 +92,7 @@ The zip of each release is built by GitHub Actions ([.github/workflows/release.y
 
 ## Legal notes
 
-- If you share a translation, share only PatchSmith's translation memory (`memory/*.json`) and profile, never the game's files.
+- Do not publish the game's files or PatchSmith's translation memory (`memory/*.json`): next to each translation it holds the game's original text, so sharing it needs the permission of whoever owns the game.
 - Do not use it on online games or games with anti-cheat.
 - The free Google endpoint is not an official service.
 - The TranslateGemma models belong to Google and are used under the Gemma Terms of Use (ai.google.dev/gemma/terms), accepted when you download them.

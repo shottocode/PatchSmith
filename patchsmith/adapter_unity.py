@@ -35,7 +35,7 @@ import sys
 import time
 import zipfile
 
-from . import (__version__, adapter_unity_loc, components, interruption,
+from . import (__version__, adapter_unity_loc, components, dotnet, interruption,
                language, legacy, detection, unityfs)
 from .adapter_webjson import TMP_SUFFIX, write_atomic
 from .project import PROJECT_FOLDER, data_folder
@@ -347,9 +347,10 @@ def _memory_folder(profile_name):
 
 # --- XUnity configuration -----------------------------------------------------------------------
 
-def _config_values(src_lang, a, imgui=False, url=None, google=True):
+def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=False):
     """The XUnity keys that PatchSmith enforces. url: address of PatchSmith's translator (xunity_service); without
-    it, XUnity uses free Google by itself (google=True) or no translator (empty Endpoint: Google paused)."""
+    it, XUnity uses free Google by itself (google=True) or no translator (empty Endpoint: Google paused). imgui and
+    textmesh: the ways of showing texts that XUnity translates only on request (see uses_imgui, uses_textmesh)."""
     values = {
         # empty FallbackEndpoint: an XUnity fallback to Google would bypass PatchSmith's pauses
         "Service": {"Endpoint": "CustomTranslate" if url else ("GoogleTranslateV2" if google else ""),
@@ -366,6 +367,8 @@ def _config_values(src_lang, a, imgui=False, url=None, google=True):
     }
     if imgui:  # XUnity keeps it off: games that draw their texts with OnGUI would be left untranslated
         values["TextFrameworks"] = {"EnableIMGUI": "True"}
+    if textmesh:  # off in XUnity too: with it, every object the game switches on is searched for these texts
+        values.setdefault("TextFrameworks", {})["EnableTextMesh"] = "True"
     if url:  # PatchSmith's translator on the PC: no waits between sentences and no XUnity anti-spam check
         # (which would switch the plugin off when a game shows many new sentences in a row); the pauses of the online
         # translators are respected by the service
@@ -385,6 +388,24 @@ def uses_imgui(folder):
         except OSError:
             continue
         if b"OnGUI" in code and (b"GUIStyle" in code or b"GUIContent" in code or b"GUILayout" in code):
+            return True
+    return False
+
+
+def uses_textmesh(folder):
+    """True if the game's own code (game_assembly) uses UnityEngine.TextMesh, the old component for texts placed in
+    the scene (signs, names above the characters, whole menus in older games). The demonstration classes of
+    TextMeshPro (TMPro.Examples), which many games carry in Assembly-CSharp without using them, do not count. The
+    code of IL2CPP games is not in .NET assemblies: False, there it stays as XUnity has it."""
+    info = analyze(folder)
+    for path in game_assembly(info.get("data_folder")):
+        try:
+            code = _read_assembly(path)
+            classes = dotnet.Assembly(path, code).classes_using("UnityEngine", "TextMesh") \
+                if b"TextMesh\x00" in code else None  # (the names can share their endings: "myTextMesh")
+        except (OSError, dotnet.DotnetError, struct.error, ValueError, IndexError, KeyError):
+            continue  # not a .NET assembly, or protected by the developers
+        if classes is not None and (not classes or any(not c.startswith("TMPro.Examples.") for c in classes)):
             return True
     return False
 
@@ -459,11 +480,12 @@ def enable_unity_log(folder):
     return True
 
 
-def configure(folder, src_lang, a, imgui=None, url=None, google=True):
+def configure(folder, src_lang, a, imgui=None, url=None, google=True, textmesh=None):
     """Writes/updates only the keys that are needed; XUnity completes the others at the first start. url: address of
     PatchSmith's translator (xunity_service) for the new sentences; None = Google (google=False: none)."""
     path = _path(folder, CONFIG_XUNITY)
-    values = _config_values(src_lang, a, uses_imgui(folder) if imgui is None else imgui, url, google)
+    values = _config_values(src_lang, a, uses_imgui(folder) if imgui is None else imgui, url, google,
+                            uses_textmesh(folder) if textmesh is None else textmesh)
     lines = []
     if os.path.exists(path):
         with open(path, encoding="utf-8-sig") as f:
@@ -701,16 +723,21 @@ def _configure_translator(folder, info, src_lang, a, local, profile_name, log):
             disable_service(folder)
             problem = e
     elif local is False:
-        if disable_service(folder):
+        if disable_service(folder) and a not in language.REGIONAL:
             log("  The PatchSmith translator has been removed from the game: the new phrases are being requested by "
                 "XUnity from Google")
     else:
         url = service_url(folder)
-    google = url is None and google_free()
+    # XUnity's own Google stops with an error if it is asked for a regional language ('pt-BR', 'es-419')
+    google = url is None and a not in language.REGIONAL and google_free()
     if problem is not None:
         log("  ! I can't set up PatchSmith's translator in the game (%s): %s" % (problem, (
             "XUnity asks Google for the new phrases" if google else
+            "new phrases will stay untranslated" if a in language.REGIONAL else
             "Google is paused, so new phrases will stay untranslated")))
+    elif url is None and a in language.REGIONAL:
+        log("  ! Without PatchSmith's translator, XUnity can't translate new phrases into %s (they stay untranslated)"
+            % language.label(a))
     elif url is None and not google:
         log("  ! Google is paused: XUnity won't have a translator for new phrases (they stay untranslated)")
     configure(folder, src_lang, a, url=url, google=google)
@@ -1306,7 +1333,7 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
     else:
         sure = True
     if sure and src_lang.split("-")[0] == a.split("-")[0]:
-        log("  The game is already in %s: nothing to translate." % language.label(a))
+        log("  The game is already in %s: nothing to translate." % language.already_label(src_lang, a))
         return False
     log(DETAIL + "  Unity %s, %s, %s" % (info["unity_version"] or "?", info["backend"], info["architecture"]))
 

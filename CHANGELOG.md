@@ -2,6 +2,34 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.3.0
+
+**New games**
+- RPG Maker MV and MZ, no longer experimental: PatchSmith translates dialogues, choices, menus, items, skills and enemies, joins the lines of a message into whole sentences and wraps them again to fit the game's windows. Scripts, plugin commands and the names that plugins look up stay as they are. A game translated with the old experimental procedure goes back to the original first, and its translations are kept. In a saved game the characters keep the names they had when saving.
+- Ren'Py (visual novels), version 6.18 or newer: PatchSmith reads dialogues, menus and screens from the game's scripts and adds the translation as new files; the game's own files never change. In the game, keep the original language selected. Encrypted scripts and archives in the developer's own format are not opened.
+- Godot 4: the data packs of every version from 4.0 to 4.8 are read. Before, only those that Godot 4.3 and 4.4 put inside the executable were read correctly. If a game has several translation tables, all of them are translated. When a Godot game can't be translated, PatchSmith says why.
+
+**New in the window**
+- **Steam games…**, next to **Browse…**: the list of the games installed by Steam, with a search field.
+- While translating, the bar shows how much is done and about how much time is left, worked out from the speed of your PC.
+- Brazilian Portuguese and Latin American Spanish can be chosen as the language to translate into. Translations already made in Portuguese or Spanish stay where they are; if you switch a game to the other variety, your own corrections come along.
+
+**Safer and clearer**
+- Games with an anti-cheat system are refused whatever their engine: before, web games and the experimental translation did not check. If an update adds an anti-cheat to a game you had already translated, PatchSmith proposes to restore the originals.
+- TyranoScript games and web games packed in one archive (`app.asar`, `package.nw`) are no longer called "translated" when only a menu was: PatchSmith says that it cannot read their texts and changes nothing.
+- The translation memory (`memory/*.json`) contains the game's original texts: the README now says that it must not be published without permission.
+
+**Fixed**
+- Recent versions of Steam keep their data on the games in a new way, which PatchSmith could not read: it did not notice from Steam that a game already had your language.
+- Unity Mono: texts placed in the game world with the old TextMesh component are translated too.
+- Godot: "Restore originals" also cleans up after an installation that was interrupted, and an `override.cfg` that comes with an update of the game is no longer lost.
+- DeepL is asked for an informal tone, where it has one, and is told that the text comes from a video game.
+- Local translator: the messages no longer assume an NVIDIA card, and the report says which graphics cards were found.
+- Games in Indonesian, Vietnamese, Danish, Norwegian, Finnish, Czech, Hungarian and Romanian are recognized: before, "Detect automatically" took them for English or another language.
+- Local translator: when a line of dialogue between quotes is split into two sentences, the quotes stay where they were.
+- The messages in Italian are written with accents again ("è", "già", "più") instead of apostrophes.
+- Codes such as `%1` and `\c[\v[1]]` are protected during the translation.
+
 ## 0.2.3
 
 - The "Did it work?" button is gone, and so is the request to tell how the game went at the end of a translation: PatchSmith does its job without asking you for anything.
