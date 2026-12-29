@@ -29,6 +29,7 @@ import json
 import os
 import pickle
 import re
+import string
 import struct
 import warnings
 import zlib
@@ -477,6 +478,9 @@ class Game:
         for name in list(self.packed) + list(self.loose):
             self._lower[name.lower()] = name
 
+    def has(self, name):
+        return name.replace("\\", "/").lower() in self._lower
+
     def read(self, name, limit=MAX_SCRIPT):
         """The bytes of a file of the game (as the engine sees it), None if missing."""
         name = self._lower.get(name.replace("\\", "/").lower())
@@ -684,13 +688,22 @@ _FONT_SET = re.compile(r"(?<![\w.])((?:gui|style)\.[\w.]*font)\s*=(?!=)\s*([^\n]
 _TITLE = re.compile(r"(?<![\w.])config\.(?:name|window_title)\s*=(?!=)\s*([^\n]+)")
 
 
+# the language the game starts in; the signs of a language menu
+_START_LANGUAGE = re.compile(r"(?<![\w.])config\.(?:default_)?language\s*=(?!=)\s*[\"'](\w+)[\"']")
+_LANGUAGE_MENU = re.compile(
+    r"(?<![\w.])(?:Language\s*\(|(?:renpy\.)?(?:change_language|known_languages)\b|_preferences\.language\s*=(?!=)"
+    r"|\w+\s*\(\s*_preferences\s*,\s*[\"']language[\"']|config\.(?:default_)?language\s*=(?!=)\s*(?!None\b)[A-Za-z_(])")
+
+
 class Texts:
     """What the scripts say, in order: 'events' are ("say", continues the previous one, text), ("menu", captions,
     choices) and ("string", text); 'default' the pairs of "translate None strings"; 'foreign' {language: (dialogues,
-    {old: new})} of the translations inside the game (only of the wanted languages); 'fonts' {setting: [files]}."""
+    {old: new})} of the translations inside the game (only of the wanted languages); 'fonts' {setting: [files]}; 'start'
+    the translation of the game it starts in, if it says so; 'language_menu' True if the player can change it."""
 
-    def __init__(self, wanted=lambda name: False):
-        self.wanted = wanted
+    def __init__(self, wanted=lambda name: False, styles=False):
+        self.wanted, self.styles = wanted, styles  # styles: the fonts of the translations count too
+        self.start, self.language_menu = None, False
         self.events, self.default, self.foreign, self.fonts, self.titles = [], {}, {}, {}, set()
 
     def say(self, who, what):
@@ -713,6 +726,10 @@ class Texts:
                 self.fonts[m.group(1)] = _FONT_FILE.findall(m.group(2))
         for m in _TITLE.finditer(source) if "config" in source else ():
             self.titles.update(marked_strings(m.group(1)) or [t for t in [literal(m.group(1))] if t])
+        if "anguage" in source:
+            m = _START_LANGUAGE.search(source)
+            self.start = m.group(1) if m else self.start
+            self.language_menu = self.language_menu or bool(_LANGUAGE_MENU.search(source))
 
     def define(self, name, source):
         self.code("%s = %s" % (name, source))
@@ -809,7 +826,7 @@ def read_compiled(data, texts):
             texts.pair(name, f.get("old"), f.get("new"))
         elif name is not None:
             inside = _reachable(o)
-            skipped.update(id(x) for x in inside)
+            skipped.update(id(x) for x in inside if not texts.styles)
             found = texts.language(name)
             if found is not None:
                 found[0].extend(w for w in (_fields(x).get("what") for x in inside
@@ -1008,10 +1025,12 @@ def _translate_lines(text, below, texts):
             elif re.match(r"new\b", line):
                 texts.pair(name, old, _python_value(line[3:]))
                 old = None
-    elif name is None:
-        if what in ("python", "style", "early"):
+    elif name is None or texts.styles:
+        if what == "style" and texts.styles:
+            _script_lines([(0, text.split(None, 2)[2], below)], texts)
+        elif what in ("python", "style", "early"):
             texts.code(_subtree((0, "", below)))
-        else:
+        elif name is None:
             _script_lines(below, texts)
     elif what not in ("python", "style", "early") and texts.wanted(name):
         inside = Texts()
@@ -1021,7 +1040,7 @@ def _translate_lines(text, below, texts):
 
 def read_script(text, texts, python=False):
     """The texts of a .rpy into 'texts' (python=True: a Python file of the game, *_ren.py)."""
-    found = Texts(texts.wanted)
+    found = Texts(texts.wanted, texts.styles)
     if python:
         found.code(text)
     else:
@@ -1035,6 +1054,8 @@ def read_script(text, texts, python=False):
     texts.default.update(found.default)
     texts.fonts.update(found.fonts)
     texts.titles |= found.titles
+    texts.start = found.start or texts.start
+    texts.language_menu = texts.language_menu or found.language_menu
     for name, (says, pairs) in found.foreign.items():
         texts.language(name)[0].extend(says)
         texts.language(name)[1].update(pairs)
@@ -1118,13 +1139,14 @@ class Found:
     """The texts of a game: 'entries' {text looked up by the engine: [(source text, kind)]}, 'dialogues' (to detect the
     language), 'default' (what the original language shows in place of a text), 'foreign' (translations inside the
     game), 'fonts', 'unread' [(file, reason)], 'variable' dialogues with the old %(name)s, whose text is known only
-    while playing."""
+    while playing; 'start' and 'language_menu' as in Texts (the menu also when some script could not be read)."""
 
     def __init__(self):
         self.entries, self.dialogues, self.foreign, self.fonts, self.default = {}, [], {}, {}, {}
         self.unread, self.titles, self.variable, self.protected = [], set(), 0, False
         self.own = 0  # how many entries are of the game: the others are of the engine's menus
         self.labels, self.story = set(), set()  # texts of the screens; of the dialogues and choices
+        self.start, self.language_menu = None, False
 
     def sources(self):
         """The texts to translate, once each and in order."""
@@ -1287,8 +1309,13 @@ def read_texts(game, dest_lang, log=None, check=None):
                 continue
             found.fonts.update(texts.fonts)
             found.titles |= texts.titles
+            found.start = texts.start or found.start
+            found.language_menu = found.language_menu or texts.language_menu
             own.append(texts)
+        for name, files in _start_fonts(game, names, found.start, mark).items():
+            found.fonts["%s (%s)" % (name, found.start)] = files
         common = list(_common_texts(game, check))
+    found.language_menu = found.language_menu or bool(found.unread)
     calendar = language.calendar_names(dest_lang)
     for texts in own:
         _entries(texts, found, calendar=calendar)
@@ -1308,6 +1335,24 @@ def read_texts(game, dest_lang, log=None, check=None):
     _LAST.clear()
     _LAST[key] = found
     return found
+
+
+def _start_fonts(game, names, start, mark):
+    """The fonts set by the translation the game starts in: the texts appear with them (see START_SCRIPT_WORDS)."""
+    texts = Texts(styles=True)
+    for base, kinds in sorted(_pairs_of_files(names).items()):
+        if start and base.startswith("tl/%s/" % start.lower()):
+            source = kinds.get("source") or kinds.get("source_py")
+            try:
+                read_file(game.read(kinds["compiled"]) if "compiled" in kinds else None,
+                          game.read(source) if source else None, texts, python="source_py" in kinds, mark=mark)
+            except (RenpyError, OSError):
+                continue  # its dialogues stay as they are: only the font of this file is not known
+
+    def path(name):  # the engine looks in the folder of the language first
+        found = [p + name for p in ("tl/%s/" % start, "tl/%s/fonts/" % start) if game.has(p + name)]
+        return found[0] if found else name
+    return {k: [path(f) for f in files] for k, files in texts.fonts.items()}
 
 
 def _common_texts(game, check=None):
@@ -1414,9 +1459,10 @@ def lost_codes(source, translated, formats=True):
 _THAI_SYLLABLE = re.compile("(?<=[\u0e01-\u0e3a\u0e45-\u0e4e])(?=[\u0e40-\u0e44])")
 
 
-def usable(found, translations, allowed, dest_lang):
+def usable(found, translations, allowed, dest_lang, same=None):
     """(pairs {old: new} to write, refused {source: (reason, characters not to use)}). translations: {source: text}.
-    allowed: the characters the game's fonts can draw (None: unknown, no limit)."""
+    allowed: the characters the game's fonts can draw (None: unknown, no limit). same: a dictionary that receives the
+    pairs that change nothing ("No" in Italian), which only another language of the game needs (see give_way)."""
     good, refused = {}, {}
     formats = {t for parts in found.entries.values() for t, _ in parts} - {
         t.replace("%%", "%") for t in found.dialogues}
@@ -1456,8 +1502,12 @@ def usable(found, translations, allowed, dest_lang):
                 break
         else:
             new = "".join(new)
-            if new != found.default.get(old, old) and not any(0xD800 <= ord(c) <= 0xDFFF for c in old):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in old):
+                continue
+            if new != found.default.get(old, old):
                 pairs[old] = new
+            elif same is not None:
+                same[old] = new
     return pairs, refused
 
 
@@ -1470,15 +1520,18 @@ def font_chars(game, found, log=None):
     not used for them (symbols, icons, a few big numbers)."""
     letters = collections.Counter(c for t in found.dialogues or found.sources() for c in _shown_only(t) if c.isalpha())
     settings = {k: v for k, v in found.fonts.items()
-                if (k.startswith("gui.") and "name_text" not in k and "glyph" not in k) or k == "style.default.font"}
-    if not settings:
-        settings = {"": ["DejaVuSans.ttf"]}
+                if (k.startswith("gui.") and "name_text" not in k and "glyph" not in k)
+                or k.split(" ")[0] == "style.default.font"}
+    if all(k.endswith(")") for k in settings):  # (none, or only those of the language the game starts in)
+        settings[""] = ["DejaVuSans.ttf"]
     allowed = None
     for setting, files in sorted(settings.items()):
         chars = set()
         for name in files:  # more than one: a group of fonts, each with its own characters
             chars |= _chars_of(game, name) or set()
-        if not chars or sum(n for c, n in letters.items() if c in chars) * 2 < sum(letters.values()):
+        if not chars or sum(n for c, n in letters.items() if c in chars) * 2 < sum(letters.values()) and not (
+                # (that of another language, the one the game starts in, may not have the letters of the original)
+                setting.endswith(")") and len(chars.intersection(string.ascii_letters)) > 26):
             continue
         if log:
             log(DETAIL + "  Font %s: %d characters" % (" + ".join(files), len(chars)))
@@ -1530,7 +1583,7 @@ def draws(allowed, dest_lang):
 ENGINE_FONT = "DejaVuSans.ttf"
 ENGINE_FONTS = ("dejavusans.ttf", "dejavusans-bold.ttf")
 WINDOWS_FONT = "patchsmith_font.ttc"  # the name by which the added script calls the font of Windows
-_GAME_FONT = re.compile(r"(?!tl/).*\.(?:ttf|otf|ttc|woff)$", re.I)
+_GAME_FONT = re.compile(r".*\.(?:ttf|otf|ttc|woff)$", re.I)
 # letters of DejaVuSans (its symbols are left out)
 ENGINE_FONT_WORDS = """
     20-7e a0-2e9 2ec-2ee 2f3 2f7 300-34f 351-353 357-358 35a 35c-362 370-377 37a-37e 384-38a 38c 38e-3a1 3a3-525
@@ -1622,6 +1675,10 @@ def _all_fonts(game):
     for name in list(output):  # from 8.0 on a font of the folder fonts/ can be called without it
         if name.startswith("fonts/"):
             output.setdefault(name[6:], output[name])
+    for name in list(output):  # and one in the folder of a language without it, while that language is chosen
+        m = re.match(r"tl/[^/]+/((?:fonts/)?(.+))", name)
+        for short in set(m.groups()) if m else ():
+            output[short] = output.get(short, output[name]) & output[name]
     common = os.path.join(game.root, "renpy", "common")
     names = [os.path.relpath(f, common).replace(os.sep, "/")
              for f in glob.glob(os.path.join(glob.escape(common), "**", "*.[to]tf"), recursive=True)]
@@ -1690,16 +1747,17 @@ def language_name(dest_lang):
     return "patchsmith_" + (re.sub(r"\W+", "_", (dest_lang or "").lower(), flags=re.A).strip("_") or "xx")
 
 
-START_SCRIPT = '''%(header)s
+START_SCRIPT_WORDS = '''%(header)s
 # Shows the texts of patchsmith_texts_*.rpy in place of the game's original language. The language chosen by the player
-# is not changed: the other languages of the game, if it has them, stay as they are in its menu.
+# is not changed: the other languages of the game, if it has them, stay as they are in its menu. Only the one the game
+# starts in gives way too (all of them, in a game without a language menu): otherwise nothing of this would be seen.
 
 init 1999 python hide:
 %(font)s
     try:
         slots = renpy.game.script.translator.strings
         ours = slots["%(name)s"].translations%(condition)s
-        slots[None].translations.update(ours)
+        slots[None].translations.update(ours)%(rtl)s
     except Exception:
         try:
             if _preferences.language is None:
@@ -1726,8 +1784,45 @@ init 1999 python hide:
                 for change in changes:
                     changed = change(changed)
                     new = change(new)
-                if changed != old:
-                    shown.setdefault(changed, new)
+                if changed != old and changed not in shown:
+                    shown[changed] = ours[changed] = new
+    except Exception:
+        pass
+
+    # The language the game starts in: its strings and dialogues give way too
+    def give_way(language, ours=ours, slots=slots):
+        try:
+            slots[language].translations.update(ours)
+            engine = renpy.game.script.translator
+            for key in [k for k in engine.language_translates if k[1] == language]:
+                node = engine.default_translates.get(key[0])
+                said = [getattr(n, "what", None) for n in getattr(node, "block", None) or [node]]
+                said = [t for t in said if t]
+                # without the dialogue of that language the original one is shown, and it is looked for among ours
+                if said and all(t in ours or t.replace("%%%%", "%%") in ours for t in said):
+                    del engine.language_translates[key]
+        except Exception:
+            pass
+
+    try:
+        config = renpy.config
+        # (also a language without translations: "english" in an English game, where the engine finds nothing)
+        starts = [config.default_language, getattr(config, "language", None)]
+        if %(every)s:
+            starts.extend(renpy.game.script.translator.languages)
+        try:
+            if config.enable_language_autodetect:
+                starts.append(config.locale_to_language_function(*renpy.translation.detect_user_locale()))
+        except Exception:
+            pass
+        for language in set(starts):
+            if ours and language and language != "%(name)s":
+                if getattr(config, "defer_tl_scripts", False):  # its scripts are read when it is chosen: after them
+                    def later(language=language, give_way=give_way):
+                        give_way(language)
+                    config.language_callbacks[language].append(later)
+                else:
+                    give_way(language)
     except Exception:
         pass
 '''
@@ -1810,13 +1905,15 @@ def _font_part(other):
     return START_FONT_WORDS % {"name": quote(other.name), "file": quote(other.file), "lacking": "\n".join(lines)}
 
 
-def start_script(dest_lang, other=None):
-    script = START_SCRIPT % {"header": HEADER, "name": language_name(dest_lang),
+RIGHT_TO_LEFT_WORDS = "\n        if ours:\n            renpy.config.rtl = True"
+
+
+def start_script(dest_lang, other=None, every=False):
+    script = START_SCRIPT_WORDS % {"header": HEADER, "name": language_name(dest_lang), "every": bool(every),
                              "font": _font_part(other) if other else "",
-                             "condition": " if ready else {}" if other else ""}
-    if language.comparison_key(dest_lang) in ("ar", "he"):  # written from right to left (already so in Ren'Py 8.6)
-        script = script.replace("translations.update(ours)\n",
-                                "translations.update(ours)\n        if ours:\n            renpy.config.rtl = True\n")
+                             "condition": " if ready else {}" if other else "",
+                             # (already so in Ren'Py 8.6)
+                             "rtl": RIGHT_TO_LEFT_WORDS if language.comparison_key(dest_lang) in ("ar", "he") else ""}
     return script
 
 
@@ -1929,14 +2026,15 @@ def _remove(folder, rel, fingerprint, log):
     return True
 
 
-def install(game, pairs, dest_lang, log=print, other=None):
+def install(game, pairs, dest_lang, log=print, other=None, every=False):
     """Writes (or updates) the scripts with the translations inside the scripts' folder, with the manifest. other: the
-    font for the letters that the game's fonts lack (see other_font)."""
+    font for the letters that the game's fonts lack (see other_font). every: the translations inside the game give way
+    to this one, whichever the game starts in (it has no language menu)."""
     pairs = {k: v for k, v in pairs.items() if max(len(quote(k)), len(quote(v))) <= MAX_LINE}
     scripts = text_scripts(pairs, dest_lang)
     check_scripts(scripts, pairs, dest_lang)
     base = os.path.basename(game.scripts) + "/" + FOLDER + "/"
-    contents = {base + START_FILE: start_script(dest_lang, other)}
+    contents = {base + START_FILE: start_script(dest_lang, other, every)}
     contents.update({base + TEXTS_FILE % (n + 1): text for n, text in enumerate(scripts)})
     manifest = read_manifest(game.root) or {"patchsmith": True, "version": 1, "file": {}}
     manifest.pop("in_progress", None)

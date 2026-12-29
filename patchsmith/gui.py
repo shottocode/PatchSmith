@@ -31,8 +31,8 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_shared, icon, interruption,
-               language, outcome as outcomes, report, updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, icon,
+               interruption, language, outcome as outcomes, report, system, updater, xunity_service)
 from . import ui_language as ui, legacy, music, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -61,7 +61,6 @@ PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": (
                         "READ_ONLY": ("Protected game folder", "error"),
                         "DISK_SPACE": ("Low free space", "warning"),
                         "TRANSLATOR_PAUSED": ("Translator paused", "warning"),
-                        "LOCAL_MISSING": ("Local translator to install", "question"),
                         "SAME_GAME": ("Same game already translated?", "question")}
 _STOPPED = object()  # result of a work stopped with the "Stop" button
 PADDING = 12  # around the contents of the window
@@ -309,8 +308,9 @@ class App:
         # graphics card is proposed (ollama.recommended_model, looked up in the background: _suggest_model)
         self._model_chosen = prefs.get("local_model") in LOCAL_MODELS
         model = prefs.get("local_model") if self._model_chosen else ollama.default_model()
-        self._model_recommendation = None  # (key, reason) from the graphics card
         self._local_probe = None  # the last test of the local translator (backend.probe_local)
+        self._last_folder = None  # the game of the last operation
+        self._works_on_a_game = False  # the operation in progress is on that game
         self._then = None  # to redo after installing the local translator (e.g. "Analyze and translate")
         self.local_model = tk.StringVar(value=LOCAL_MODELS[model])
         self.model_choice = ttk.Combobox(services, textvariable=self.local_model,
@@ -404,6 +404,11 @@ class App:
                 if not theme.ask(self.root, self.colors, "Update in progress",
                                  "PatchSmith is preparing its update.\nIf you close now, the version you have stays. "
                                  "Close anyway?"):
+                    return
+            elif self._operation == "install":
+                if not theme.ask(self.root, self.colors, "Installation in progress",
+                                 "The local translator is being installed.\nIf you close now, next time the download "
+                                 "resumes from where it was. Close anyway?"):
                     return
             elif not theme.ask(self.root, self.colors, "Operation in progress",
                                "PatchSmith is still working on the game files.\nIf you close now, the operation is "
@@ -499,13 +504,11 @@ class App:
         self._model_chosen = True  # chosen by the user: the graphics card no longer changes it
         self._update_service_status()
 
-    def _suggest_model(self, recommendation, sync=False):
+    def _suggest_model(self, recommendation):
         """The model suited to the graphics card (ollama.recommended_model: (key, reason)), if the user has not
         chosen one and none is downloaded: the 12B with at least 8 GB of video memory, otherwise the 4B."""
         from . import ollama
-        self._model_recommendation = recommendation
-        if self._model_chosen or (self._busy() and not sync) or \
-                any(ollama.model_present(k) for k in LOCAL_MODELS):
+        if self._model_chosen or self._busy() or any(ollama.model_present(k) for k in LOCAL_MODELS):
             return
         key = recommendation[0] if recommendation and recommendation[0] in LOCAL_MODELS else None
         if key and self.local_model.get() != LOCAL_MODELS[key]:
@@ -515,38 +518,29 @@ class App:
     def _busy(self):
         return self.work is not None and self.work.is_alive()
 
-    def _install_local(self, then=None):
-        """Guided installation of the local translator: proposes the model suited to the graphics card, lists what it
-        downloads and starts only after the yes. At the end a test sentence (_install_and_test) tells whether it works
-        and how fast it is; then (if it succeeds) runs 'then', for example the "Analyze and translate" that was waiting
-        for the translator."""
+    def _install_local(self, then=None, lengths=None, only=None):
+        """Guided installation of the local translator: gui_install proposes the models, with what they download and
+        how long they take (lengths: those of the game's texts to translate, if they are known), and it starts only
+        after the choice. At the end a test sentence (_install_and_test) tells whether it works and how fast it is;
+        then (if it succeeds) runs 'then', for example the "Analyze and translate" that was waiting for the
+        translator. only: the model that 'then' needs."""
         from . import ollama
         if self._busy():
             return
-        if not self._model_chosen and not any(ollama.model_present(k) for k in LOCAL_MODELS):
-            self._suggest_model(self._model_recommendation or ollama.recommended_model(), sync=True)
-        selected = [self._model_key()]
-        lines = ollama.download_description(selected)
-        if not lines:
+        chosen = only or (self._model_key() if self._model_chosen or any(
+            ollama.model_present(k) for k in LOCAL_MODELS) else None)
+        if chosen and ollama.installed() and ollama.model_present(chosen):
             self._update_service_status()
             if then:
                 then()
             return
-        recommendation = ""
-        if self._model_recommendation and not ollama.model_present(selected[0]):
-            recommendation = ('\n\n%s "%s" is selected now; for the other one, select it in the menu next to it and '
-                              'press "Install…" again.' % (self._model_recommendation[1], LOCAL_MODELS[selected[0]]))
-        try:
-            slow = ollama.performance_warning()
-        except Exception:  # noqa: BLE001 - only a warning: it must not prevent the installation
-            slow = ""
-        text = ("The local translator needs these downloads, saved in %s:\n\n- %s\n\nNo limits, no restrictions: after "
-                "installation, it translates even without an internet connection.%s%s\n\nShall I proceed?"
-                 % (ollama.folder(), "\n- ".join(lines), recommendation, "\n\nWarning: " + slow if slow else ""))
-        if theme.ask(self.root, self.colors, "Install the local translator?", text):
+        key = gui_install.choose(self, chosen, lengths, only)
+        if key:
+            self.local_model.set(LOCAL_MODELS[key])
+            self._choose_model()
             self._then = then
             a = self._target_lang()
-            self._start("Installing the local translator", lambda _c: self._install_and_test(selected, a),
+            self._start("Installing the local translator", lambda _c: self._install_and_test([key], a),
                         stoppable=True, needs_folder=False, operation="install")
 
     def _install_and_test(self, selected, a="it"):
@@ -612,7 +606,9 @@ class App:
                 "theme": self.theme_choice, "sounds": getattr(self, "sounds_on", False),
                 "music": getattr(self, "music_on", False),
                 "deepl_key": self.deepl_key, "email_mymemory": self.email_mymemory,
-                "local_model": self._model_key(), "interface": getattr(self, "ui_lang", ui.current()),
+                # (not the one only proposed for the graphics card: it is still to be chosen)
+                "local_model": self._model_key() if self._model_chosen or self._local_ready() else None,
+                "interface": getattr(self, "ui_lang", ui.current()),
                 "updates": self.updates_on, "updates_checked": self._updates_checked,
                 "latest_version": self._latest_version}
         if getattr(self, "ai", None):
@@ -949,6 +945,9 @@ class App:
             return
         self._check_code()
         self._operation = operation
+        self._works_on_a_game = needs_folder
+        if needs_folder:
+            self._last_folder = folder
         self._save_settings()
         for b in self.buttons:
             b.state(["disabled"])
@@ -964,10 +963,11 @@ class App:
 
         def _run():
             try:
-                result = func(folder)
+                with system.stay_awake():  # (hours, for a big game: the PC must not go to sleep in the meantime)
+                    result = func(folder)
                 self.tail.put(("end", (description, result, None)))
-            except interruption.Interrupted:
-                self.tail.put(("end", (description, _STOPPED, None)))
+            except interruption.Interrupted as e:
+                self.tail.put(("end", (description, _STOPPED, e)))
             except Exception as e:  # the error must be shown to the user, it must not close the app
                 # the technical detail (traceback) only in the log on disk: it is for whoever helps, not for the player
                 self._write_log("ERROR (%s: %s)\n%s" % (type(e).__name__, e, traceback.format_exc()))
@@ -1012,6 +1012,8 @@ class App:
                                "there." % description)
             self._log("Stopped.")
             self._close_log()
+            if operation == "translate" and getattr(error, "new", 0):
+                self._offer_what_is_ready(error)
             return
         if error:
             e = outcomes.from_exception(error)
@@ -1028,6 +1030,11 @@ class App:
             if operation == "check" and self._auto_check:  # on opening: no error dialogs
                 self.check_status.set("Check after the last session failed (the details are in the log): you can "
                                       "create a report.")
+                return
+            if operation == "translate" and getattr(error, "texts", None) is not None:
+                # the game has been read, and only the local translator is missing (see backend.NotInstalled)
+                self._install_local(then=self._same_game(lambda: self._translate(**self._choices(e))),
+                                    lengths=error.texts)
                 return
             self._show_window(e, operation)
             return
@@ -1084,6 +1091,34 @@ class App:
         self._close_log()
         self.state.set(description + ": completed.")
 
+    def _offer_what_is_ready(self, stopped):
+        """After "Stop" during a translation: the texts translated until then can already go in the game (stopped: the
+        Interrupted of Project.translate_texts, with how many they are)."""
+        choice = theme.choose(
+            self.root, self.colors, "Translation stopped",
+            "%d of the game's %d texts are translated and saved.\n\nDo you want to put them in the game now? The "
+            'others stay in the original language until you press "Analyze and translate" again: it resumes from where '
+            "it stopped." % (stopped.translated, stopped.total),
+            [("Put them in the game", "write"), ("Not now", None)], "question")
+        if choice == "write":
+            self.root.after(50, self._same_game(self._reapply))
+
+    def _back_to_its_game(self):
+        """The dialogs at the end of an operation are about its game: so are their buttons, also if meanwhile the user
+        has chosen another folder."""
+        if self._works_on_a_game and self._last_folder:
+            self.folder.set(self._last_folder)
+
+    def _same_game(self, func):
+        """func on the game of the operation just finished: meanwhile the user may have chosen another folder."""
+        folder = self._last_folder
+
+        def on_that_game():
+            if folder:
+                self.folder.set(folder)
+            return func()
+        return on_that_game
+
     def _local_ready(self):
         from . import ollama
         try:
@@ -1113,6 +1148,7 @@ class App:
                 if theme.ask(self.root, self.colors, "Activate the game's language?",
                                "\n\n".join(lines) + "\n\nShall I proceed? (I'm only asking you this once, specifically "
                                                     "for this game.)"):
+                    self._back_to_its_game()
                     self._translate(force=x.get("force", False), consent=True, shared=self._choices(e).get("shared"))
                 return
             if not x.get("is_supported", True):
@@ -1126,6 +1162,7 @@ class App:
                 "\n\n".join(lines) + "\n\nDo you still want an automatic translation? (Usually, this isn't necessary: "
                                      "the official one is better)",
             ):
+                self._back_to_its_game()
                 self._translate(force=x.get("force", False), translate_anyway=True,
                                 shared=self._choices(e).get("shared"))
             return
@@ -1145,6 +1182,7 @@ class App:
                 self.root, self.colors, title, question,
                 [("Yes", "experimental"), ("No", None), ("Create report", "create_report")], "question")
             if choice == "experimental":
+                self._back_to_its_game()
                 self._translate(force=True, translate_anyway=x.get("translate_anyway", False),
                                 shared=self._choices(e).get("shared"))
             else:
@@ -1160,6 +1198,7 @@ class App:
     def _ask_live(self, e):
         """At the end of "Analyze and translate": keep the translator on while playing? The choice stays in the game
         profile (automatic.set_live) and holds until the next "Analyze and translate"."""
+        self._back_to_its_game()
         folder = self.folder.get().strip().strip('"')
         try:
             _profile, enable = automatic.live_translation(folder)
@@ -1280,6 +1319,8 @@ class App:
             # from the after-play check of another game (on opening): the action (the report too) is for
             # that game
             self.folder.set(os.path.normpath(e.extra["folder"]))
+        elif action and e is not None:
+            self._back_to_its_game()
         if action == "show_remaining":
             choice = theme.choose(self.root, self.colors, "Texts left untranslated", outcomes.remaining_text(e),
                                  [("OK", None), ("Fix translations", "fix"),
@@ -1299,7 +1340,9 @@ class App:
             self.translator.set(TRANSLATORS["local"])
             self._change_translator()
             if action == "install_local" or not self._local_ready():
-                self._install_local()
+                waiting = e is not None and e.code == "TRANSLATOR_MISSING" and self._operation == "translate"
+                self._install_local(then=self._same_game(
+                    lambda: self._translate(**self._choices(e))) if waiting else None)
             else:  # Analyze and translate again with the same choices (e.g. "Translate anyway"), also after an error
                 self._translate(**self._choices(e))
         elif action == "translate_anyway":
@@ -1346,7 +1389,7 @@ class App:
 
     def _preflight(self, operation, repeat, backend=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
-        protected folder, space, translator paused or to install, same game already translated elsewhere), with a
+        protected folder, space, translator paused, same game already translated elsewhere), with a
         dialog for each problem found. Returns the choices to start ({'reuse': profile or None}), or None if it does
         not start: cancelled, or another way chosen ("Try again" and "Use the local translator" redo 'repeat', so
         the checks run again; "Install" installs the local translator and then redoes 'repeat')."""
@@ -1362,6 +1405,8 @@ class App:
             self._log("  ! Pre-start checks failed (%s: %s): starting anyway." % (type(e).__name__, e))
             return {"reuse": None}
         choices = {"reuse": None}
+        self._last_folder = folder  # after an installation or "Try again": on this game, also if another is chosen
+        repeat = self._same_game(repeat)
         for p in found:
             title_text, kind = PREFLIGHT_WINDOWS.get(p.code, ("Before starting", "warning"))
             buttons = {
@@ -1369,10 +1414,8 @@ class App:
                 "continue": [("Cancel", None), ("Continue anyway", "continue")],
                 "use_local": [("Use the local translator", "use_local"), ("Continue anyway", "continue"),
                                ("Cancel", None)],
-                # (continuing without: the official language needs no translating, and without a translator Analyze
-                # and translate stops before changing the game)
-                "install_local": [("Install the local translator" if p.code != "LOCAL_MISSING" else "Install now",
-                                     "install_local"), ("Continue anyway", "continue"), ("Cancel", None)],
+                "install_local": [("Install the local translator", "install_local"),
+                                  ("Continue anyway", "continue"), ("Cancel", None)],
                 "reuse": [("Yes, use them again", "reuse"), ("No, translate from scratch", "start_over"),
                           ("Cancel", None)],
             }.get(p.action, [("OK", None)])
@@ -1918,7 +1961,8 @@ class App:
         self._change_translator()
         self.local_model.set(LOCAL_MODELS["12b"])
         self._choose_model()
-        self._install_local(then=lambda: self._retranslate_fixes(None, "12b"))
+        self._last_folder = self.folder.get().strip().strip('"')
+        self._install_local(then=self._same_game(lambda: self._retranslate_fixes(None, "12b")), only="12b")
 
 
 _TRANSLATORS_IT, _MODELS_IT = dict(TRANSLATORS), dict(LOCAL_MODELS)

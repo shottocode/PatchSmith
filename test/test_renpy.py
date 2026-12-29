@@ -344,11 +344,14 @@ class Playing:
     """The added scripts at work: the pairs of "translate ... strings" go into the language's table (an Exception on a
     repeated one, like StringTranslator.add), then the start script runs; 'show' looks a text up like the engine."""
 
-    def __init__(self, folder, language="it", default=None, preferences=None, **options):
+    def __init__(self, folder, language="it", default=None, preferences=None, dialogues=None, **options):
         self.tables = collections.defaultdict(lambda: types.SimpleNamespace(translations={}))
         self.tables[None].translations.update(default or {})
         self.preferences = types.SimpleNamespace(language=preferences)
-        self.languages = {"french", "patchsmith_" + language}  # as the engine lists them (renpy.known_languages)
+        self.languages = {"french", "patchsmith_" + language} | {k[1] for k in dialogues or ()}  # (known_languages)
+        # {(identifier, language): text} as the engine keeps the dialogues of the translations inside the game
+        self.dialogues = {k: types.SimpleNamespace(what=t) for k, t in (dialogues or {}).items() if k[1]}
+        self.originals = {k[0]: types.SimpleNamespace(what=t) for k, t in (dialogues or {}).items() if not k[1]}
         self.files = sorted(os.listdir(os.path.join(folder, "game", "patchsmith")))
         for name in self.files:
             with open(os.path.join(folder, "game", "patchsmith", name), encoding="utf-8", newline="") as f:
@@ -360,8 +363,9 @@ class Playing:
         body = start.split("init 1999 python hide:\n")[1]
         engine = types.SimpleNamespace(
             game=types.SimpleNamespace(script=types.SimpleNamespace(translator=types.SimpleNamespace(
-                strings=self.tables, languages=self.languages))),
-            config=types.SimpleNamespace(**dict({"say_menu_text_filter": None}, **options)))
+                strings=self.tables, languages=self.languages, language_translates=self.dialogues,
+                default_translates=self.originals))),
+            config=types.SimpleNamespace(**dict({"say_menu_text_filter": None, "default_language": None}, **options)))
         self.config = engine.config
         # "python hide": globals of the store, separate locals
         exec(compile("if True:\n" + body, "start", "exec"), {"renpy": engine, "_preferences": self.preferences}, {})
@@ -389,6 +393,10 @@ class Playing:
             text = text % collections.defaultdict(str, name="Bob")
         table = self.tables[self.preferences.language].translations
         return table.get(text, table.get(re.sub(r"\{#.*?\}", "", text), text))
+
+    def say(self, identifier):  # a dialogue of the script: the one of the language, or the original
+        node = self.dialogues.get((identifier, self.preferences.language)) or self.originals[identifier]
+        return self.show(node.what, spoken=True)
 
 
 def translate(folder, dest="it", **k):
@@ -454,6 +462,27 @@ def test_strings():
           bad == 5)
     check("languages written from right to left: turned on in the game",
           "renpy.config.rtl = True" in renpy.start_script("ar") and "rtl" not in renpy.start_script("it"))
+    font, broken = renpy.OtherFont("a.ttf", "a.ttf", set(ACCENTED), {"c0-ff": ["b.ttf"]}), []
+    for dest in ("it", "ar", "he", "hi", "th", "ja", "pt-br"):
+        for other in (None, font):
+            for every in (False, True):
+                script = renpy.start_script(dest, other, every)
+                try:
+                    compile("if True:\n" + script.split("init 1999 python hide:\n")[1], "start", "exec")
+                except SyntaxError as e:
+                    broken.append((dest, bool(other), every, str(e)))
+    check("the start script is valid Python for every language, font and game %s" % broken, not broken)
+    seen = {}
+    menus = ('action Language("english")', 'action Function(renpy.change_language, "english")',
+             'action SetField(_preferences, "language", "english")', "for i in renpy.known_languages():",
+             "define config.language = persistent.language")
+    for code in menus + ('define config.language = "english"', "define config.default_language = None",
+                         'text "Language"'):
+        texts = renpy.Texts()
+        texts.code(code)
+        seen[code] = texts.language_menu
+    check("the ways of writing a language menu are recognized, and nothing else", [
+        c for c, menu in seen.items() if menu] == list(menus))
     fits = renpy.lost_codes
     check("translations with a variable or a tag lost, added or out of place are recognized", (
         not fits(HELLO, "Ciao, [player!t]! {b}Bentornato{/b}.{w} Pronto?") and fits(HELLO, "Ciao! {b}Ben{/b}.{w}")
@@ -852,6 +881,10 @@ def main(base):
     allowed = renpy.font_chars(g, found)
     pairs, refused = renpy.usable(found, {NIGHT: "Perch\u00e9 \u00e8 notte\u2026", "Run": "Corri \u2603"}, allowed,
                                   "it")
+    same = {}
+    renpy.usable(found, {NIGHT: "Notte", "Run": "Run"}, allowed, "it", same)
+    check("a text that stays the same is kept aside, for the other languages of the game", same.get("Run") == "Run"
+          and NIGHT not in same)
     check("letters missing from the game's font are replaced; a text that can't be drawn is left out", (
         allowed == set(LETTERS) and pairs == {NIGHT: "Perche' e' notte...", "{#weekday}Monday": "lunedi'"}
         and list(refused) == ["Run"]
@@ -880,6 +913,72 @@ def main(base):
     russian = game(os.path.join(base, "Russian"), "rpy", script=script, others={
         "tl/english/script.rpy": real.replace("italian", "english"), "screens.rpy": ""})
     _path, completed, outcome, _ = translate(russian)
+    text = outcomes.window(outcome)["text"]
+    check("a game that starts in one of its languages, without a menu: start it as usual, nothing to select", (
+        completed and "as usual" in outcome.reason and "language menu" not in text))
+    said = ("\u042f \u043d\u0435 \u0437\u043d\u0430\u044e, \u0433\u0434\u0435 \u043c\u044b.",
+            "\u0427\u0442\u043e \u0442\u044b \u0445\u043e\u0447\u0435\u0448\u044c "
+            "\u043e\u0442 \u043c\u0435\u043d\u044f?")
+    lines = {("a", None): said[0], ("b", None): said[1], ("c", None): "New",
+             ("a", "english"): "I don't know where we are.", ("c", "english"): "Brand new",
+             ("a", "german"): "Ich weiss nicht, wo wir sind.", ("b", "german"): "Was?"}
+    seen = Playing(russian, preferences="english", dialogues=lines, default_language="english")
+    check("...its dialogues give way to the translation, those without one stay", [seen.say(i) for i in "abc"]
+          == [it(said[0]), it(said[1]), "Brand new"] and seen.preferences.language == "english")
+    check("...in all its languages, since the player can't choose", Playing(
+        russian, preferences="german", dialogues=lines, default_language="english").say("a") == it(said[0]))
+    menu = game(os.path.join(base, "Russian with a menu"), "rpy", script=script, others={
+        "tl/english/script.rpy": real.replace("italian", "english"), "screens.rpy": (
+            'screen preferences():\n    vbox:\n        textbutton "English" action Language("english")\n')})
+    _path, completed, outcome, _ = translate(menu)
+    text = outcomes.window(outcome)["text"]
+    check("...with a language menu: the final window says which two languages give way", completed
+          and "as usual" in outcome.reason and "takes the place of Russian" in text and "and of English" in text)
+    seen = Playing(menu, preferences="english", dialogues=lines, default_language="english")
+    other = Playing(menu, preferences="german", dialogues=lines, default_language="english")
+    check("...the others stay as they are for who chooses them", seen.say("a") == it(said[0])
+          and other.say("a") == "Ich weiss nicht, wo wir sind.")
+    late = Playing(menu, preferences="english", dialogues=lines, default_language="english", defer_tl_scripts=True,
+                   language_callbacks=collections.defaultdict(list))
+    # (until then nothing goes in its table: the engine stops at a text that is already there)
+    check("...nothing in the table of a language whose scripts are still to be read",
+          not late.tables["english"].translations)
+    late.dialogues["b", "english"] = types.SimpleNamespace(what="What do you want?")  # read when it is chosen
+    for call in late.config.language_callbacks["english"]:
+        call()
+    check("...also when the engine reads its scripts later", late.say("b") == it(said[1])
+          and list(late.config.language_callbacks) == ["english"])
+    # (Ren'Py takes the language of config.default_language even if the game has no translation with that name)
+    named = game(os.path.join(base, "English by name"), "rpy", script='define config.default_language = "english"\n'
+                 + SCRIPT)
+    _path, completed, outcome, _ = translate(named)
+    seen = Playing(named, preferences="english", default_language="english")
+    late = Playing(named, preferences="english", default_language="english", defer_tl_scripts=True,
+                   language_callbacks=collections.defaultdict(list))
+    for call in late.config.language_callbacks["english"]:
+        call()
+    check("a game that starts in 'english' without a translation called so: the texts are translated", completed
+          and seen.show(NIGHT, True) == it(NIGHT) == late.show(NIGHT, True) and "as usual" in outcome.reason)
+
+    # the font of the language the game starts in is the one of the translation
+    fancy = 'translate english python:\n    gui.text_font = "%s"\n'
+    for name, font in (("fonts/Fancy.ttf", "fonts/Fancy.ttf"), ("tl/english/Fancy.ttf", "tl/english/Fancy.ttf"),
+                       ("Fancy.ttf", "tl/english/Fancy.ttf"), ("Fancy.ttf", "tl/english/fonts/Fancy.ttf")):
+        folder = game(os.path.join(base, "Font of the start", font, name), "rpy", script=script, others={
+            "tl/english/script.rpy": real.replace("italian", "english"), "screens.rpy": "",
+            "tl/english/style.rpy": fancy % name, font: ttf(LETTERS)},
+            font="".join(map(chr, range(0x400, 0x460))) + ACCENTED)
+        g = renpy.Game(folder)
+        found = renpy.read_texts(g, "it")
+        fonts = renpy._all_fonts(g)
+        check("the font of the language the game starts in counts (%s, called %s)" % (font, name),
+              renpy.font_chars(g, found) == set(LETTERS) and fonts.get(name.lower()) == set(LETTERS)
+              and renpy.usable(found, {said[0]: "Perch\u00e9"}, renpy.font_chars(g, found), "it")[0].get(said[0])
+              == "Perche'")
+    plain = game(os.path.join(base, "Russian first"), "rpy", script=script.split("\n", 1)[1], others={
+        "tl/english/script.rpy": real.replace("italian", "english"), "screens.rpy": (
+            'screen preferences():\n    vbox:\n        textbutton "English" action Language("english")\n')})
+    _path, completed, outcome, _ = translate(plain)
     text = outcomes.window(outcome)["text"]
     check("a game with a language menu: the original language to select is named, also in the final window", (
         completed and "Russian" in outcome.reason and "Russian" in text and "Italian" in outcome.reason))

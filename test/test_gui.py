@@ -1081,15 +1081,17 @@ def _trial_preflight(app, root, folder):
         app._change_translator()
         limiter.Limiter("google", log=None).blocked(429, "test")
         installs = []
-        app._install_local = lambda then=None: installs.append(then)
+        app._install_local = lambda then=None, lengths=None: installs.append(then)
         try:
             app._translate()
             pause = WINDOWS[-1]
             responses[:] = ["install_local"]
             app._translate()
             after_pause = app._chosen
+            windows = len(WINDOWS)
             app._translate()  # now the local translator is chosen, and it is not installed
-            absent = WINDOWS[-1]
+            absent = (list(started), [f[0] for f in WINDOWS[windows:]])
+            started.clear()
             # the yes to the official language (consent) translates nothing: no questions about the translator
             windows = len(WINDOWS)
             app._translate(consent=True)
@@ -1107,11 +1109,8 @@ def _trial_preflight(app, root, folder):
                                                                         "install_local") in pause[2]
                   and ("Continue anyway", "continue") in pause[2] and after_pause == "local"
                   and len(installs) == 1 and callable(installs[0]))
-        check("local translator not installed: 'Install now' before starting (or 'Continue anyway': the official "
-                  "language needs no translation), no operation",
-                  started == [] and absent[0] == "Local translator to install"
-                  and ("Install now", "install_local") in absent[2] and ("Continue anyway", "continue")
-                  in absent[2])
+        check("local translator not installed: the game is read first, with no questions about the translator",
+                  absent == (["Analysis and translation"], []))
         check("consent to the official language with the local translator to install: it starts with no questions "
                   "about the translator (no translation needed)", consent == (["Analysis and translation"], []))
     finally:
@@ -1157,20 +1156,23 @@ def _trial_preflight(app, root, folder):
 
 
 def _trial_install(app, root):
-    """The installation of the local translator requested before starting ("Install now"): after the successful test
-    sentence the operation that was waiting restarts by itself; if the test fails a dialog says so and the operation
-    does not start. Then: the check at startup waits for an open dialog to close (the operation chosen there would not
-    start, one job at a time)."""
+    """The installation of the local translator with an operation waiting for it: after the successful test sentence
+    that operation restarts by itself; if the test fails a dialog says so and the operation does not start. Then: the
+    check at startup waits for an open dialog to close (the operation chosen there would not start, one job at a
+    time)."""
     from patchsmith import backend
-    actual = ollama.download_description, ollama.install, backend.probe_local, theme.ask
+    actual = ollama.installed, ollama.model_present, ollama.install, backend.probe_local, theme.choose
+    chosen = app._model_chosen, app.local_model.get()
     redone, tests, trial_outcomes = [], [], [
         {"ok": True, "message": "ready, on the graphics card: \"Start game\" -> \"Inizia\".", "gpu": 1.0},
         {"ok": False, "message": "the translation test failed: the local translator is not responding.",
          "gpu": None}]
-    ollama.download_description = lambda selected: ["fake to download"]
+    ollama.installed, ollama.model_present = lambda: False, lambda _k: False
     ollama.install = lambda selected, log=print: True
     backend.probe_local = lambda model=None, log=print, **_k: tests.append(model) or trial_outcomes.pop(0)
-    theme.ask = lambda *_a: True
+    windows = []
+    theme.choose = lambda _g, _c, title_text, _text, buttons, kind="info": windows.append(
+        (title_text, [v for _, v in buttons])) or "4b"
     try:
         warnings = len(WARNINGS)
         app._install_local(then=lambda: redone.append("again"))
@@ -1179,16 +1181,17 @@ def _trial_install(app, root):
         app._install_local(then=lambda: redone.append("again"))
         _wait_for(app, root)
     finally:
-        ollama.download_description, ollama.install, backend.probe_local, theme.ask = actual
-    check("installation requested before starting: test sentence succeeded -> the operation restarts by itself",
-              first_result[0] == ["again"] and "Local translator installed: ready" in first_result[1]
-              and not first_result[2] and len(tests) == 2)
+        ollama.installed, ollama.model_present, ollama.install, backend.probe_local, theme.choose = actual
+    check("installation with an operation waiting: the chosen model, test sentence succeeded -> the operation "
+              "restarts by itself", first_result[0] == ["again"] and "Local translator installed: ready" in
+              first_result[1] and not first_result[2] and tests == ["4b", "4b"]
+              and windows[0][0] == "Install the local translator?" and {"4b", None} <= set(windows[0][1]))
     check("test sentence failed: dialog with the reason, the waiting operation does not start",
               redone == ["again"] and WARNINGS[-1] == "Local translator test failed"
               and "not responding" in app.state.get())
-    # already installed: "Install now" runs the waiting operation right away; preliminary checks that fail
+    # already installed: the waiting operation runs right away; preliminary checks that fail
     # (unexpected error): it starts anyway, and the log says so
-    ollama.download_description = lambda selected: []
+    ollama.installed, ollama.model_present = lambda: True, lambda _k: True
     immediate, real_cp = [], automatic.preflight_checks
     automatic.preflight_checks = lambda *_a, **_k: 1 / 0
     try:
@@ -1198,7 +1201,9 @@ def _trial_install(app, root):
             root.update()
             time.sleep(0.02)
     finally:
-        ollama.download_description, automatic.preflight_checks = actual[0], real_cp
+        (ollama.installed, ollama.model_present), automatic.preflight_checks = actual[:2], real_cp
+        app._model_chosen = chosen[0]
+        app.local_model.set(chosen[1])
     check("local translator already installed: the waiting operation starts right away; pre-start checks "
               "failed: it starts anyway, with a line in the log", immediate == ["immediately"]
               and choices == {"reuse": None}

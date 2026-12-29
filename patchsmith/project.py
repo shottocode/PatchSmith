@@ -29,7 +29,7 @@ from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_co
                interruption, language, legacy, names as game_names, progress)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
-from .backend import BackendError, _weight, _unchanged, translation_problems, clean
+from .backend import BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
 from .system import game_open
 from .text import _TOKEN, split_lines, is_readable_text, protect, reassemble_lines, restore_placeholders
 from .text import DETAIL, words_only
@@ -1132,7 +1132,7 @@ class Project:
         # right away with the right instruction, only once
         redo = [t for t in self._refused if self.is_machine(t)
                   and (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS]
-        if redo and self.recovery and self.translation_outcome is None:
+        if redo and self.recovery and self.translation_outcome is None and not isinstance(backend, NotInstalled):
             self.log("  %d translations can't be written to the game: redoing them right away with the right "
                      "instruction"
                      % len(redo))
@@ -1140,6 +1140,9 @@ class Project:
             self._counted = False  # (a few texts: the window's bar does not start again from zero)
             try:
                 failed += self.translate_texts(redo, backend, orig, dest, contexts)
+            except interruption.Interrupted as e:  # (how many are ready in the whole game, not in this round)
+                e.translated, e.total = sum(1 for t in present if t in self.memory), len(present)
+                raise
             finally:
                 self._counted = True
             self.last_failed = list(dict.fromkeys(leading + self.last_failed))
@@ -1387,6 +1390,10 @@ class Project:
         self.log(DETAIL + "  (%d characters to translate)" % sum(len(t) for t in missing))
         try:
             return self._translate_missing(missing, backend, orig, dest, contexts)
+        except interruption.Interrupted as e:  # for who offers to write what is ready into the game
+            e.new = sum(1 for t in missing if t in self.memory and self.memory[t] != before.get(t))
+            e.translated, e.total = sum(1 for t in unique if t in self.memory), len(unique)
+            raise
         finally:
             still = self._still_to_redo(redo, before, dest, redo_contexts)
             self.redone += sum(1 for t in redo if t in self._succeeded and t not in still
@@ -1772,6 +1779,8 @@ class Project:
                 failed, not_attempted = self._translate_groups(backend, groups, missing, orig, dest, contexts)
             finally:  # also with Stop or an error: what comes next has no count
                 progress.finish()
+                if self.recovery and self._counted and hasattr(backend, "remember_pace"):
+                    backend.remember_pace()  # (not in the live translator: the game keeps the graphics card busy)
             if failed and self.recovery and self.translation_outcome is None:
                 failed = self._recover(backend, failed, orig, dest, contexts)
             if failed and self.recovery:

@@ -6,7 +6,7 @@ import sys
 
 from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
                detection, scan)
-from . import ai_service, components, dotnet, legacy, project, shared_translation, ui_language as ui, xnb
+from . import ai_service, components, dotnet, legacy, project, shared_translation, system, ui_language as ui, xnb
 from .backend import BACKEND, BackendError, create_backend, default
 from .project import Project
 from .text import DETAIL, readable, slug
@@ -395,6 +395,10 @@ def cmd_gui(a):
     launch()
 
 
+# translations and downloads: the PC must not go to sleep in the middle of them
+LONG_WORKS = (cmd_auto, cmd_check, cmd_local, cmd_interface, cmd_translate, cmd_apply)
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -540,6 +544,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     ai_service.ASK = lambda info: _ask_cost(info, getattr(a, "accept_cost", False))
     try:
+        if a.fn in LONG_WORKS:
+            with system.stay_awake():
+                return a.fn(a) or 0
         return a.fn(a) or 0
     except ai_service.Declined as e:
         _log(str(e))

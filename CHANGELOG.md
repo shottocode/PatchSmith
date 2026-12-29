@@ -2,6 +2,24 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.7.1
+
+**First use**
+- PatchSmith reads the game before proposing the download of the local translator. If the game is not supported, or already has your language, nothing is downloaded.
+- The window that proposes it says how many texts the game has and, for both models, how much is downloaded, how much free space is needed and how long the translation takes.
+- While it downloads, PatchSmith shows how many GB have arrived and how many minutes are left.
+
+**Long translations**
+- The PC no longer goes to sleep while PatchSmith is translating or downloading.
+- After **Stop**, PatchSmith asks whether to put in the game the texts already translated.
+- The first estimate of the time uses the speed measured on your PC in the previous translations.
+
+**Fixed**
+- Ren'Py games that start in a language chosen by the author (another one, or their own called by name, like "english"): PatchSmith said that the game was translated, but the translation was not seen. For a game already translated, press **Reapply**.
+- Stories made with Twine were taken for ordinary web games, and their links could stop working. Now PatchSmith says that they are not supported and changes nothing.
+- Unity games: if the download of BepInEx or of another component fails, PatchSmith tries again, and then says which file to download by hand and where to put it.
+- Closing the window during an installation warned about a translation in progress, and a slow Fast model (4B) was advised to switch to itself.
+
 ## 0.7.0
 
 **New**

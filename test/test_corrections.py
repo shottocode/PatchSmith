@@ -448,13 +448,14 @@ def test_web(base, root, app):
               and not f.top.winfo_exists())
     # and the model choice in the interface: Quality chosen, then the installation with the re-translation after
     then, real_install_local = [], app._install_local
-    app._install_local = lambda then=None: install.append(then)
+    only = []
+    app._install_local = lambda then=None, only_=only, **k: (install.append(then), only_.append(k.get("only")))
     try:
         app._install_12b_and_retranslate()
     finally:
         app._install_local = real_install_local
     check("... the local translator with the Quality model chosen, and the re-translation after the installation",
-              app._chosen == "local" and app._model_key() == "12b" and callable(install[-1]))
+              app._chosen == "local" and app._model_key() == "12b" and callable(install[-1]) and only == ["12b"])
 
     # from the end dialogs: "Fix translations" opens the right list; "Show remaining" offers it
     app._action("fix", outcome.Outcome("PARTIAL", written=True, extra={"hand_fixes_discarded": 1}))

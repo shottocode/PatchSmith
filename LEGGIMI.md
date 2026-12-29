@@ -1,10 +1,10 @@
-# PatchSmith (v0.7.0)
+# PatchSmith (v0.7.1)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.7.0 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.0/PatchSmith-0.7.0-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.7.1 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.1/PatchSmith-0.7.1-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -22,7 +22,7 @@ Solo per Windows. L'interfaccia è in italiano, inglese, spagnolo, portoghese br
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.7.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.0/PatchSmith-0.7.0-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.7.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.1/PatchSmith-0.7.1-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**.
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.
@@ -51,6 +51,7 @@ Dal sorgente serve **Python 3.10+** con Tkinter (nessun'altra libreria): avvia `
 | Godot 3 e 4 | **Supportato** (4.0-4.8 e, **nuovo**, 3.0-3.6), pacchetto dei dati in un `.pck` o dentro l'eseguibile, senza toccare i file del gioco (`override.cfg` e un piccolo script). Con le tabelle delle traduzioni (**nuovo**: anche file `.po` e `.mo`) o senza: i testi si leggono dalle scene e dagli script del gioco. Provato su You Know The Drill, Digseum (entrambi Godot 4) |
 | Electron / NW.js / HTML5 | **Supportato**: dati JSON e menu. Provato su Sudoku Mansion |
 | Giochi web chiusi in un unico archivio (`app.asar`, `package.nw`, o dentro il programma di NW.js) | **Supportati (nuovo)**: come gli altri giochi web e RPG Maker MV/MZ, senza spacchettarli. Se il gioco controlla il suo archivio o il programma è firmato, PatchSmith lo dice e non cambia niente |
+| Storie fatte con Twine | Non supportate: i collegamenti fra i passaggi sono scritti dentro i testi, e traducendoli si romperebbero. PatchSmith lo dice e non cambia niente |
 | Giochi web con i file cifrati (es. GemShell) | **Tradotti mentre giochi**, se il gioco ha un `preload.js` leggibile. Il file cifrato non si apre mai. Provato su Now That's a Big Dragon |
 | RPG Maker MV e MZ | **Supportato**: dialoghi, scelte, menu, oggetti e abilità, nei file dei dati del gioco; **nuovo**: anche i testi mostrati dai plugin. Script e nomi che i plugin cercano restano come sono |
 | RPG Maker XP, VX e VX Ace | **Supportato (nuovo)**: dialoghi, scelte, menu, oggetti e abilità, nei file dei dati del gioco. Gli script, tranne le parole dei menu del motore, restano come sono. I giochi chiusi in un archivio cifrato (`.rgssad`, `.rgss2a`, `.rgss3a`) non vengono aperti |
@@ -70,7 +71,7 @@ La traduzione automatica non ha contesto: la qualità è quella di una traduzion
 
 | Traduttore | Cosa serve | Limite |
 |---|---|---|
-| **Traduttore locale** (predefinito, consigliato) | Un'installazione una tantum, dopo il tuo sì: Ollama e un modello TranslateGemma di Google (4B: 3,3 GB; 12B: 8,1 GB). Meglio con una scheda video: provato con NVIDIA; dovrebbero funzionare anche le schede AMD e Intel, ma non sono ancora state provate. Gira sul tuo PC e funziona anche senza internet | **Nessuno** |
+| **Traduttore locale** (predefinito, consigliato) | Un'installazione una tantum, dopo il tuo sì: Ollama e un modello TranslateGemma di Google (4B: 4,8 GB in tutto; 12B: 9,6 GB). PatchSmith prima legge il gioco, poi dice quanto ci mette ogni modello. Meglio con una scheda video: provato con NVIDIA; dovrebbero funzionare anche le schede AMD e Intel, ma non sono ancora state provate. Gira sul tuo PC e funziona anche senza internet | **Nessuno** |
 | **DeepL** | La tua chiave gratuita "DeepL API Free" (deepl.com/pro-api); **Verifica** la prova subito | 500.000 caratteri al mese |
 | **Servizio IA** | La tua chiave di OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Mistral, OpenRouter o di un altro servizio compatibile con OpenAI; nessuna chiave per LM Studio sul tuo PC. Scegli il modello con **Elenca modelli**; **Verifica** lo prova | **Non è gratis:** il servizio si paga sul tuo account. PatchSmith ti dice quanto sta per mandare e parte solo dopo il tuo sì |
 | **MyMemory** | Niente; la tua email (facoltativa) alza il limite | 5.000 caratteri al giorno, 50.000 con l'email |

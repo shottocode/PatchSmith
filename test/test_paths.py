@@ -366,7 +366,7 @@ def unexpected_path(app, root, base):
               % (end[1], buttons(end)), end[1] in ("Translation interrupted", "Translation partially installed")
               and is_clear(end) and "use_local" in buttons(end))
 
-    # local translator not installed: "Continue anyway" -> "Translator not ready" with "Install"; once installed
+    # local translator not installed: the game is read, then the proposal with its texts and the times; once installed
     # (fake) -> the translation starts again on its own
     app.translator.set(gui.TRANSLATORS["local"])
     app._change_translator()
@@ -375,29 +375,26 @@ def unexpected_path(app, root, base):
     fake_web_game.create(fourth)
     originals = fingerprints(fourth)
     app.folder.set(fourth)
-    ANSWERS["Local translator to install"] = ["continue"]
     n = len(WINDOWS)
     app._translate()
     wait_for(app, root)
-    absent = latest("Local translator to install", src_lang=n)
     end = latest(src_lang=n)
-    check("local translator not installed: 'Install now' before starting; 'Continue anyway' -> '%s' with "
-              "'Install the local translator', game not touched" % end[1],
-              absent[1] and "install_local" in buttons(absent) and is_clear(absent)
-              and end[1] == "Translator not ready" and "install_local" in buttons(end) and is_clear(end)
+    check("local translator not installed: the game is read, one dialog (%s) with its texts, the two models and "
+              "'Cancel', game not touched" % end[1], len(WINDOWS) == n + 1
+              and end[1] == "Install the local translator?"
+              and re.search(r"The game has \d+ texts to translate", end[2])
+              and buttons(end) == ["4b", "12b", None] and end[2].count("for this game") == 2
               and fingerprints(fourth) == originals)
-    actual = ollama.download_description, ollama.install, backend.probe_local
+    actual = ollama.install, backend.probe_local
 
     def install(selected, log=print):
         STATE["local"] = "ready"
         return True
 
-    ollama.download_description = lambda selected: ["Ollama (fake)", "Fast model (fake)"]
     ollama.install = install
     backend.probe_local = lambda model=None, log=print, **_k: {
         "ok": True, "message": "ready, on the graphics card: \"Start game\" -> \"Inizia\".", "gpu": 1.0}
-    ANSWERS["Install the local translator?"] = True
-    ANSWERS["Local translator to install"] = ["install_local"]
+    ANSWERS["Install the local translator?"] = "4b"
     try:
         STATE["local"] = "not installed"
         n = len(WINDOWS)
@@ -405,10 +402,10 @@ def unexpected_path(app, root, base):
         wait_for(app, root)  # the installation
         wait_for(app, root)  # and then the translation that was waiting
     finally:
-        ollama.download_description, ollama.install, backend.probe_local = actual
+        ollama.install, backend.probe_local = actual
         STATE["local"] = "ready"
     end = latest(src_lang=n)
-    check("'Install now' before starting: installs (fake), test sentence, then translates on its own ('%s')"
+    check("the model chosen there: installs (fake), test sentence, then translates on its own ('%s')"
               % end[1], end[1] == "Translation installed")
 
     # a text left untranslated (the translator never translates it): "Show remaining" and "Fix translations"

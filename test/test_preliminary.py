@@ -201,27 +201,19 @@ def test_checks(base):
               and "local translator" in pause.message and ready_text and ready_text.action == "use_local"
               and "TRANSLATOR_PAUSED" not in reapply and "TRANSLATOR_PAUSED" not in deepl)
 
-    # local translator chosen but not installed
-    absent = by_code(automatic.preflight_checks(game, "local", "translate", language.AUTO, "it"),
-                         "LOCAL_MISSING")
-    ollama.state = lambda: "ready"
-    try:
-        is_ready = codes(automatic.preflight_checks(game, "local", "translate", language.AUTO, "it"))
-    finally:
-        ollama.state = real_state
-    check("local translator not installed: 'Install now' before starting; installed: no warning",
-              absent and absent.action == "install_local" and "LOCAL_MISSING" not in is_ready
-              and "continue without" in absent.message)
-    # "Continue anyway" without a translator: the game is analyzed, but it stops before changing it (the official
-    # language, if there is one, is activated without a translator)
+    # local translator chosen but not installed: the game is analyzed all the same, and it stops before changing it (the
+    # official language, if there is one, is activated without a translator)
+    check("local translator not installed: no question before the game has been read",
+              automatic.preflight_checks(game, "local", "translate", language.AUTO, "it") == [])
     fingerprints = {n: open(os.path.join(r, n), "rb").read() for r, _d, f in os.walk(game) for n in f}
     try:
         automatic.analyze_and_translate(game, "auto", "it", "local", silent)
         error = None
     except backend.BackendError as e:
         error = e
-    check("continuing without the local translator: 'translator not ready' error before touching the game",
-              error is not None and getattr(error, "code", None) == "TRANSLATOR_MISSING"
+    check("without the local translator: 'translator not ready' error before touching the game, with how many texts "
+              "there are to translate (%d)" % len(getattr(error, "texts", ())),
+              error is not None and getattr(error, "code", None) == "TRANSLATOR_MISSING" and len(error.texts) > 1
               and {n: open(os.path.join(r, n), "rb").read() for r, _d, f in os.walk(game) for n in f} == fingerprints)
 
 

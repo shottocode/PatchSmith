@@ -1408,9 +1408,9 @@ def whole_game_tables(folder, texts):
     return info["backend"] == "il2cpp" and (info["architecture"] != "x64" or il2cpp_problem(info) is not None)
 
 
-def _packages(info, log):
+def _packages(info, log, **options):
     names = package_names(info)
-    return names, [components.obtain(n, log) for n in names]
+    return names, [components.obtain(n, log, **options) for n in names]
 
 
 def _check_anticheat(folder):
@@ -1422,14 +1422,9 @@ def _check_anticheat(folder):
                           % ", ".join(names), "ANTICHEAT")
 
 
-def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local=None):
-    """Installs (or updates the configuration of) BepInEx + XUnity. local: game profile path, to have the new
-    sentences while playing translated by PatchSmith's translator (if the plugin compiles); False: by XUnity with
-    Google; None: leaves it as it is (at first Google, or none if Google is paused).
-
-    Returns the game language used (e.g. 'en') if it is ready, False if no translation is needed."""
-    folder = os.path.abspath(folder)
-    info = analyze(folder)
+def check(folder, info, src_lang, a, log=print, anticheat=False):
+    """What install verifies before it downloads or writes anything: UnityError if this game cannot have XUnity.
+    Returns the game's language (detected, if it is to be detected), or False if there is nothing to translate."""
     if anticheat:
         raise UnityError("This game has an anti-cheat system: I don't install a mod loader (which could lead to a "
                          "ban).", "ANTICHEAT")
@@ -1460,6 +1455,28 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
         log("  The game is already in %s: nothing to translate." % language.already_label(src_lang, a))
         return False
     log(DETAIL + "  Unity %s, %s, %s" % (info["unity_version"] or "?", info["backend"], info["architecture"]))
+    if not manifest_present(folder):
+        _refuse_other_mods(info)
+    return src_lang
+
+
+def _refuse_other_mods(info):
+    if info["conflicts"]:
+        raise UnityError("There's already a mod loader in the game (%s): I'm not installing it to avoid breaking the "
+                         "existing mods." % ", ".join(info["conflicts"]))
+
+
+def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local=None):
+    """Installs (or updates the configuration of) BepInEx + XUnity. local: game profile path, to have the new
+    sentences while playing translated by PatchSmith's translator (if the plugin compiles); False: by XUnity with
+    Google; None: leaves it as it is (at first Google, or none if Google is paused).
+
+    Returns the game language used (e.g. 'en') if it is ready, False if no translation is needed."""
+    folder = os.path.abspath(folder)
+    info = analyze(folder)
+    src_lang = check(folder, info, src_lang, a, log, anticheat)
+    if not src_lang:
+        return False
 
     if manifest_present(folder):
         manifest = read_manifest(folder)
@@ -1470,7 +1487,7 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
         old = to_renew(folder, manifest, info)
         if old:
             try:
-                _packages(info, log)  # downloaded and checked before removing the ones in the game
+                _packages(info, log, attempts=1)  # downloaded and checked before removing the ones in the game
             except components.ComponentError as e:  # (e.g. without internet: "Reapply" must work all the same)
                 log("  ! The newer BepInEx can't be downloaded now (%s): the one in the game stays" % e)
                 old = None
@@ -1479,10 +1496,7 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
         log("  A newer BepInEx is needed here (%s -> %s): replacing it" % old)
         uninstall(folder, profile_name, log)
         info = analyze(folder)
-
-    if info["conflicts"]:
-        raise UnityError("There's already a mod loader in the game (%s): I'm not installing it to avoid breaking the "
-                         "existing mods." % ", ".join(info["conflicts"]))
+        _refuse_other_mods(info)
 
     (bepinex_name, xunity_name), packages = _packages(info, log)
     entries = {}
@@ -1589,7 +1603,7 @@ def _renew_xunity(folder, manifest, info, log, download):
             if hashlib.sha256(contents[rel]).hexdigest() != fingerprint:
                 return False
     try:
-        entries = _package_entries(components.obtain(name, log), folder)
+        entries = _package_entries(components.obtain(name, log, attempts=1), folder)
     except components.ComponentError as e:  # (e.g. without internet)
         log("  ! The newer XUnity.AutoTranslator can't be downloaded now (%s): the one in the game stays" % e)
         return False

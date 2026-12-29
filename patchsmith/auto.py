@@ -17,7 +17,7 @@ from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapt
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
                configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts
-from .backend import create_backend
+from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
                       untranslated)
@@ -63,6 +63,8 @@ REASON_CONSOLE = ("It's a game made for %s, run on the PC by an emulator or a po
                   "formats, not in those of a PC engine, and PatchSmith cannot translate them. If you have the disc, "
                   "check whether the version of another region already has your language, or look for a fan "
                   "translation patch.")
+REASON_TWINE = ("The game is a story made with Twine (%s): the links between its passages are written inside the texts "
+                "themselves, and translating them would leave links that lead nowhere.")
 REASON_RPGMAKER_OLD = ("The game was made with RPG Maker 2000 or 2003, which keep their texts in another format: "
                        "PatchSmith translates the games made with RPG Maker XP, VX, VX Ace, MV and MZ.")
 REASON_RPGMAKER_ENCRYPTED = ("The game's files are encrypted in one archive (%s), an option of RPG Maker that its "
@@ -492,7 +494,7 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
         _mark(outcome, "NOTHING_TO_DO", _reason_already_in(src_lang, a), engine="unreal")
         return False
     project = Project(profile_path, log, test=(backend == "fake"))
-    failed = project.translate_texts(texts, create_backend(backend, log), src_lang, a) if network else 0
+    failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
     refused = {}
     n = adapter_unreal.install(folder, a, profile["name"], project.memory, log, refused=refused)
@@ -561,7 +563,7 @@ def xna_full(profile_path, log=print, network=True, backend="google", outcome=No
               actions=["choose_language", "translate_anyway"])
         return False
     project = Project(profile_path, log, test=(backend == "fake"))
-    failed = project.translate_texts(texts, create_backend(backend, log), src_lang, a) if network else 0
+    failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
     n = adapter_xna.install(folder, src_lang, a, profile["name"], project.memory, log)
     _write_outcome(outcome, project, texts, bool(n), "xna")
@@ -754,7 +756,7 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
     project = Project(profile_path, log, test=test)
     failed = 0
     if network:
-        translator = create_backend(backend, log)
+        translator = _translator(backend, log)
         if not test and backend not in ("none", profile.get("backend")):
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
@@ -883,7 +885,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     project = Project(profile_path, log, test=test)
     failed = 0
     if network:
-        translator = create_backend(backend, log)
+        translator = _translator(backend, log)
         if not test and backend not in ("none", profile.get("backend")):
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
@@ -906,7 +908,8 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         allowed = allowed | other.chars
         log("  The game's fonts lack some letters of the translation: they are drawn with another font (%s)" % (
             other.file or other.name))
-    pairs, refused = adapter_renpy.usable(found, translations, allowed, a)
+    same = {}
+    pairs, refused = adapter_renpy.usable(found, translations, allowed, a, same)
     # translations the game could not show: into problemi.json as for the other engines (redone the next time)
     project._refused = {t: {"reason": why, "file": adapter_renpy.FOLDER, "do_not_use": missing}
                         for t, (why, missing) in refused.items()}
@@ -916,26 +919,30 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         log("  There are no translations to add to the game yet.")
         _write_outcome(outcome, project, texts, False, "renpy")
         return False
-    adapter_renpy.install(game, pairs, a, log, other)
+    others = game.languages()
+    adapter_renpy.install(game, dict(same, **pairs) if others else pairs, a, log, other, every=not found.language_menu)
     if len(refused) == 1:
         log("  One translation was left out because the game could not show it (%r: %s)" % (
             next(iter(refused))[:50], next(iter(refused.values()))[0]))
     elif refused:
         log("  %d translations were left out because the game could not show them (e.g. %r: %s)" % (
             len(refused), next(iter(refused))[:50], next(iter(refused.values()))[0]))
-    # a game with a language menu may start in another language (config.default_language): the original one has a name
-    others = game.languages()
-    done = "In the game, the language to select is the original one (%s): its texts appear in %s." % (
-        language.label(src_lang), language.label(a)) if others \
-        else "Start the game as usual: the texts appear in %s." % language.label(a)
+    # a game with a language menu may start in another language (config.default_language), which gives way to the
+    # translation as the original one does (see adapter_renpy.START_SCRIPT_WORDS)
+    start = found.start if found.language_menu else None
+    done = "Start the game as usual: the texts appear in %s." % language.label(a) if start or not found.language_menu \
+        or not others else "In the game, the language to select is the original one (%s): its texts appear in %s." % (
+            language.label(src_lang), language.label(a))
     missing = _reason_renpy_missing(game, found)
     for r in missing:
         log("  ! " + r)
     if outcome is not None:
         _write_outcome(outcome, project, texts, True, "renpy", reason=done)
         e = outcome["outcome"]
-        if others:
+        if others and found.language_menu:
             e.extra["original_language"] = language.label(src_lang)
+            if start in others:
+                e.extra["start_language"] = language.label(others[start]) if others[start] else start
         if refused:
             e.extra["discarded"] = len(refused)
         if e.code == "OK" and (refused or missing):
@@ -1042,7 +1049,7 @@ def gettext_full(profile_path, log=print, network=True, backend="google", outcom
         raise adapter_gettext.GettextError("The game's text catalogues are no longer there: press \"Analyze and "
                                            "translate\" to look for its texts again.")
     if network:
-        translator = create_backend(backend, log)
+        translator = _translator(backend, log)
         if not test and backend not in ("none", profile.get("backend")):
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
@@ -2019,6 +2026,14 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
         log("  " + REASON_CONSOLE % console)
         return None, _mark(outcome, "NOT_SUPPORTED", REASON_CONSOLE % console, engine="console",
                            actions=["create_report"])
+    if web or not outcome.get("main_engine"):  # before looking for texts: the page of a story has the look of a menu
+        pages = [p for p in outcome["web_roots"] if packed_in or "!/" not in p] or None
+        story = detection.twine_page(packed_in.folder if packed_in else folder, pages)
+        if story:
+            log("  " + REASON_TWINE % story.split("/")[-1])
+            return None, _mark(outcome, "NOT_SUPPORTED", REASON_TWINE % story.split("/")[-1], engine="web",
+                               # (translated by a version that did not recognize them)
+                               actions=(["restore"] if installed_translation(folder) else []) + ["create_report"])
     if not web and not _translated_files(existing):
         result = _prepare_gettext(folder, existing, origin, dest_lang, outcome, log, backend, translate_anyway)
         if result is not None:
@@ -2137,8 +2152,10 @@ def _prepare_web_live(folder, existing, origin, dest_lang, backend, log):
         profile = _read_profile(existing)
         if profile.get("file"):  # (e.g. files of a Steam emulator translated by mistake before): no longer used
             log(DETAIL + "  Removed from profile: %s" % ", ".join(f["path"] for f in profile["file"]))
+        # (the player's choice stays until the question at the end, which may not come: translator to install, Stop)
         profile.update({"engine": "web-live", "file": [], "source_language": origin, "target_language": dest_lang,
-                        "backend": backend, "live": "service"})
+                        "backend": backend,
+                        "live": profile.get("live") if profile.get("live") in LIVE_CHOICES else "service"})
         path = existing
     else:
         name = name_for_folder(folder)
@@ -2219,9 +2236,13 @@ def web_live_full(profile_path, log=print, network=True, backend="google", outco
         scan.save_json(profile_path, profile)
     project = Project(profile_path, log, test=backend == "fake")
     outside = project.glossary_texts() if network and backend else []
-    if outside:  # the user's glossary has changed since they were translated
-        project.translate_texts(outside, create_backend(backend, log), src_lang, a)
     active = profile.get("live") != "none"
+    if outside or (network and backend == "local"):
+        translator = _translator(backend, log)
+        if outside:  # the user's glossary has changed since they were translated
+            project.translate_texts(outside, translator, src_lang, a)
+        if isinstance(translator, NotInstalled):  # (the sentences while playing need it: nothing goes into the game)
+            translator.confirm(profile["name"], [])
     n = adapter_web_live.install(folder, profile_path, profile["name"], src_lang, a, project.memory, log,
                                   active=active)
     from . import xunity_service
@@ -2231,6 +2252,17 @@ def web_live_full(profile_path, log=print, network=True, backend="google", outco
     _mark(outcome, "OK", REASON_WEB_LIVE, engine="web", written=True, translated_items=n, live=live,
            actions=["install_local"] if live == "none" else [])
     return True
+
+
+def _translator(name, log):
+    """The translator for the texts of a game. The local one, if it is still to be installed, does not stop the work
+    here: it stops at the first text to translate, when it is known how many they are (backend.NotInstalled)."""
+    try:
+        return create_backend(name, log)
+    except BackendError as e:
+        if name != "local" or e.code != "TRANSLATOR_MISSING":
+            raise
+        return NotInstalled(e, log)
 
 
 def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google", log=print,
@@ -2326,7 +2358,7 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
     if backend == "fake":
         log("  (offline test: fake translations go into a separate memory)")
     p = Project(path, log, test=(backend == "fake"))
-    completed = p.translate(create_backend(backend, log))
+    completed = p.translate(_translator(backend, log))
     if p.profile.get("texts_left_in") and completed:
         log("Partly done. " + _left_in_note(p.profile["texts_left_in"]))
     else:
@@ -2716,7 +2748,6 @@ def start_over(folder, log=print, test=False, backend=None):
     (not installed, missing key) or is paused, BackendError before touching anything (otherwise the game would be left
     without a translation). Returns the folder of the copy (None if there was nothing to set aside)."""
     from . import corrections
-    from .backend import BackendError
     from .project import problems_path
     path = find_profile(folder)
     if not path:
@@ -2821,7 +2852,16 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
     backend = "google" if backend in (None, "xunity-google") else backend
     test = backend == "fake"
     from . import corrections
-    translator = create_backend(backend, log) if network else None  # before installing: missing key = no changes
+    translator = _translator(backend, log) if network else None  # before installing: missing key = no changes
+    if isinstance(translator, NotInstalled):  # nothing goes into the game until there is a translator
+        origin = adapter_unity.check(folder, adapter_unity.analyze(folder), profile["source_language"], a, log,
+                                     anticheat)
+        if not origin:
+            _mark(outcome, "NOTHING_TO_DO", _reason_already_in(profile["source_language"], a), engine="unity")
+            return False
+        texts = adapter_unity.extract_texts(folder, adapter_unity.analyze(folder), origin, log)
+        Project(profile_path, log, test=test).translate_texts(texts, translator, origin, a)
+        translator.confirm(profile["name"], [])  # (all already translated: the sentences while playing need it)
     interruption.check()
     # the translator started by the game reads the profile
     if network and not test and backend not in ("none", profile.get("backend")):
@@ -3133,8 +3173,7 @@ def memory_file(folder, dest_lang=None):
 
 # a problem found before a long operation: code, message for the player, proposed action, data
 Preflight = collections.namedtuple("Preflight", "code message action data")
-PREFLIGHT_CODES = ("GAME_OPEN", "LANGUAGE", "READ_ONLY", "DISK_SPACE", "TRANSLATOR_PAUSED", "LOCAL_MISSING",
-                      "SAME_GAME")
+PREFLIGHT_CODES = ("GAME_OPEN", "LANGUAGE", "READ_ONLY", "DISK_SPACE", "TRANSLATOR_PAUSED", "SAME_GAME")
 GAME_SPACE = 500 * 1024 * 1024  # free on the game's disk to translate or reapply (backups, BepInEx, pak...)
 DATA_SPACE = 100 * 1024 * 1024  # free on the disk of PatchSmith's data (translation memory, game profiles, logs)
 _WHAT = {"translate": "translate it", "reapply": "reapply the translations", "restore": "restore the original files"}
@@ -3228,11 +3267,9 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
       data;
     - TRANSLATOR_PAUSED (translate only; 'use_local' or 'install_local'): the chosen online translator is paused
       after a block (Limiter.pause);
-    - LOCAL_MISSING (translate only; 'install_local', or continue: the official language does not need translating,
-      and without a translator Analyze and translate stops before modifying the game): the local translator is
-      chosen, but it is not installed;
     - SAME_GAME (translate only, folder without a game profile; 'reuse'): the same game is already translated in
       another folder (copied, moved, reinstalled); data: what same_games says.
+    The local translator still to be installed is not one of them: the game is read first (see _translator).
     Reads only, except for a test file written and removed right away in the game folder. With the test translator
     ('fake') no translator checks."""
     folder = os.path.abspath(folder)
@@ -3305,15 +3342,6 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
                              "without internet. Do you want to install it?",
                         NAMES[backend]),
                     "use_local" if local_ready else "install_local", {"translator": backend}))
-        elif backend == "local" and not local_ready:
-            output.append(Preflight(
-                "LOCAL_MISSING", "You chose the local translator, but it isn't installed yet: it's downloaded only "
-                                  "once (a few GB: I'll tell you first what it downloads) and then it translates with "
-                                  "no limits, no blocks and even without internet.\n\nIf you prefer to use an online "
-                                  'translator, choose one from the "Translator" menu. If you continue without '
-                                  "installing it, I will still analyze the game: if it already has an official "
-                                  "translation, I will simply use that, otherwise I will stop before making any "
-                                  "changes.", "install_local", {}))
     if operation == "translate" and not path:
         try:
             similar = same_games(folder, a, test=backend == "fake")

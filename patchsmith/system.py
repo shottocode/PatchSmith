@@ -1,4 +1,6 @@
-"""Common system functions: running processes (so as not to touch the files of an open game), the HTTPS connections."""
+"""Common system functions: running processes (so as not to touch the files of an open game), the HTTPS connections, the
+PC kept awake during a long work."""
+import contextlib
 import ctypes
 import functools
 import os
@@ -20,6 +22,29 @@ def https_context():
     context = ssl.create_default_context()
     context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
     return context
+
+
+def _keep_awake(active):
+    """Asks Windows not to go to sleep by itself (or takes the request back). It is of the thread that makes it."""
+    if sys.platform.startswith("win"):
+        continuous, system_required = 0x80000000, 0x00000001  # ES_CONTINUOUS, ES_SYSTEM_REQUIRED
+        try:
+            ctypes.WinDLL("kernel32").SetThreadExecutionState(
+                ctypes.c_uint32(continuous | (system_required if active else 0)))
+        except (OSError, AttributeError):  # (not essential: the work goes on all the same)
+            pass
+
+
+@contextlib.contextmanager
+def stay_awake():
+    """While it lasts, the PC does not go to sleep for lack of activity: a translation or a download can take hours
+    with nobody touching the mouse. The screen can still turn off, and who chooses "Sleep" or closes the lid is
+    obeyed: the work resumes from the saved translations."""
+    _keep_awake(True)
+    try:
+        yield
+    finally:
+        _keep_awake(False)
 
 
 def _running():

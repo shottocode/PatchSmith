@@ -239,7 +239,10 @@ def _how_to_see_it(e):
     original = e.extra.get("original_language")  # (Ren'Py: the game has a language menu, and may start in another one)
     # (GameMaker with the texts in its code: there are no files of a language, nor one to select)
     text = HOW_TO_SEE_IT.get(None if e.extra.get("in_code") else e.engine, HOW_TO_SEE_IT[None])
-    if original:
+    if original and e.extra.get("start_language"):  # (it gives way too, see adapter_renpy.START_SCRIPT_WORDS)
+        text += ("\n\nIn the game's language menu, the translation takes the place of %s and of %s." % (
+            original, e.extra["start_language"]))
+    elif original:
         text += ("\n\nIn the game's language menu, the language to select is the original one (%s): its texts are now "
                  "translated." % original)
     return text
@@ -467,6 +470,10 @@ def _restore_text(e):
     return lines
 
 
+STILL_IN_THE_GAME = ('PatchSmith\'s translation is still in the game: press "Restore originals" to remove it before '
+                     "you play.")
+
+
 def _problem_text(e, op, other=True):
     """Nothing (or not everything) was written: the reason and the next step."""
     reason = e.reason
@@ -479,13 +486,14 @@ def _problem_text(e, op, other=True):
         else:
             lines.append("I haven't made any changes to the game. If you'd like, create a report to send to the "
                          "PatchSmith developers.")
+            if "restore" in e.actions and e.engine != "unity":  # (Unity: the reason already says it)
+                lines.append(STILL_IN_THE_GAME)
         return lines
     lines = [reason] if reason else []
     if e.code == "ANTICHEAT":
         lines.append("Just to be safe, I haven't made any changes.")
         if "restore" in e.actions:
-            lines.append('PatchSmith\'s translation is still in the game: press "Restore originals" to remove it '
-                         "before you play.")
+            lines.append(STILL_IN_THE_GAME)
     elif e.code == "GAME_OPEN" and "reapply" in e.actions:
         lines.append('Close the game and press "Reapply": the translations are already done, no need to translate them '
                      "again.")

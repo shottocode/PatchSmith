@@ -66,6 +66,32 @@ class NoTranslator(Backend):
         raise BackendError(self.pause(), "TRANSLATOR_MISSING")
 
 
+class NotInstalled(Backend):
+    """The local translator, still to be installed. The game is read all the same and the translations already saved
+    are used; the work stops at the first text to translate (Project._translate_missing asks confirm), before the game
+    is changed. So whoever has to download a few GB knows first that the game can be translated and how long it takes:
+    error.texts are the lengths of the texts to translate."""
+
+    name = "local"
+    limited = False
+
+    def __init__(self, error, log=print):
+        self.error, self.log = error, log
+
+    def confirm(self, _game, missing):
+        from . import ollama
+        self.error.texts = [len(t) for t in missing]
+        if missing:
+            self.log("  To translate %d texts: %s with the Quality model (12B), %s with the Fast one (4B). (Times "
+                     "measured with a graphics card with 8 GB of memory.)" % (
+                         len(missing), *(progress.duration(ollama.expected_seconds(k, self.error.texts))
+                                         for k in ("12b", "4b"))))
+        raise self.error
+
+    def translate_lines(self, lines, origin, dest_lang):
+        raise self.error
+
+
 # invisible characters that Google sometimes inserts (e.g."​​gli"): in games they can show up
 # as little squares or, in XNA, make the game crash
 _INVISIBLE = dict.fromkeys(map(ord, "​⁠﻿"))
@@ -899,6 +925,7 @@ class Local(Backend):
         self._ready = False
         self.token, self.seconds, self.lines_done = 0, 0.0, 0
         self.lines_elapsed = 0.0  # real seconds spent translating (without startup): for the estimate
+        self.units_done = 0.0  # ...and the work done in them (ollama.units)
         self._warned_slow = False
         # lines translated together: with PatchSmith's server as many as the model on the graphics card can handle;
         # with a server given from outside (tests) one at a time, unless told otherwise
@@ -916,13 +943,11 @@ class Local(Backend):
 
     def estimate(self, chars_per_request):
         """Expected seconds: startup (detection of the graphics card and loading of the model) plus the texts, at the
-        pace measured on this PC after the first lines (before that: the one from the tests on an RTX 3060 Ti 8 GB)."""
+        pace measured on this PC: with the first lines or, before them, in the last translation (see ollama.pace)."""
         from . import ollama
-        per_text = ollama.MODELS[self.key]["seconds_per_text"]
         if self.lines_done >= 10:
-            per_text = self.lines_elapsed / self.lines_done
-        startup = 0 if self._ready else ollama.MODELS[self.key]["startup_seconds"]  # graphics card + model
-        return startup + sum(per_text * (0.5 + c / 80) for c in chars_per_request)
+            return self.lines_elapsed / self.units_done * sum(ollama.units(c) for c in chars_per_request)
+        return ollama.expected_seconds(self.key, chars_per_request, ready=self._ready)
 
     def _ensure_server(self):
         from . import ollama
@@ -1220,7 +1245,9 @@ class Local(Backend):
         return output
 
     def _line_done(self, line):
+        from . import ollama
         self.lines_done += 1
+        self.units_done += ollama.units(len(line))
         if progress.current():
             progress.current().line(line)
         if self.lines_done == 20 and self.seconds > 0 and not self._warned_slow:
@@ -1229,7 +1256,16 @@ class Local(Backend):
             self.log(DETAIL + "    Local translator: %.0f tokens per second%s" % (
                 per_second, ", %d lines together" % self.parallel if self.parallel > 1 else ""))
             if per_second < 6:
-                self.log("    ! It's slow: if the game is open, close it; otherwise try the Fast model (4B).")
+                self.log("    ! It's slow: if the game is open, close it; otherwise try the Fast model (4B)."
+                         if self.key != "4b" else
+                         "    ! It's slow: if the game is open, close it. The translations are saved as they are done: "
+                         "you can press Stop at any time and resume later.")
+
+    def remember_pace(self):
+        """At the end of a translation: its pace, for the times said before the next ones."""
+        from . import ollama
+        if self.lines_done >= 50:
+            ollama.remember_pace(self.key, self.lines_elapsed / self.units_done)
 
     def close(self):
         """Frees the graphics card and closes the server (if this translator started it)."""

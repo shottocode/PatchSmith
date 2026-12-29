@@ -11,8 +11,10 @@ is in %LOCALAPPDATA%\\PatchSmith\\local-translator.json: another copy of PatchSm
 extracted in another folder) uses the same one instead of downloading the gigabytes again (see folder).
 """
 import ctypes
+import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,7 +26,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from . import interruption
+from . import interruption, progress
 from .system import https_context
 
 VERSION = "0.40.4"
@@ -47,7 +49,8 @@ class LocalError(Exception):
 
 
 # where the local translator was installed, for the other copies of PatchSmith on this PC (and the next versions,
-# extracted in another folder): %LOCALAPPDATA%\PatchSmith\local-translator.json, {"folder": ...}
+# extracted in another folder): %LOCALAPPDATA%\PatchSmith\local-translator.json, {"folder": ...,
+# "pace": {model: seconds for a line}}
 REMEMBERED = ("PatchSmith", "local-translator.json")
 
 
@@ -88,30 +91,64 @@ def _remembered_path():
     return os.path.join(base, *REMEMBERED) if base else None
 
 
-def _remembered():
+def _read_remembered():
+    path = _remembered_path()
+    try:
+        with open(path or "", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_remembered(**changes):
     path = _remembered_path()
     if not path:
-        return None
+        return
     try:
-        with open(path, encoding="utf-8") as f:
-            value_ = json.load(f).get("folder")
-    except (OSError, ValueError, AttributeError):
-        return None
+        data = dict(_read_remembered(), **changes)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temp_file = path + ".tmp"
+        with open(temp_file, "w", encoding="utf-8") as out:
+            json.dump(data, out)
+        os.replace(temp_file, path)
+    except OSError:  # (not essential: this copy works anyway)
+        pass
+
+
+def _remembered():
+    value_ = _read_remembered().get("folder")
     return value_ if isinstance(value_, str) and os.path.isdir(value_) else None
 
 
 def _remember(f):
-    path = _remembered_path()
-    if not path or _remembered() == f:
-        return
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        temp_file = path + ".tmp"
-        with open(temp_file, "w", encoding="utf-8") as out:
-            json.dump({"folder": f}, out)
-        os.replace(temp_file, path)
-    except OSError:  # (not essential: this copy works anyway)
-        pass
+    if _remembered() != f:
+        _write_remembered(folder=f)
+
+
+# --- how long a translation takes ----------------------------------------------------------------------------------
+
+def units(chars):
+    """The work of a line of this length, compared with one of 40 characters (MODELS: seconds_per_text)."""
+    return 0.5 + chars / 80
+
+
+def pace(key):
+    """Seconds for a line of 40 characters: as measured on this PC in the last translation with this model, otherwise
+    in the tests on an RTX 3060 Ti with 8 GB."""
+    measured = _read_remembered().get("pace")
+    value_ = measured.get(key) if isinstance(measured, dict) else None
+    return value_ if isinstance(value_, (int, float)) and 0.01 <= value_ <= 1000 else MODELS[key]["seconds_per_text"]
+
+
+def remember_pace(key, seconds):
+    measured = _read_remembered().get("pace")
+    _write_remembered(pace=dict(measured if isinstance(measured, dict) else {}, **{key: round(seconds, 3)}))
+
+
+def expected_seconds(key, lengths, ready=False):
+    """Expected seconds to translate texts of these lengths. ready: the model is already loaded."""
+    return (0 if ready else MODELS[key]["startup_seconds"]) + pace(key) * sum(units(c) for c in lengths)
 
 
 def program():
@@ -575,6 +612,76 @@ def _sha256(path):
     return h.hexdigest()
 
 
+PARTIAL = ".scaricamento"  # after the name of the zip, until it is complete
+
+
+def _zip_path():
+    return os.path.join(os.path.dirname(folder()), "ollama-windows-amd64-%s.zip" % VERSION)
+
+
+def download_size(key):
+    """Bytes to download to translate with this model: Ollama too, if it is missing."""
+    return (0 if installed() else ZIP_SIZE) + (0 if model_present(key) else MODELS[key]["gb"] * 1e9)
+
+
+def _on_disk(path):
+    """Bytes that a file takes on the disk (Ollama gives a file its final size before downloading it), 0 if missing."""
+    size = ctypes.windll.kernel32.GetCompressedFileSizeW
+    size.restype, high = ctypes.c_uint32, ctypes.c_uint32()
+    low = size(ctypes.c_wchar_p(path), ctypes.byref(high))
+    return 0 if low == 0xFFFFFFFF or not os.path.isfile(path) else (high.value << 32) + low
+
+
+def _left_by_a_stop(key):
+    """Bytes already on the disk of a model whose download was stopped: it resumes from there."""
+    size, found = MODELS[key]["gb"] * 1e9, 0
+    for path in glob.glob(os.path.join(glob.escape(models_folder()), "blobs", "sha256-*")):
+        try:
+            if abs(os.path.getsize(path) - size) < size / 10:  # (its weights: the other files are very small)
+                found = max(found, _on_disk(path))
+        except OSError:
+            continue
+    return min(found, size)
+
+
+def space_needed(selected):
+    """Free bytes needed to install these models: Ollama's zip and the files extracted from it, the models, a margin.
+    What a download stopped halfway left on the disk is not needed again."""
+    program_ = 0 if installed() else ZIP_SIZE * 3.5 - max(_on_disk(_zip_path()), _on_disk(_zip_path() + PARTIAL))
+    return program_ + sum(MODELS[k]["gb"] * 1e9 - _left_by_a_stop(k) for k in selected if not model_present(k)) + 1e9
+
+
+def free_space():
+    """Free bytes on the disk where the local translator goes, or None if not known."""
+    existing = folder()
+    while not os.path.isdir(existing) and os.path.dirname(existing) != existing:
+        existing = os.path.dirname(existing)  # (components/ollama does not exist yet)
+    try:
+        return shutil.disk_usage(existing).free
+    except OSError:
+        return None
+
+
+def choices(chosen=None, lengths=()):
+    """The models to propose for the installation, the one to prefer first: [{"key", "download" and "space" (bytes),
+    "fits" (there is room for it), "seconds" (for texts of these lengths; None if they cannot be said for this PC),
+    "slow" (the graphics card is not enough for it)}]. chosen: the model the user chose in the menu, None if they did
+    not choose. The 12B is not proposed for a card with too little memory, unless it was chosen."""
+    gb, free = video_memory(), free_space()
+    first = chosen or recommended_model()[0]
+    keys = [first] if any(model_present(k) for k in MODELS) else [first] + [k for k in MODELS if k != first]
+    output = []
+    for k in keys:
+        slow = gb is not None and gb < (THRESHOLD_12B if k == "12b" else CARD_THRESHOLD)
+        if slow and k == "12b" and k != chosen:
+            continue
+        needed = space_needed([k])
+        output.append({"key": k, "download": download_size(k), "space": needed, "slow": slow,
+                       "fits": free is None or free >= needed,
+                       "seconds": None if slow else expected_seconds(k, lengths)})
+    return output
+
+
 def download_description(selected):
     """Text to show BEFORE downloading (file, source, size, license)."""
     lines = []
@@ -589,15 +696,19 @@ def download_description(selected):
     return lines
 
 
+NO_SPACE = ("Not enough space on %s: the local translator needs %d GB and %d are free. Free up some space and try "
+            "again, or move PatchSmith's folder to a disk with more room.")
+
+
 def install(selected, log=print):
     """Downloads (if missing) and installs Ollama and the chosen models in components/ollama. To be called only after
     the user's consent. It can be stopped: downloads resume from where they were."""
-    needed = (0 if installed() else ZIP_SIZE * 3.5) + sum(MODELS[k]["gb"] * 1e9 for k in selected
-                                                                  if not model_present(k))
+    needed, free = space_needed(selected), free_space()
     os.makedirs(folder(), exist_ok=True)
-    if shutil.disk_usage(folder()).free < needed + 1e9:
-        raise LocalError("Insufficient space: you need approximately %.0f GB of free space on %s."
-                         % ((needed + 1e9) / 1e9, os.path.splitdrive(folder())[0]))
+    if free is not None and free < needed:
+        raise LocalError(NO_SPACE % (os.path.splitdrive(folder())[0], math.ceil(needed / 1e9), free // 1e9))
+    progress.start_download((0 if installed() else ZIP_SIZE) + sum(
+        MODELS[k]["gb"] * 1e9 for k in selected if not model_present(k)))
     try:
         if not installed():
             _install_program(log)
@@ -606,6 +717,8 @@ def install(selected, log=print):
     except (OSError, ValueError) as e:  # network, disk, unexpected response: an understandable message, not a traceback
         raise LocalError("Installation failed (%s: %s). Check your connection and try again: downloads will resume "
                          "from where they left off." % (type(e).__name__, e)) from None
+    finally:
+        progress.finish()
     return True
 
 
@@ -621,7 +734,10 @@ def _download_models(selected, log):
                 if "error" in pull_state:
                     raise LocalError("Model download failed: %s" % pull_state["error"])
                 if pull_state.get("digest") and pull_state.get("total"):
-                    parts[pull_state["digest"]] = (pull_state.get("completed", 0), pull_state["total"])
+                    arrived = pull_state.get("completed", 0)
+                    if progress.current():
+                        progress.current().arrived(pull_state["digest"], arrived)
+                    parts[pull_state["digest"]] = (arrived, pull_state["total"])
                     done = 100 * sum(c for c, _ in parts.values()) / max(1, sum(t for _, t in parts.values()))
                     if done >= last + 10:
                         last = done
@@ -633,9 +749,9 @@ def _download_models(selected, log):
 
 
 def _install_program(log):
-    zip_ = os.path.join(os.path.dirname(folder()), "ollama-windows-amd64-%s.zip" % VERSION)
+    zip_ = _zip_path()
     if not (os.path.exists(zip_) and os.path.getsize(zip_) == ZIP_SIZE and _sha256(zip_) == SHA256_ZIP):
-        partial = zip_ + ".scaricamento"
+        partial = zip_ + PARTIAL
         log("  Downloading Ollama %s (%.2f GB) from github.com..." % (VERSION, ZIP_SIZE / 1e9))
         for attempt in range(3):
             try:
@@ -654,6 +770,8 @@ def _install_program(log):
             raise LocalError("The downloaded Ollama doesn't match the published hash: file discarded. Update "
                              "PatchSmith or try again later.")
         os.replace(partial, zip_)
+    if progress.current():
+        progress.current().arrived("ollama", ZIP_SIZE)
     _extract(zip_, os.path.join(folder(), VERSION))
     os.remove(zip_)
     log("  Ollama %s installed in %s" % (VERSION, os.path.join(folder(), VERSION)))
@@ -674,11 +792,15 @@ def _download_zip(partial, log):
         if already:
             log("    resuming from %.0f%%" % (100 * already / ZIP_SIZE))
         read_items, next_mark = already, (already // (ZIP_SIZE // 10) + 1) * (ZIP_SIZE // 10)
+        if progress.current():
+            progress.current().arrived("ollama", already)
         with open(partial, "ab" if already else "wb") as f:
             for block in iter(lambda: r.read(1 << 20), b""):
                 interruption.check()  # Stop: the downloaded part stays for next time
                 f.write(block)
                 read_items += len(block)
+                if progress.current():
+                    progress.current().arrived("ollama", read_items)
                 if read_items > ZIP_SIZE + 1024:
                     f.close()
                     os.remove(partial)

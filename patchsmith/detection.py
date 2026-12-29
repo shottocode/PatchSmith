@@ -360,6 +360,28 @@ def _web_framework(folder, items):
     return _game_pages(items, roots), found
 
 
+# the story of Twine (2, and 1) inside its page
+_TWINE = re.compile(rb"<tw-storydata\b|<div\s[^>]*id=[\"']store-?area[\"']", re.I)
+MAX_PAGES, MAX_PAGE = 20, 100_000_000  # (a story carries its images inside the page)
+
+
+def twine_page(folder, pages=None):
+    """The page of the game that is a story made with Twine, or None. pages: the ones of the game (relative paths);
+    without them, the .html files that are not too deep in the folder."""
+    if pages is None:
+        pages = [p for p in list_files(folder)[0] if p.lower().endswith((".html", ".htm")) and p.count("/") <= 2]
+    for page in pages[:MAX_PAGES]:
+        path = os.path.join(folder, *page.split("/"))
+        try:
+            if os.path.getsize(path) <= MAX_PAGE:
+                with open(path, "rb") as f:
+                    if _TWINE.search(f.read()):
+                        return page
+        except OSError:
+            continue
+    return None
+
+
 def _framework_inside(container, entries):
     """Like _web_framework, for the files inside the archive of a packed game: (pages, frameworks), by their names."""
     names = [n for n in entries if "node_modules/" not in n]

@@ -4,6 +4,7 @@ Each component has its URL, size and SHA-256 fingerprint written here: the downl
 only if the fingerprint matches. The files stay in components/ (cache), so they are downloaded once.
 """
 import hashlib
+import http.client
 import os
 import urllib.request
 import zipfile
@@ -12,6 +13,7 @@ from . import interruption
 from .project import components_folder
 from .system import https_context
 
+WAITS = (5, 20)  # seconds between the attempts of a download
 FOLDER = None  # None: components/ next to the program (project.components_folder); the tests change it
 
 
@@ -80,15 +82,40 @@ def is_available(name):
     return os.path.exists(p) and _sha256(p) == CATALOG[name]["sha256"]
 
 
-def obtain(name, log=print):
-    """Path of the component's file, downloading it if needed. Always verifies the fingerprint."""
+def _worth_retrying(error):
+    """False for the errors that would come back the same: a page that does not exist or is refused."""
+    code = getattr(error, "code", None)  # (urllib.error.HTTPError)
+    return code in (408, 429) or code >= 500 if isinstance(code, int) else True
+
+
+def obtain(name, log=print, attempts=len(WAITS) + 1):
+    """Path of the component's file, downloading it if needed. Always verifies the fingerprint. attempts=1 for who can
+    do without it: no waits, and no instructions to download it by hand."""
+    entry = CATALOG[name]
+    if is_available(name):
+        return path(name)
+    os.makedirs(folder(), exist_ok=True)
+    log("  downloading %s (%d KB) from %s" % (entry["file"], entry["size"] // 1024, entry["url"]))
+    for attempt in range(attempts):
+        try:
+            return _download(name)
+        except (OSError, http.client.HTTPException) as e:
+            if attempt + 1 < attempts and _worth_retrying(e):
+                log("    connection lost (%s): retrying in %d seconds..." % (type(e).__name__, WAITS[attempt]))
+                interruption.wait_for(WAITS[attempt])
+                continue
+            if attempts == 1:
+                raise ComponentError("Download of %s failed: %s" % (entry["file"], e)) from e
+            raise ComponentError(
+                "Download of %s failed: %s\n\nTry again later. If it keeps failing, download this file with your "
+                "browser:\n%s\nand put it in this folder as it is, without extracting it:\n%s\nThen try again: "
+                "PatchSmith will use it." % (entry["file"], e, entry["url"], folder())) from e
+
+
+def _download(name):
     entry = CATALOG[name]
     dest_lang = path(name)
-    if is_available(name):
-        return dest_lang
-    os.makedirs(folder(), exist_ok=True)
     temp_file = dest_lang + ".scaricamento"
-    log("  downloading %s (%d KB) from %s" % (entry["file"], entry["size"] // 1024, entry["url"]))
     req = urllib.request.Request(entry["url"], headers={"User-Agent": "Mozilla/5.0 (patchsmith)"})
     try:
         with urllib.request.urlopen(req, timeout=60, context=https_context()) as response, \
@@ -100,11 +127,11 @@ def obtain(name, log=print):
                 if read_items > entry["size"] * 2 + 1_000_000:
                     raise ComponentError("%s: The downloaded file is too large, download interrupted" % name)
                 f.write(block)
-    except BaseException as e:  # "Stop" too: no half-finished downloads
+        if read_items < entry["size"]:  # (the connection closed halfway is not an error for urllib)
+            raise ConnectionError("%d KB out of %d received" % (read_items // 1024, entry["size"] // 1024))
+    except BaseException:  # "Stop" too: no half-finished downloads
         if os.path.exists(temp_file):
             os.remove(temp_file)
-        if isinstance(e, OSError):
-            raise ComponentError("Download of %s failed: %s" % (name, e)) from e
         raise
     fingerprint = _sha256(temp_file)
     if fingerprint != entry["sha256"]:
