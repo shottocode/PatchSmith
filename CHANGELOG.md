@@ -2,7 +2,7 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
-## Unreleased
+## 0.5.1
 
 **New games**
 - Unity IL2CPP games that keep their texts in tables of their own, inside the game's data: PatchSmith translates them there, without mods. This works also when the game draws its texts in a way that XUnity.AutoTranslator cannot translate (IMGUI), and in 32-bit games. If a game was already translated with BepInEx, **Analyze and translate** removes it, and the translations stay.

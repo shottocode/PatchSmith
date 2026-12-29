@@ -1,10 +1,10 @@
-# PatchSmith (v0.5.0)
+# PatchSmith (v0.5.1)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.5.0 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.5.0/PatchSmith-0.5.0-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.5.1 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.5.1/PatchSmith-0.5.1-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -20,7 +20,7 @@ Solo per Windows. L'interfaccia è in italiano e in inglese (si cambia con la ba
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.5.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.5.0/PatchSmith-0.5.0-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.5.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.5.1/PatchSmith-0.5.1-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**.
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.
@@ -55,7 +55,7 @@ Dal sorgente serve **Python 3.10+** con Tkinter (nessun'altra libreria): avvia `
 | TyranoScript / TyranoBuilder / TyranoStudio | **Supportati (nuovo)**: frasi, nomi, scelte e pulsanti dei file di scenario (`.ks`). I testi scritti negli script del gioco restano come sono |
 | Ren'Py 6.18 o più recente | **Supportato**: dialoghi, menu e schermate, letti dagli script del gioco (anche dentro gli archivi `.rpa`). La traduzione si aggiunge come file nuovi, senza toccare quelli del gioco. Se ai font del gioco mancano le lettere della lingua (giapponese, russo, thai...), si disegnano con il font del motore o con uno di Windows; nessun font viene copiato. Provato su The Question |
 | Giochi con cataloghi gettext (`.mo`, `.po`) | **Supportato (nuovo)**: PatchSmith aggiunge un catalogo per la lingua nuova e lo mette anche al posto di quello originale, con una copia di sicurezza |
-| Unity IL2CPP con tabelle dei testi sue (file JSON dentro i dati del gioco, almeno due lingue) | **Supportato**: le traduce dentro i dati del gioco, senza mod, anche nei giochi a 32 bit |
+| Unity IL2CPP con tabelle dei testi sue (file JSON dentro i dati del gioco, almeno due lingue) | **Supportato**: le traduce dentro i dati del gioco, senza mod, anche nei giochi a 32 bit. Provato su ForgeTax |
 | Unity IL2CPP (64 bit) senza tabelle dei testi | **Supportato**: installa BepInEx 6 + XUnity.AutoTranslator per IL2CPP. Il primo avvio del gioco richiede qualche minuto in più (BepInEx si prepara una volta, con internet). **Nuovo**: anche con Unity 6.5.1 e successivi |
 | Unreal Engine 4.26+ e 5 (pak non cifrati, anche con IoStore) | **Supportato**, come Unreal 4. Se i testi sono compressi con Oodle, a PatchSmith serve una libreria Oodle (`oo2core_9_win64.dll`) presa da un gioco che possiedi e copiata in `components/oodle/`: non la scarica mai |
 | Unreal Engine senza file `.locres` | **Supportato (nuovo)**: PatchSmith legge i testi dai dati del gioco e aggiunge la traduzione in un nuovo pak di patch. Quelli che Unreal stesso non può tradurre restano nella lingua originale |
