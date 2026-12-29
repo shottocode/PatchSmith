@@ -145,7 +145,8 @@ def _now():
 
 def _when(instant):
     try:
-        return datetime.datetime.fromtimestamp(instant).strftime("%d/%m at %H:%M")
+        t = datetime.datetime.fromtimestamp(instant)
+        return "%02d/%02d at %02d:%02d" % (t.day, t.month, t.hour, t.minute)
     except (OSError, OverflowError, ValueError, TypeError):
         return "?"
 
@@ -357,7 +358,7 @@ def _player_logs(c):
 
 
 def _chars_list(chars):
-    return ", ".join("«%s»" % ch for ch in sorted(chars)[:12]) + (" and others" if len(chars) > 12 else "")
+    return ("%s and others" if len(chars) > 12 else "%s") % ", ".join("«%s»" % ch for ch in sorted(chars)[:12])
 
 
 def _verify_font(c, logs):
@@ -748,15 +749,15 @@ def _verify_config(c, manifest):
             where = "a translator still translates them, but you turned it off at the end of 'Analyze and translate'"
         elif kind == "google":
             where = "XUnity requests them from Google on its own, without PatchSmith's pauses"
-            from .limiter import Limiter, when
+            from .limiter import Limiter, until
             try:
                 block = Limiter("google", log=None).current_block()
             except (OSError, ValueError, TypeError, AttributeError):
                 block = None
             if block:
-                where += ", but Google is paused (blocked) %s: they stay untranslated" % (
-                    "until you reactivate it" if block.get("disabled") else
-                    "until " + when(block["until"]).replace("at ", "", 1))
+                where = ("XUnity requests them from Google on its own, without PatchSmith's pauses, but Google is "
+                         "paused (blocked) %s: they stay untranslated"
+                         % ("until you reactivate it" if block.get("disabled") else until(block["until"])))
         else:
             where = "nobody translates them (they stay untranslated)"
         problems.append(Problem(
@@ -1842,7 +1843,7 @@ def _run_remedies(c, problems):
                                                                   BackendError)) else \
                     "%s: %s" % (type(e).__name__, e)
             handled[key] = (success, text)
-            c.log("  %s %s" % ("-> fixed:" if success else "-> not done:", text))
+            c.log(("  -> fixed: %s" if success else "  -> not done: %s") % text)
         success, text = handled[key]
         _record(c.state, key, p.signal, success, text)
         p.state = "fixed" if success else "failed"

@@ -104,9 +104,9 @@ def detect(folder, dest_lang, engine=None, log=None):
     steam_code, label = steam_says or None, language.label(steam_says or dest_lang)
     if steam_says is not None:
         steam_says = bool(steam_says)
-        state = "is one of the official languages" if steam_says else "is not one of the official languages"
         if info:
-            r["sources"].append("Steam: %s %s" % (label, state))
+            r["sources"].append(("Steam: %s is one of the official languages" if steam_says else
+                                 "Steam: %s is not one of the official languages") % label)
     in_files = None if present is None else bool(engine_data.get("found"))
     # a code without a region in the files ('pt') does not say which variety it is: Steam does
     r["language"] = in_files_code if in_files_code and ("-" in in_files_code or not steam_code) else steam_code
@@ -124,8 +124,10 @@ def detect(folder, dest_lang, engine=None, log=None):
             game = "\"%s\"" % (known.get("name") or known["appid"])
             if in_files is None and known.get("similar_folder"):
                 r["present"] = steam_says
-                r["sources"].append("Steam recognizes this game (%s, launched by %s): %s %s" % (
-                    game, known["executable"], label, state))
+                r["sources"].append(("Steam recognizes this game (%s, launched by %s): %s is one of the official "
+                                     "languages" if steam_says else
+                                     "Steam recognizes this game (%s, launched by %s): %s is not one of the official "
+                                     "languages") % (game, known["executable"], label))
             elif steam_says and not in_files:
                 r["notes"].append("Perhaps it's the Steam game %s, which has %s official language support: if that's "
                                  "the case, look for the language setting in the game options or in the launcher."

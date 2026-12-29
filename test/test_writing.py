@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from patchsmith import adapter_unity, checks, components, outcome, scan  # noqa: E402
 from patchsmith import auto as automatic, backend  # noqa: E402
+from patchsmith.text import DETAIL  # noqa: E402
 import fake_unity as fake  # noqa: E402
 import test_unity  # noqa: E402
 
@@ -203,8 +204,9 @@ using HarmonyLib;
 namespace UnityEngine
 {
     public struct Vector2 { public float x, y; }
-    public struct Rect { public float width { get { return 10; } } }
-    public class RectTransform { public Rect rect { get { return new Rect(); } } }
+    public struct Vector4 { public float x, y, z, w; }
+    public struct Rect { public float width { get; set; } public float height { get; set; } }
+    public class RectTransform { public Rect rect { get; set; } }
 }
 namespace UnityEngine.UI
 {
@@ -213,7 +215,12 @@ namespace UnityEngine.UI
     public class Generator { public float GetPreferredWidth(string s, Settings how) { return s.Length * 2; } }
     public class Graphic
     {
-        public RectTransform rectTransform { get { return new RectTransform(); } }
+        public Graphic() { rectTransform = new RectTransform(); Space(10, 10); }
+        public RectTransform rectTransform { get; private set; }
+        public void Space(float width, float height)
+        {
+            Rect r = new Rect(); r.width = width; r.height = height; rectTransform.rect = r;
+        }
     }
     public class Text : Graphic
     {
@@ -226,9 +233,28 @@ namespace UnityEngine.UI
 }
 namespace TMPro
 {
-    public class TMP_Text
+    public enum Overflowing { Overflow, Ellipsis, Masking, Truncate, ScrollRect }
+    public class TMP_Text : UnityEngine.UI.Graphic
     {
-        public TMP_Text() { enableKerning = true; }
+        public TMP_Text() { enableKerning = true; fontSize = 40; fontSizeMin = 18; fontSizeMax = 72; }
+        public bool enableAutoSizing { get; set; }
+        public bool enableWordWrapping { get; set; }
+        public float fontSize { get; set; }
+        public float fontSizeMin { get; set; }
+        public float fontSizeMax { get; set; }
+        public UnityEngine.Vector4 margin { get; set; }
+        public Overflowing overflowMode { get; set; }
+        public static int Measured;
+        // (every letter is half as wide as it is high)
+        public UnityEngine.Vector2 GetPreferredValues(string text, float width, float height)
+        {
+            Measured++;
+            UnityEngine.Vector2 v = new UnityEngine.Vector2();
+            float size = enableAutoSizing ? fontSizeMax : fontSize;
+            v.x = text.Length * size / 2;
+            v.y = size * (enableWordWrapping ? (float)Math.Ceiling(v.x / width) : 1);
+            return v;
+        }
         public virtual string text { get; set; }
         public bool isRightToLeftText { get; set; }
         public bool enableKerning { get; set; }
@@ -250,7 +276,8 @@ namespace XUnity.AutoTranslator.Plugin.Core
 
         object Run(string name, object result, params object[] all)  // {name, value, name, value...}
         {
-            MethodInfo prefix = Harmony.Prefixes[name];
+            MethodInfo prefix;
+            if (!Harmony.Prefixes.TryGetValue(name, out prefix)) return true;
             ParameterInfo[] ps = prefix.GetParameters();
             object[] given = new object[ps.Length];
             for (int i = 0; i < ps.Length; i++)
@@ -271,8 +298,10 @@ namespace XUnity.AutoTranslator.Plugin.Core
             Run("SetTranslatedText", null, a);
             info.IsTranslated = true;
             info.TranslatedText = (string)a[3];
-            SetText(ui, info.TranslatedText, true, originalText, info);
+            if (_isInTranslatedMode) SetText(ui, info.TranslatedText, true, originalText, info);
         }
+        private bool _isInTranslatedMode = true;
+        public void Translations(bool shown) { _isInTranslatedMode = shown; }
         private void SetText(object ui, string text, bool isTranslated, string originalText, TextTranslationInfo info)
         {
             Run("SetText", null, "ui", ui, "text", text, "isTranslated", isTranslated, "originalText", originalText,
@@ -299,6 +328,7 @@ namespace XUnity.AutoTranslator.Plugin.Core
             if (text != null) ui.GetType().GetProperty("text").SetValue(ui, text, null);
             TranslateOrQueueWebJob(ui, null, true, info);
         }
+        public void Update() { Run("Update", null); }
         public void Original(object ui, TextTranslationInfo info) { SetText(ui, info.OriginalText, false, null, info); }
     }
     static class Program
@@ -312,7 +342,92 @@ namespace XUnity.AutoTranslator.Plugin.Core
                 + "|" + (t != null && t.isRightToLeftText));
             kerning += t == null ? "" : t.enableKerning ? "1" : "0";
         }
-        static void Main()
+        static TMPro.TextMeshProUGUI Box(float width, float height, bool lines)
+        {
+            TMPro.TextMeshProUGUI t = new TMPro.TextMeshProUGUI();
+            t.Space(width, height);
+            t.enableWordWrapping = lines;
+            return t;
+        }
+        static void Size(string what, TMPro.TMP_Text t)
+        {
+            w.WriteLine(what + "|" + t.text + "|" + t.enableAutoSizing + "|" + t.fontSize + "|" + t.fontSizeMax + "|"
+                + t.fontSizeMin);
+        }
+        static void Spaces(AutoTranslationPlugin x)
+        {
+            x.Cache["Options"] = "Impostazioni"; x.Cache["Exit"] = "Esci";
+            x.Cache["A long sentence"] = "Una frase che diventa molto piu' lunga";
+            x.Cache["Two short lines"] = "Due righe corte";
+            TextTranslationInfo i = new TextTranslationInfo();
+            TMPro.TextMeshProUGUI button = Box(200, 50, false);
+            x.Game(button, "Options", i); x.Update(); Size("too long", button);
+            x.Game(button, null, i); x.Update(); Size("too long, shown again", button);
+            button.fontSize = 33;  // (the size that TextMesh Pro has chosen)
+            x.Game(button, "Exit", i); x.Update(); Size("then a short one", button);
+            TMPro.TextMeshProUGUI tiny = Box(20, 10, false);
+            x.Game(tiny, "Options", new TextTranslationInfo()); x.Update(); Size("not its real space", tiny);
+            TMPro.TextMeshProUGUI own = Box(200, 50, false);
+            own.enableAutoSizing = true;
+            x.Game(own, "Options", new TextTranslationInfo()); x.Update(); Size("resized by the game", own);
+            own = Box(200, 50, false);
+            own.enableAutoSizing = true; own.fontSizeMin = 30; own.fontSizeMax = 40;
+            x.Cache["Go"] = "Una frase lunga"; i = new TextTranslationInfo();
+            x.Game(own, "Go", i); x.Update(); Size("resized by the game, not enough", own);
+            x.Game(own, "Exit", i); x.Update(); Size("resized by the game, then a short one", own);
+            TMPro.TextMeshProUGUI late = Box(0, 0, false), other = Box(0, 0, false), never = Box(0, 0, false);
+            i = new TextTranslationInfo();
+            x.Game(late, "Options", new TextTranslationInfo()); x.Game(other, "Options", i);
+            x.Game(never, "Options", new TextTranslationInfo()); Size("without a size", late);
+            x.Update(); late.Space(200, 50); other.Space(200, 50); x.Game(other, "Exit", i);
+            x.Update(); Size("with a size one frame later", late); Size("with another text by then", other);
+            for (int n = 0; n < 200; n++) x.Update();
+            never.Space(200, 50); x.Update(); Size("without a size for too long", never);
+            TMPro.TextMeshProUGUI lines = Box(200, 90, true);
+            x.Game(lines, "Two short lines", new TextTranslationInfo()); x.Update(); Size("lines, inside", lines);
+            lines = Box(200, 90, true);
+            x.Game(lines, "A long sentence", new TextTranslationInfo()); x.Update(); Size("lines, too many", lines);
+            lines = Box(200, 90, true);
+            x.Cache["Set"] = "<b>Impostazioni</b>";
+            x.Cache["Play"] = "\\u3042\\u3044\\u3046\\u3048"
+                + "\\u304A\\u304B\\u304D\\u304F\\u3051\\u3053\\u3055\\u3057";
+            x.Game(lines, "Set", new TextTranslationInfo()); x.Update(); Size("lines, a word cut in two", lines);
+            lines = Box(200, 90, true);
+            x.Game(lines, "Play", new TextTranslationInfo()); x.Update(); Size("lines, japanese", lines);
+            lines = Box(200, 90, true);
+            lines.overflowMode = TMPro.Overflowing.ScrollRect;
+            x.Game(lines, "A long sentence", new TextTranslationInfo()); x.Update(); Size("lines, scrolling", lines);
+            UnityEngine.Vector4 sides = new UnityEngine.Vector4(); sides.x = 20; sides.z = 30;
+            TMPro.TextMeshProUGUI margins = Box(260, 50, false);
+            margins.margin = sides;
+            x.Game(margins, "Options", new TextTranslationInfo()); x.Update(); Size("margins", margins);
+            Changes(x);
+        }
+        // What the game does by itself, before or after the text.
+        static void Changes(AutoTranslationPlugin x)
+        {
+            TextTranslationInfo i = new TextTranslationInfo();
+            TMPro.TextMeshProUGUI t = Box(200, 50, false);
+            x.Game(t, "Options", i); Size("in the same frame", t);
+            t.Space(400, 50); x.Update(); Size("its box grows with the text", t);
+            t = Box(200, 50, false); i = new TextTranslationInfo();
+            x.Game(t, "Options", i); t.fontSize = 20; x.Update(); Size("the size after the text", t);
+            t = Box(200, 50, false); i = new TextTranslationInfo();
+            x.Game(t, "Options", i); x.Update();
+            t.fontSize = 20; x.Game(t, "Exit", i); x.Update(); Size("another size", t);
+            t.fontSize = 40; x.Game(t, "Options", i); x.Update();
+            t.enableAutoSizing = false; t.fontSize = 30; x.Game(t, "Exit", i); x.Update();
+            Size("no more resizing", t);
+            t.fontSize = 40; x.Game(t, "Options", i); x.Update();
+            x.Cache["Options 2"] = "Impostazioni 2";
+            x.Game(t, "Options 2", i); Size("already smaller, at once", t);
+            x.Game(t, "250", i); x.Update(); Size("then a number", t);
+            t = Box(200, 50, false); i = new TextTranslationInfo();
+            x.Translations(false); TMPro.TMP_Text.Measured = 0;
+            x.Game(t, "Options", i); x.Update(); w.WriteLine("originals shown|" + TMPro.TMP_Text.Measured);
+            x.Translations(true); x.Update(); Size("translations again", t);
+        }
+        static void Main(string[] args)
         {
             w = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
             Console.SetOut(w);
@@ -321,6 +436,12 @@ namespace XUnity.AutoTranslator.Plugin.Core
                 ?? mine.GetType().GetMethod("Load");
             start.Invoke(mine, null);
             AutoTranslationPlugin x = new AutoTranslationPlugin();
+            if (args.Length > 0)
+            {
+                Spaces(x);
+                w.Flush();
+                return;
+            }
             x.Cache["New game 7"] = "\\u05DE\\u05E9\\u05D7\\u05E7 \\u05D7\\u05D3\\u05E9 12";
             x.Cache["Start"] = "\\u0915\\u093F";
             x.Cache["OK"] = "OK";
@@ -354,9 +475,9 @@ namespace XUnity.AutoTranslator.Plugin.Core
 
 def test_plugin(base):
     """The plugin compiled by PatchSmith in a fake game of each kind, with stand-ins for BepInEx and Harmony."""
-    results = {}
-    for kind in ("mono", "il2cpp"):
-        game = os.path.join(base, "plugin-" + kind)
+    results, spaces = {}, {}
+    for kind, a in (("mono", "ar"), ("il2cpp", "ar"), ("mono", "it")):
+        game = os.path.join(base, "plugin-%s-%s" % (kind, a))
         core, managed = os.path.join(game, "BepInEx", "core"), os.path.join(game, "Game_Data", "Managed")
         dotnet = os.path.join(game, "dotnet")
         for folder in (core, managed, dotnet):
@@ -379,12 +500,12 @@ def test_plugin(base):
                     ready &= compile_cs(path, [empty], "-target:library")
         info = {"backend": kind, "data_folder": os.path.join(game, "Game_Data")}
         try:
-            adapter_unity._compile_writing(game, info)
+            adapter_unity._compile_writing(game, info, a)
         except adapter_unity.UnityError as e:
             print(e)
             ready = False
         plugin = os.path.join(game, *adapter_unity.WRITING_PLUGIN.split("/"))
-        run = os.path.join(base, "run-" + kind)
+        run = os.path.join(base, "run-%s-%s" % (kind, a))
         os.makedirs(run)
         names = [plugin] + [os.path.join(core, n) for n in os.listdir(core)]
         ready = ready and compile_cs(os.path.join(run, "game.exe"), [write(os.path.join(base, "Game.cs"), GAME)],
@@ -393,14 +514,15 @@ def test_plugin(base):
             shutil.copy(n, run)
             if n == plugin:  # (compiled as .dll.tmp and then renamed: for .NET its name ends in .dll)
                 shutil.copy(n, os.path.join(run, os.path.basename(n) + ".dll"))
-        r = subprocess.run([os.path.join(run, "game.exe")], capture_output=True) if ready else None
-        if r is not None and r.stderr:
-            print(r.stderr.decode("utf-8", "replace"))
-        results[kind] = r.stdout.decode("utf-8").splitlines() if r is not None else []
-    lines = results["mono"]
+        for where, arguments in ((results, []), (spaces, ["spaces"])):
+            r = subprocess.run([os.path.join(run, "game.exe")] + arguments, capture_output=True) if ready else None
+            if r is not None and r.stderr:
+                print(r.stderr.decode("utf-8", "replace"))
+            where[kind, a] = r.stdout.decode("utf-8").splitlines() if r is not None else []
+    lines = results["mono", "ar"]
     said = {x.split("|")[0]: x.split("|")[1:] for x in lines}
     check("the plugin compiles for Unity Mono and for IL2CPP, starts and does the same in both",
-          lines and lines == results["il2cpp"] and lines[0] == "info: " + adapter_unity.WRITING_READY_WORDS)
+          lines and lines == results["il2cpp", "ar"] and lines[0] == "info: " + adapter_unity.WRITING_READY_WORDS)
     if not lines:
         return
     check("TextMesh Pro: the component draws from right to left, the number is turned; shown or copied again it "
@@ -422,9 +544,50 @@ def test_plugin(base):
           said["old component"] == ["שדח קחשמ/12", "False"] and said["old component, one line"][0] == "12 שדח קחשמ")
 
 
+    # --- the translations too long for their space, in every language
+    lines = spaces["mono", "it"]
+    said = {x.split("|")[0]: x.split("|")[1:] for x in lines}
+    check("other languages: the plugin starts, and leaves the letters and the direction as they are",
+          results["mono", "it"][1:2] == ["translated|משחק חדש 12|False"] and lines[1:]
+          and lines == spaces["mono", "ar"] == spaces["il2cpp", "ar"])
+    check("a translation too long for its space becomes smaller, down to 60% (one line, several lines, a word "
+          "longer than the line, margins)",
+          said["too long"] == ["Impostazioni", "True", "40", "40", "24"] == said["too long, shown again"]
+          == said["margins"] and said["lines, too many"][1:] == ["True", "40", "40", "24"]
+          == said["lines, a word cut in two"][1:])
+    check("the next text of the same component, if it is short, goes back to the size chosen by the game",
+          said["then a short one"] == ["Esci", "False", "40", "72", "18"]
+          and said["resized by the game, then a short one"][1:] == ["True", "40", "40", "30"])
+    check("a text that the game resizes by itself, but not enough for the translation: only its limit becomes lower",
+          said["resized by the game, not enough"][1:] == ["True", "40", "40", "24"])
+    check("components without a size when they get the text: looked at again in the next frames, if the text is still "
+          "that one", said["without a size"][1:] == ["False", "40", "72", "18"] == said["with another text by then"][1:]
+          == said["without a size for too long"][1:]
+          and said["with a size one frame later"][1:] == ["True", "40", "40", "24"])
+    as_made = ["False", "40", "72", "18"]
+    check("measured one frame later: a box that grows with the text, or a size chosen after the text, count",
+          said["in the same frame"][1:] == as_made == said["its box grows with the text"][1:]
+          and said["the size after the text"][1:] == ["False", "20", "72", "18"])
+    check("a size that the game chooses later stays: another one, or with the resizing turned off (%s, %s)"
+          % (said["another size"], said["no more resizing"]),
+          said["another size"] == ["Esci", "False", "20", "72", "18"]
+          and said["no more resizing"] == ["Esci", "False", "30", "72", "18"])
+    check("a component already smaller: another long text at once, without a frame at the full size; a text without a "
+          "translation goes back to the size chosen by the game",
+          said["already smaller, at once"] == ["Impostazioni 2", "True", "40", "40", "24"]
+          and said["then a number"] == ["250"] + as_made)
+    check("while XUnity shows the original texts nothing is measured, and it is done when the translations are back",
+          said["originals shown"] == ["0"] and said["translations again"][1:] == ["True", "40", "40", "24"])
+    check("left as they are: a space where the original was not inside, a text the game resizes by itself, "
+          "translations that are inside, texts that scroll",
+          said["not its real space"][1:] == ["False", "40", "72", "18"] == said["lines, inside"][1:]
+          == said["lines, japanese"][1:]
+          == said["lines, scrolling"][1:] and said["resized by the game"][1:] == ["True", "40", "72", "18"])
+
+
 # --- in the game ------------------------------------------------------------------------------------------------
 
-def _fake_writing(folder, info):
+def _fake_writing(folder, info, a):
     dest = os.path.join(folder, *adapter_unity.WRITING_PLUGIN.split("/"))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     open(dest, "wb").write(b"MZ fake plugin")
@@ -439,12 +602,12 @@ def test_install(base):
     for a in ("it", "ar", "he", "hi", "it"):
         adapter_unity.install(game, "en", a, "writing-game", silent)
         found.append(os.path.exists(plugin))
-    check("the plugin is in the game only for Arabic, Hebrew and Hindi", found == [False, True, True, True, False])
+    check("the plugin is in the game for every language", found == [True] * 5)
     adapter_unity.install(game, "en", "ar", "writing-game", silent)
     adapter_unity.uninstall(game, "writing-game", silent)
     check("restored: the plugin goes away with the rest, folder as before", test_unity.fingerprints(game) == before)
 
-    def broken(folder, info):
+    def broken(folder, info, a):
         raise adapter_unity.UnityError("no compiler")
     real, adapter_unity._compile_writing, lines = adapter_unity._compile_writing, broken, []
     try:
@@ -452,7 +615,16 @@ def test_install(base):
     finally:
         adapter_unity._compile_writing = real
     check("the plugin cannot be compiled: the rest is installed and it is said how the texts will look",
-          adapter_unity.manifest_present(game) and any("backwards" in x and "no compiler" in x for x in lines))
+          adapter_unity.manifest_present(game) and any("backwards" in x and "no compiler" in x for x in lines)
+          and not os.path.exists(plugin))
+    adapter_unity._compile_writing, lines = broken, []
+    try:
+        adapter_unity.install(game, "en", "it", "writing-game", lines.append)
+    finally:
+        adapter_unity._compile_writing = real
+    said = [x for x in lines if "no compiler" in x]
+    check("the same for the other languages: only a line in the details of the log (%s)" % said,
+          len(said) == 1 and said[0].startswith(DETAIL) and "become smaller" in said[0])
     adapter_unity.uninstall(game, "writing-game", silent)
 
 

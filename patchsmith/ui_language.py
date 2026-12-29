@@ -28,7 +28,9 @@ ENGLISH = {"name": "English", "flag": {"kind": "gb"}}
 # placeholders of the program's texts: %s, %d, %5.1f, %r, %(name)s, %%
 _MARKER = re.compile(r"%(?:\([^)]*\))?[-+ #0]*(?:\d+)?(?:\.\d+)?[sdrifxXceEgG%]")
 # what each placeholder matches in a line already written
-_VALUE = {"d": r"-?\d[\d.,']*", "i": r"-?\d[\d.,']*", "f": r"-?[\d.,]+", "x": r"[0-9a-fA-F]+", "%": r"%"}
+_VALUE = {"d": r"-?\d(?:[\d.,']*\d)?", "i": r"-?\d(?:[\d.,']*\d)?",
+          "f": r"-?\d(?:[\d.,]*\d)?", "x": r"[0-9a-fA-F]+", "%": r"%"}
+_LANGUAGE = re.compile(r"([A-Z][^()]*)( \([a-z]{2,3}(?:-[A-Za-z0-9]+)?\))$")  # "Italian (it)"
 # at the start of log lines: indentation and markers ("! ", "~ ", "* ", "- ", "== ") that stay as they are
 _PREFIX = re.compile(r"^(\s*(?:(?:!|~|\*|-|==)\s+)?)(.*?)(\s*)$", re.S)
 _state = {"code": SOURCE, "texts": {}, "models": None}
@@ -60,7 +62,7 @@ def languages():
 
 def default_language():
     """The interface language if none was chosen: PATCHSMITH_INTERFACE, then the Windows one if PatchSmith has it
-    (today Italian), otherwise English. A language chosen with the flag is saved in settings.json and wins."""
+    (a file in ui_language/), otherwise English. A language chosen with the flag is saved in settings.json and wins."""
     available = languages()
     choice = os.environ.get("PATCHSMITH_INTERFACE") or os.environ.get("PATCHSMITH_INTERFACCIA")  # (old name)
     if choice in available:
@@ -135,8 +137,16 @@ def _models():
             models.setdefault(start, []).append((len(_MARKER.sub("", key)), r[0], r[1], value_))
         for items in models.values():  # first the templates with more fixed text (the most precise)
             items.sort(key=lambda m: -m[0])
-        # last fallback: two pieces separated by ": " or in parentheses, each translated on its own
-        models[None] = [(0,) + _template_regex(k) + (k,) for k in ("%s: %s", "%s (%s)", "%s - %s")]
+        # last fallback: two pieces separated by ": " or in brackets, each translated on its own
+        models[None] = [(0,) + _template_regex(k) + (k,) for k in
+                        ("[%s] %s", "%s: %s", "%s (%s)", "%s - %s")]
+        # what can be added at the end of any text ("; %d still untranslated", "(language file)")
+        models["tails"] = tails = []
+        for key, value_ in _state["texts"].items():
+            if re.match(r"[,;.] |\(.*\)$", key):
+                r = _template_regex(key)
+                tails.append((_MARKER.split(key)[0], re.compile(r[0].pattern[1:]) if r else None, r and r[1], value_))
+        tails.sort(key=lambda t: -len(t[0]))
         _state["models"] = models
     return _state["models"]
 
@@ -166,6 +176,9 @@ def _translate_core(text, depth=0):
     t = _state["texts"].get(text)
     if t is not None:
         return t
+    m = _LANGUAGE.match(text)
+    if m and m.group(1) in _state["texts"]:  # (at any depth)
+        return _state["texts"][m.group(1)] + m.group(2)
     models = _models()
     # among the templates that start like the text, the one with more fixed text wins (the most precise), not the one
     # with the longest start: "%s: interface, %d texts translated..." beats "index.html: %s"
@@ -178,6 +191,13 @@ def _translate_core(text, depth=0):
             if m:
                 best = (verbatim, m, markers, translation)
                 break
+    if best is None:
+        for start, regex, markers, translation in models["tails"]:
+            at = text.rfind(start)
+            m = regex.match(text, at) if regex and at > 0 else None
+            if m or regex is None and at > 0 and text.endswith(start):
+                tail = _fill(translation, markers, _values(m, markers, text, depth)) if m else translation
+                return _translate_piece(text[:at], depth) + tail
     if best is None and depth == 0:  # messages made of several sentences of the file one after the other
         translated = _by_sentences(text)
         if translated != text:
@@ -191,11 +211,15 @@ def _translate_core(text, depth=0):
     if best is None:
         return text
     _verbatim, m, markers, translation = best
-    values = list(m.groups())
-    if depth < 2:  # the pieces of text inside (e.g. " (387 from other games)"): translated too
-        values = [_translate_piece(v, depth + 1, text[:m.start(i)].endswith(": ")) if s[-1] in "sr" else v
-                  for i, (s, v) in enumerate(zip(markers, values), 1)]
-    return _fill(translation, markers, values)
+    return _fill(translation, markers, _values(m, markers, text, depth))
+
+
+def _values(m, markers, text, depth):
+    """What the placeholders stand for; the pieces of text (e.g. " (387 from other games)") are translated too."""
+    if depth >= 2:
+        return list(m.groups())
+    return [_translate_piece(v, depth + 1, text[:m.start(i)].endswith(": ")) if s[-1] in "sr" else v
+            for i, (s, v) in enumerate(zip(markers, m.groups()), 1)]
 
 
 def _by_sentences(text):
@@ -213,6 +237,9 @@ def _by_sentences(text):
                 continue  # (the whole text is already known not to be there)
             piece = "".join(sentences[k] + spaces[k] for k in range(i, j - 1)) + sentences[j - 1]
             translated = _translate_core(piece, 1)
+            if translated == piece and piece.endswith("."):  # (a text without its full stop, followed by others)
+                without = _translate_core(piece[:-1], 1)
+                translated = without + "." if without != piece[:-1] else piece
             if translated != piece or j == i + 1:
                 output.append(translated + spaces[j - 1])
                 i = j
@@ -221,7 +248,10 @@ def _by_sentences(text):
 
 
 def _uncapitalized(sentence):
-    """With a lowercase initial (as outcome._lowercase: 'IL2CPP', 'BepInEx' keep their capital)."""
+    """With a lowercase initial (as outcome._lowercase: 'IL2CPP', 'BepInEx' keep their capital). Not in German, where
+    the first word can be a noun, and a sentence after a colon has a capital letter anyway."""
+    if _state["code"] == "de":
+        return sentence
     first = sentence.split(" ", 1)[0]
     return sentence if any(c.isupper() for c in first[1:]) else sentence[:1].lower() + sentence[1:]
 
@@ -349,6 +379,14 @@ def retranslate(root):
             v.set(v.original)
         except tkinter.TclError:  # its window is already closed
             pass
+
+
+def widen(box, minimum):
+    """A drop-down menu as wide as the longest of its values in the current language (at least minimum characters)."""
+    from tkinter import font
+    letters = font.nametofont("TkTextFont", root=box)
+    longest = max([letters.measure(str(v)) for v in box.cget("values")] or [0])
+    box.configure(width=max(minimum, -(-longest // letters.measure("0"))))
 
 
 def TextVar(*args, **kw):

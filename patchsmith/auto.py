@@ -57,7 +57,7 @@ LEFT_IN_SCENARIO = ("Only the texts outside the scenario files (.ks) are transla
                     "language.")
 REASON_WEB_LIVE = ("The game text is encrypted: PatchSmith translates it for you while you're playing, directly within "
                    "the game page, without needing to open the encrypted file. The first time a phrase appears, it "
-                   "will first be in English, then in Italian; after that, it will always be in Italian.")
+                   "is in the original language for a moment, then translated; after that, it is always translated.")
 REASON_CRC = "The game checks the integrity (CRC) of the text files: a modified file would not be loaded."
 REASON_CONSOLE = ("It's a game made for %s, run on the PC by an emulator or a port: its texts are in the game's own "
                   "formats, not in those of a PC engine, and PatchSmith cannot translate them. If you have the disc, "
@@ -1119,7 +1119,7 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
     log("  Original-language text files: %d (other languages in the game: %s)"
         % (len(sources), ", ".join(sorted(languages - {base})) or "none"))
     if base and base != "en" and "en" in languages:
-        log("  ! I'm translating the files into %s: In the game, you'll need to select that language, not English."
+        log("  ! I'm translating the files in %s: In the game, you'll need to select that language, not English."
             % language.label(base))
     if existing:  # files translated by a previous game profile (e.g. experimental) that must not be translated now
         _put_back_excluded(folder, [v.get("path") for v in _read_profile(existing).get("file", [])
@@ -1640,7 +1640,7 @@ def _mono_tables(folder, origin, dest_lang, log, translate_anyway=False):
         log("  The text tables stay untranslated in the files: only XUnity translates them while you play.")
         return []
     log("  Unity Localization: also translating the %s text tables inside their bundle (automatic backup): this way "
-        "the animated dialogues also appear in Italian" % language.label(source))
+        "the animated dialogues are translated too" % language.label(source))
     return entries
 
 
@@ -2297,7 +2297,7 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
             log("Partially complete: XUnity is installed, but the pre-translation is not yet complete (see above).")
         if is_ready:
             no_live = getattr(outcome.get("outcome"), "live", None) == "none"
-            log("Done. Start the game: the pre-translated phrases appear immediately in Italian; the others (e.g., "
+            log("Done. Start the game: the pre-translated phrases appear already translated; the others (e.g., "
                 "texts")
             log("generated on the fly) %s. In the game: ALT+T toggles original/translated."
                 % ("for now they stay untranslated (see above)" if no_live else "they are being translated live"))
@@ -3321,11 +3321,12 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
             similar = []
         if similar:
             s = similar[0]
-            was_at = ("which was in %s (that folder no longer exists: was the game moved?). Its profile now uses this "
-                      "folder" % s["folder"] if s["moved"] else "in %s" % s["folder"])
+            found = ("This folder doesn't have any translations yet, but it seems to be the same game as \"%s\", which "
+                     "was in %s and is already translated: %d saved texts. That folder no longer exists (was the game "
+                     "moved?): its profile now uses this one." if s["moved"] else
+                     "This folder doesn't have any translations yet, but it seems to be the same game as \"%s\", in "
+                     "%s, which is already translated: %d saved texts.") % (s["name"], s["folder"], s["texts"])
             output.append(Preflight(
-                "SAME_GAME", "This folder doesn't have any translations yet, but it seems to be the same game as "
-                                '"%s", %s, which is already translated: %d saved texts.\n\nShall I reuse its '
-                                "translations? That way I don't translate it from scratch: I only translate the "
-                                "missing texts." % (s["name"], was_at, s["texts"]), "reuse", s))
+                "SAME_GAME", found + "\n\nShall I reuse its translations? That way I don't translate it from scratch: "
+                                     "I only translate the missing texts.", "reuse", s))
     return output

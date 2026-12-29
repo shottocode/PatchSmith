@@ -347,7 +347,7 @@ def create(folder, dest_lang=None, outcome=None, logs=None, extra=None):
         overview.append("Last result: %s" % json.dumps(outcome.as_dict(), ensure_ascii=False, default=str))
     overview += list(extra or [])
     if problems:
-        overview.append("Not included: " + "; ".join(problems))
+        overview.append("Not included: %s" % "; ".join(problems))
     overview.append("Content: " + ", ".join(sorted(texts)))
     texts["summary.txt"] = "\n".join(overview)
 

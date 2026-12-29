@@ -33,8 +33,8 @@ def _number(n):
 
 
 def _count_label(n, one, many):
-    """'1 line', '2 lines'."""
-    return "%d %s" % (n, one if n == 1 else many)
+    """'1 line', '2 lines' (many: '%d lines'; whole, as they are in the files of the languages)."""
+    return one if n == 1 else many % n
 
 
 class Window:
@@ -72,7 +72,8 @@ class Window:
         self.search_entry.pack(side="left", padx=(4, 14))
         self.search.trace_add("write", lambda *_a: self._search_later())
         ttk.Label(bar, text="Show:").pack(side="left")
-        self.filter_choice = ttk.Combobox(bar, state="readonly", width=34, values=self._filter_labels())
+        self.filter_choice = ttk.Combobox(bar, state="readonly", values=self._filter_labels())
+        ui.widen(self.filter_choice, 34)
         self.filter_choice.pack(side="left", padx=(4, 0))
         self.filter_choice.current(self.filter_keys.index(filter_) if filter_ in self.filter_keys else 0)
         self.filter_choice.bind("<<ComboboxSelected>>", lambda _e: self.update_list())
@@ -146,11 +147,14 @@ class Window:
 
         buttons = ttk.Frame(frame)
         buttons.grid(row=5, column=0, sticky="ew", pady=(10, 0))
-        self.btn_save = ttk.Button(buttons, text="Save and apply to the game", underline=0, command=self.save)
+        self.btn_save = ttk.Button(buttons, text="Save and apply to the game", command=self.save)
         self.btn_save.pack(side="left")
-        self.btn_retranslate = ttk.Button(buttons, text="Re-translate selected…", underline=0,
+        self.btn_retranslate = ttk.Button(buttons, text="Re-translate selected…",
                                         command=self.retranslate_selected)
         self.btn_retranslate.pack(side="left", padx=6)
+        for button, letter in ((self.btn_save, "s"), (self.btn_retranslate, "r")):  # Alt+S and Alt+R, see below
+            if str(button.cget("text")).lower().startswith(letter):  # (not in every language)
+                button.configure(underline=0)
         ttk.Button(buttons, text="Close", command=self.close).pack(side="right")
         ttk.Button(buttons, text="Open the file (advanced)", command=self.open_file).pack(side="right", padx=6)
 
@@ -244,7 +248,7 @@ class Window:
             self.position_label.pack(side="left", padx=10)
             self.btn_next.pack(side="left")
         elif not self.shown:
-            self.position.set("No rows" + (" with this search" if self.search.get().strip() else ""))
+            self.position.set("No rows with this search" if self.search.get().strip() else "No rows")
             self.position_label.pack(side="left")
         if multi_page or not self.shown:
             self.pages_row.grid()
@@ -454,7 +458,7 @@ class Window:
         if self.changes:
             choice = self._choose("Save the changes?",
                                   "You have %s. Save the corrections and write them into the game?"
-                                  % _count_label(len(self.changes), "unsaved correction", "unsaved changes"),
+                                  % _count_label(len(self.changes), "1 unsaved correction", "%d unsaved changes"),
                                   [("Save", "save"), ("Don't save", "exit"), ("Cancel", None)])
             if choice == "save":
                 return self.save()
@@ -534,7 +538,7 @@ class Window:
         if not self.changes:
             return True
         choice = self._choose("Unsaved changes", "You have %s: save the corrections before continuing?"
-                              % _count_label(len(self.changes), "unsaved correction", "unsaved changes"),
+                              % _count_label(len(self.changes), "1 unsaved correction", "%d unsaved changes"),
                               [("Save and continue", "save"), ("Cancel", None)])
         if choice != "save":
             return False
@@ -575,7 +579,7 @@ class Window:
         text = ("I'm re-translating %s with new requests, so the translation can come out different from the current "
                 "one (even for the lines you fixed by hand: you chose them). If the new translation doesn't pass the "
                 "checks, the previous one stays. Then I write it into the game."
-                 % _count_label(len(lines), "line", "lines"))
+                 % _count_label(len(lines), "1 line", "%d lines"))
         if name in ("google", "deepl", "mymemory") and not any(k in ("12b", "4b") for _, k in buttons):
             text += ("\n\nWith %s the translation usually comes back the same: for a different one you need the local "
                      "translator."
@@ -624,11 +628,12 @@ class Window:
         if self.items.known_machine:
             text += ("Your manual corrections (%d) stay as they are. " % by_hand) if by_hand else ""
             if self.items.unannotated:
-                text += (("%s from an old version of PatchSmith, which didn't remember which ones you fixed by hand: "
-                          "I'll re-translate it too. " if self.items.unannotated == 1 else
-                          "%s from an old version of PatchSmith, which didn't remember which ones you fixed by hand: "
-                          "I'll re-translate them too. ")
-                         % _count_label(self.items.unannotated, "translation is", "translations are"))
+                text += _count_label(
+                    self.items.unannotated,
+                    "1 translation is from an old version of PatchSmith, which didn't remember which ones you fixed by "
+                    "hand: I'll re-translate it too. ",
+                    "%d translations are from an old version of PatchSmith, which didn't remember which ones you fixed "
+                    "by hand: I'll re-translate them too. ")
         else:
             text += ("This game has been translated using an older version of PatchSmith, which doesn't remember which "
                      "translations you corrected manually. I will also re-translate those. ")

@@ -41,7 +41,7 @@ class Fields:
         second.pack(anchor="w", pady=(6, 0))
         ttk.Label(first, text="Service:").pack(side="left")
         self.service_name = tk.StringVar()
-        self.service_choice = ttk.Combobox(first, textvariable=self.service_name, state="readonly", width=26)
+        self.service_choice = ttk.Combobox(first, textvariable=self.service_name, state="readonly")
         self.service_choice.pack(side="left", padx=(4, 12))
         self.service_choice.bind("<<ComboboxSelected>>", lambda _e: self._change_service())
         self.address_label = ttk.Label(first, text="Address:")
@@ -81,6 +81,7 @@ class Fields:
         """The names of the services in the language of the interface (the menu compares them)."""
         self._labels = {ui.translate(v["label"]): k for k, v in ai_service.SERVICES.items()}
         self.service_choice.configure(values=[v["label"] for v in ai_service.SERVICES.values()])
+        ui.widen(self.service_choice, 26)
         self._fill()
 
     def _fill(self):
@@ -138,7 +139,8 @@ class Fields:
         while playing can go to the service only with a yes of their own, because they cost money too."""
         selected = self.selected()
         text = ("The phrases found now are already translated. While you play, PatchSmith can also translate the new "
-                "phrases that appear (the first time they show in English for a moment). Who should do it?\n\n")
+                "phrases that appear (the first time they show in the original language for a moment). Who should do "
+                "it?\n\n")
         if ai_service.is_local(ai_service.SERVICES[self.service]["address"] or selected["address"]):
             text += "The AI service is a program on this PC: keep it open while you play."
         else:

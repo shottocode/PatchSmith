@@ -215,6 +215,9 @@ def cmd_status(a):
 ACCEPT_COST = "with the AI service: don't ask before spending (the amount to send is written anyway)"
 
 
+YES = ("y yes s si s\u00ec s\u00ed sim j ja o oui \u0434 \u0434\u0430").split()  # in the languages of the interface
+
+
 def _ask_cost(info, accepted=False):
     """Before sending texts to the AI service, which charges the user (see ai_service.confirm)."""
     if accepted:
@@ -222,7 +225,7 @@ def _ask_cost(info, accepted=False):
     if not sys.stdin or not sys.stdin.isatty():
         raise BackendError("The AI service charges your account: to start it without a question, add --accept-cost.")
     _log("\n" + ai_service.question(info))
-    return input(ui.translate("Shall I proceed? (yes/no)") + " ").strip().lower() in ("y", "yes", "s", "si", "s\u00ec")
+    return input(ui.translate("Shall I proceed? (yes/no)") + " ").strip().lower() in YES
 
 
 def cmd_auto(a):

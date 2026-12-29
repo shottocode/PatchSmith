@@ -1,10 +1,10 @@
-# PatchSmith (v0.6.1)
+# PatchSmith (v0.7.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.6.1 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.6.1/PatchSmith-0.6.1-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.7.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.0/PatchSmith-0.7.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -18,11 +18,11 @@ What it does:
 - translates it (by default with a local translator on your PC: no account, no limits);
 - writes it into the game, with a backup of every file it changes.
 
-Windows only. The interface is in Italian and English (the flag button switches it).
+Windows only. The interface is in English, Italian, Spanish, Brazilian Portuguese, French, German and Russian (the flag button switches it).
 
 ## Download and start
 
-1. Download [`PatchSmith-0.6.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.6.1/PatchSmith-0.6.1-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.7.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.0/PatchSmith-0.7.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
@@ -81,7 +81,7 @@ Machine translation has no context: expect machine-translation quality.
 - Every file PatchSmith changes is backed up first (of a web game's packed archive, only the part that will change); **Restore originals** puts back identical files and removes everything it added (files you edited by hand are kept). Where it can, PatchSmith only *adds* files and leaves the game's own files untouched.
 - Before starting it checks that the game is closed, that the folder is writable, that there is enough disk space and that the translator is ready.
 - After you play, it looks at what happened (crashes, files restored by a game update, letters the game's fonts cannot draw) and fixes what it can fix safely.
-- Letters the game's fonts lack are replaced with the closest ones, and labels that would not fit are asked shorter from the local translator.
+- Letters the game's fonts lack are replaced with the closest ones, and labels that would not fit are asked shorter from the local translator. In Unity games with TextMesh Pro, a translation too long for its space is also drawn smaller.
 
 ## Also
 

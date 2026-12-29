@@ -68,7 +68,7 @@ Please add or update a test with every change, and run the whole suite before op
 - **No circumventing protections:** no breaking developers' encryption, no online games or games with anti-cheat, no support for cracked copies or emulators.
 - **Downloads** come only from official releases, at pinned versions, with a verified SHA-256 (see `patchsmith/components.py`), and only after the user agrees.
 - **Only translations are shared**, never game files.
-- **Interface texts:** write the English text in the code and add its Italian translation to `patchsmith/ui_language/it.json` (`test_ui_language` checks that every text is there, with the same placeholders). Write singular and plural as two whole sentences, not sentences built from pieces: pieces cannot be translated.
+- **Interface texts:** write the English text in the code and add its translation to every file of `patchsmith/ui_language/` (`test_ui_language` checks that every text is there, with the same placeholders; for a language you don't know, `python -I smith.py interface --create <code>` translates the missing texts with the local translator). Write singular and plural as two whole sentences, not sentences built from pieces: pieces cannot be translated.
 - **Style:** lines up to 120 characters; keep each file's line endings (the repository stores files as they are).
 
 ## License

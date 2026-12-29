@@ -2,6 +2,17 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.7.0
+
+**New**
+- PatchSmith's window is now also in **Spanish**, **Brazilian Portuguese**, **French**, **German** and **Russian**. At the first start it takes the language of Windows; the flag button changes it at any time.
+- Unity games translated with XUnity.AutoTranslator: a translation too long for its space is drawn smaller (down to 60% of the game's size) instead of coming out of its box or being cut. It works with TextMesh Pro, which most Unity games use, and only where the original text was inside its space.
+
+**Fixed**
+- Messages made of several pieces (an operation stopped halfway, unsaved corrections, a disk almost full, a translator on pause...) stayed partly in English in the Italian interface.
+
+For a Unity game already translated, the after-play check adds the plugin for the long texts by itself, or press **Reapply**.
+
 ## 0.6.1
 
 **Fixed**

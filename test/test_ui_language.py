@@ -3,20 +3,22 @@
 Usage: python -I test/test_ui_language.py <test_folder_that_does_not_exist>
 - translation of the texts: identical, with values inside (%s, %d), translated pieces inside, log prefixes, several
   lines;
-- the English file: every translation has the same placeholders as the Italian text; texts already in another language
-  stay as they were and the code is not there;
+- the files of the languages: every program text is there, with the same placeholders in the same order and the names
+  of the buttons as they are on the buttons; texts already in another language stay as they were and the code is not
+  there;
 - command line: English commands and Italian aliases are the same; help (-h) in the interface language;
 - the window in English: buttons, drop-down menus, "From"/"To" languages (and back to the code), little flag with the
   languages menu; once a language is chosen, the whole window (log included) changes at once, without reopening, and
   remembers it.
 """
-import collections
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import tkinter as tk
+from tkinter import font as tkfont
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
@@ -101,41 +103,56 @@ def test_translation():
     ui.set_("en")
     check("in English (the code's language) no translation", ui.translate("Create report") == "Create report")
     languages = ui.languages()
-    check("available languages: English (from the code) and Italian (from the file)",
-              languages["en"]["name"] == "English" and languages["it"]["name"] == "Italiano")
-    # first start: the Windows language if PatchSmith has it (Italian), otherwise English; the chosen one is saved
+    names = {code: info["name"] for code, info in languages.items()}
+    check("available languages: English (from the code) and those of the files (%s)" % ", ".join(names.values()),
+          names == {"en": "English", "it": "Italiano", "es": "Español", "pt": "Português (Brasil)", "ru": "Русский",
+                    "de": "Deutsch", "fr": "Français"} and all(info["flag"] for info in languages.values()))
+    ui.set_("de")
+    capital = ui.translate(outcome.window(outcome.Outcome("NOT_SUPPORTED", automatic.REASON_CRC,
+                                                          actions=["create_report"]))["text"])
+    check("German: a reason after a colon keeps its capital letter (its first word can be a noun)",
+          ui.translate(automatic.REASON_CRC) in capital)
+    ui.set_("en")
+    # first start: the Windows language if PatchSmith has it, otherwise English; the chosen one is saved
     real, before = language.windows_language, os.environ.pop("PATCHSMITH_INTERFACE", None)
     try:
         defaults = {}
-        for windows in ("it-IT", "en-US", "fr-FR", "de-DE", None):
+        for windows in ("it-IT", "en-US", "fr-CA", "de-DE", "pt-PT", "ja-JP", None):
             language.windows_language = lambda default_language="it", w=windows: w
             defaults[windows] = ui.default_language()
     finally:
         language.windows_language = real
         if before is not None:
             os.environ["PATCHSMITH_INTERFACE"] = before
-    check("language at first start: the Windows one if available (Italian), otherwise English (%s)" % defaults,
-              defaults == {"it-IT": "it", "en-US": "en", "fr-FR": "en", "de-DE": "en", None: "en"})
+    check("language at first start: the Windows one if available, otherwise English (%s)" % defaults,
+              defaults == {"it-IT": "it", "en-US": "en", "fr-CA": "fr", "de-DE": "de", "pt-PT": "pt", "ja-JP": "en",
+                           None: "en"})
 
 
-def test_file():
-    with open(os.path.join(ui.FOLDER, "it.json"), encoding="utf-8") as f:
-        texts = json.load(f)["texts"]
-    mismatched = [k for k, v in texts.items() if collections.Counter(ui._MARKER.findall(k))
-               != collections.Counter(ui._MARKER.findall(v))]
-    check("Italian file: %d texts, every translation with the same placeholders (%s)" % (len(texts), mismatched[:3]),
-              len(texts) > 1000 and not mismatched)
-    plain = [v for v in texts.values() if readable(v) != v]
-    check("Italian file: accents, not apostrophes (%s)" % plain[:2], not plain)
-    # the code's texts that are not English (markers written into games, words to recognize the languages) stay as
-    # they are, and the code (e.g. the script for Godot) is not among the texts to translate
-    changed_files = [k for k, v in texts.items() if language.obvious_language(k.replace("e.g.", ""), "en")
-                     and v != k]
-    code = [k for k in texts if k.startswith("if ") or "==" in k or k.startswith("the and of ")]
-    check("Italian file: texts in other languages left as they were (%s), no code (%s)"
-          % (changed_files[:2], code[:2]), not changed_files and not code)
-    missing = [k for k in ui.program_texts() if k not in texts]
-    check("Italian file: every program text is there (%d missing: %s)" % (len(missing), missing[:2]), not missing)
+def _in_order(text):
+    """{kind of placeholder: those of the text, in order}: the values are put back by kind, one after the other."""
+    output = {}
+    for m in ui._MARKER.findall(text):
+        output.setdefault(m[-1], []).append(m)
+    return output
+
+
+def _renamed_buttons(texts):
+    """Sentences that quote a text of the window ('Reapply') and whose translation calls it in another way."""
+    quoted = re.compile(r"""(?<!\w)(['"])([A-Z][^'"%]{3,40}?)(?:…|\.\.\.)?\1(?!\w)""")
+    output = []
+    for k, v in texts.items():
+        for _q, name in quoted.findall(k):
+            label = texts.get(name) or texts.get(name + "…")
+            if label and k not in (name, name + "…") and label.rstrip("….").lower() not in v.lower():
+                output.append((name, v[:60]))
+    return output
+
+
+def test_files():
+    needed = list(ui.program_texts())
+    for code in sorted(set(ui.languages()) - {ui.SOURCE}):
+        _test_file(code, needed)
     check("program texts: no code or word lists",
               not ui._looks_like_text("if not _done:") and not ui._looks_like_text("if f == null:")
               and not ui._looks_like_text(" ".join(sorted(language._WORDS["en"])))
@@ -143,6 +160,83 @@ def test_file():
               and ui._looks_like_text("Continue?") and ui._looks_like_text("[Test] Continue?")
               and ui._looks_like_text("The game is open: close it and try again.")
               and ui._looks_like_text("Game texts: %d, already translated: %d%s, to translate: %d"))
+
+
+def _test_file(code, needed):
+    with open(os.path.join(ui.FOLDER, code + ".json"), encoding="utf-8") as f:
+        texts = json.load(f)["texts"]
+    mismatched = [k for k, v in texts.items() if _in_order(k) != _in_order(v)]
+    check("%s: %d texts, every translation with the same placeholders, in the same order (%s)"
+          % (code, len(texts), mismatched[:3]), len(texts) > 1000 and not mismatched)
+    edges = [k for k, v in texts.items() if not v.strip() or k.count("\n") != v.count("\n")
+             or k[:len(k) - len(k.lstrip())] != v[:len(v) - len(v.lstrip())]
+             or k[len(k.rstrip()):] != v[len(v.rstrip()):]]
+    check("%s: no empty translations, the same spaces at the start and at the end, the same lines (%s)"
+          % (code, edges[:3]), not edges)
+    renamed = _renamed_buttons(texts)
+    check("%s: the buttons quoted in a sentence are called as on the button (%s)" % (code, renamed[:3]), not renamed)
+    if code == "it":
+        plain = [v for v in texts.values() if readable(v) != v]
+        check("it: accents, not apostrophes (%s)" % plain[:2], not plain)
+    # the code's texts that are not English (markers written into games, words to recognize the languages) stay as
+    # they are, and the code (e.g. the script for Godot) is not among the texts to translate
+    changed_files = [k for k, v in texts.items() if language.obvious_language(k.replace("e.g.", ""), "en")
+                     and v != k]
+    code_inside = [k for k in texts if k.startswith("if ") or "==" in k or k.startswith("the and of ")]
+    check("%s: texts in other languages left as they were (%s), no code (%s)"
+          % (code, changed_files[:2], code_inside[:2]), not changed_files and not code_inside)
+    missing = [k for k in needed if k not in texts]
+    check("%s: every program text is there (%d missing: %s)" % (code, len(missing), missing[:2]), not missing)
+
+
+# messages that the program puts together from more pieces, as they are when they reach the window or the log
+COMPOSED = (
+    "Installing the local translator: stopped. 'Install…' resumes the download where it left off.",
+    "Analysis and translation: stopped. The translations done are saved: 'Analyze and translate' resumes from there.",
+    "Analysis and translation: translator not ready yet.", "No rows with this search",
+    "You have 1 unsaved correction. Save the corrections and write them into the game?",
+    "You have 3 unsaved changes: save the corrections before continuing?",
+    "Your manual corrections (2) stay as they are. 5 translations are from an old version of PatchSmith, which didn't "
+    "remember which ones you fixed by hand: I'll re-translate them too. If a new translation fails, the previous one "
+    "stays. Estimated time: 5 minutes (the game must stay closed). Then I write them into the game.",
+    "On the game's disk (D:) only 1.2 GB is free: PatchSmith saves a copy of the original files and adds its own files"
+    ". With a full disk the operation would stop halfway: free up some space and try again, or continue anyway.",
+    '12 phrases translated and written to the game (3 temporary lines replaced); 4 still untranslated ("Analyze and '
+    'translate" retries them with new parameters). The game is open: close it and try again.',
+    "7 written to the game, one left as it was (the line had been changed after the fix)",
+    "  -> not done: the game is open.", "Problems fixed: 1, to do: 2, to fix with the game closed or without "
+    "read-only: 3.", "  5 of 9 texts translated; 2 adapted to the font characters; 1 left untranslated (characters "
+    "that can't be drawn)",
+    "New phrases while playing: XUnity requests them from Google on its own, without PatchSmith's pauses, but Google "
+    "is paused (blocked) until 18:30 on 22/10: they stay untranslated. I'm turning off the translator, as you "
+    "requested.",
+    "[to do] The game is open: close it and try again.",
+    "    already tried to fix it on 22/10 at 18:30 (3 files), but the problem is still there",
+    "Google is paused and resumes at 18:30 tomorrow (block received at 18:30): PatchSmith won't send requests before "
+    "then, so as not to extend it.",
+    "Steam: Italian (it) is one of the official languages",
+    'Steam recognizes this game ("Forager", launched by Forager.exe): Italian (it) is not one of the official '
+    "languages",
+    "I can't find the game settings yet: start it once and close it, then repeat 'Analyze and translate' and I'll try "
+    "to set Italian (it) myself (or choose Italian (it) in the game's options menu).",
+)
+
+
+def test_composed():
+    """Nothing stays in English in the messages made of more pieces."""
+    before = ui.current()
+    try:
+        for code in sorted(set(ui.languages()) - {ui.SOURCE}):
+            ui.set_(code)
+            left = []
+            for text in COMPOSED:
+                shown = ui.translate(text)
+                same = [pair for pair in re.findall(r"(?=(?<![\w'])([a-z']+ [a-z']+)\b)", text) if pair in shown]
+                if same or shown == text:
+                    left.append((shown, same))
+            check("%s: nothing stays in English in the messages made of more pieces (%s)" % (code, left[:3]), not left)
+    finally:
+        ui.set_(before)
 
 
 def _pixel_png(path):
@@ -251,8 +345,6 @@ def test_music(app):
     """Background music: off by default, the button with the note turns it on and off (and remembers it); Windows does
     the loop without gaps (tested with silence); "Mine" with exactly 16 bars."""
     import inspect
-    import re
-    import time
     from patchsmith import music
     calls, actual = [], (music.launch, music.stop)
     music.launch, music.stop = (lambda *_a: calls.append("start")), (lambda: calls.append("stop"))
@@ -295,6 +387,27 @@ def test_music(app):
               and measures == [8] * 16)
     check("music ready in advance: generated and saved the first time, then read from the file (%.3f s)" % seconds,
               generated and written_lang and loaded == generated and seconds < 0.5)
+
+
+def _cut(w, output):
+    """The texts of the window that do not fit in their widget, or that go out of the window."""
+    top = w.winfo_toplevel()
+    for c in w.winfo_children():
+        if not c.winfo_ismapped() or isinstance(c, tk.Toplevel):
+            continue
+        try:
+            text = str(c.cget("text")).strip()
+        except tk.TclError:  # (it shows no text)
+            text = ""
+        if text and (c.winfo_reqwidth() > c.winfo_width() + 1
+                     or c.winfo_rootx() + c.winfo_width() > top.winfo_rootx() + top.winfo_width()):
+            output.append(text)
+        if isinstance(c, gui.ttk.Combobox):
+            font = tkfont.nametofont("TkTextFont", root=c)
+            room = int(c.cget("width")) * font.measure("0")
+            output += [v for v in map(str, c.cget("values")) if font.measure(v) > room]
+        _cut(c, output)
+    return output
 
 
 def test_window(base):
@@ -375,6 +488,18 @@ def test_window(base):
                       and app.src_lang.get() == "Detect automatically"
                       and app.text.get("1.0", "end").strip() == log_en
                       and app.state.get() == "Translated 400 of 1654 (24%)...")
+            cut, sizes = {}, {}
+            for code in ui.languages():
+                app._change_ui(code)
+                for service in ("google", "deepl", "mymemory", "ai", "local"):
+                    app.translator.set(gui.TRANSLATORS[service])
+                    app._change_translator()
+                    root.update()
+                    cut.update({(code, service): x for x in [_cut(root, [])[:2]] if x})
+                sizes[code] = root.winfo_width()
+            app._change_ui("en")
+            check("in every language, with every translator, no button, label or menu entry is cut (window %s): %s"
+                  % (sizes, cut), len(sizes) == len(ui.languages()) and not cut)
         finally:
             gui.subprocess.Popen = real
     finally:
@@ -446,7 +571,8 @@ def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
     test_translation()
-    test_file()
+    test_files()
+    test_composed()
     test_command_line(base)
     test_window(base)
     test_executable(base)
@@ -458,4 +584,5 @@ def main(base):
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1]))

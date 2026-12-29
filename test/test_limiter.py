@@ -146,7 +146,7 @@ def main(base):
     except backend.Blocked as e:
         pause = str(e)
     check("persistence: a new start during the pause sends no request and says until when",
-              not opener2.requests and "is paused until" in pause)
+              not opener2.requests and "is paused and resumes" in pause)
     clock.t += 86400 + 1
     check("after the pause it tries again", backend.GoogleFree(log=silent, opener=opener2, limiter=lim2)
               .translate_lines(["hello"], "en", "it") == ["[it] hello"])

@@ -284,8 +284,8 @@ def set_language(root, dest_lang, consent=False, log=print):
                   "backups." % (name, NAME, root, writes),
                   "Start the game as usual: menus, texts and subtitles should be in %s (voices stay the original ones, "
                   "as in the official version)." % name,
-                  "If the game is in French, German or Spanish, it's the platform that imposes it: leave it on English "
-                  "(or choose %s). If a program doesn't start or stays in English, press 'Restore originals' and "
-                  "report it." % name,
+                  "If the game is in yet another language, it's the platform that imposes it: leave it on English "
+                  "(or choose %s). If a program doesn't start or stays in English, press 'Restore "
+                  "originals'." % name,
                   "An update or a verification of the game files undoes the change: press 'Analyze and translate' "
                   "again and PatchSmith reapplies it by itself."]

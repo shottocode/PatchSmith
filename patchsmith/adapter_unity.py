@@ -50,9 +50,11 @@ SERVICE_PLUGIN = "BepInEx/plugins/Patchsmith/Patchsmith.Servizio.dll"
 # written by the plugin at every game start: whether and how it started the translator (for the after-play checks)
 SERVICE_STATE = "BepInEx/patchsmith-servizio-stato.txt"
 SERVICE_SOURCE = os.path.join(PROJECT_FOLDER, "components", "plugin", "PatchsmithServizio.cs")
-# Unity's text components draw the characters one by one, from left to right. For these languages (Arabic and Hebrew go
-# from right to left, the Arabic letters join, the Hindi i goes before its consonant) a second plugin prepares the
-# texts when XUnity gives them to the component: XUnity's cache and the translation memory keep them as they are read
+# A second plugin works on the translations when XUnity gives them to the text component: those too long for their space
+# become smaller (all languages: XUnity does it only with Unity's old Text, not with TextMesh Pro). Then, Unity's
+# components draw the characters one by one, from left to right: for these languages (Arabic and Hebrew go from right to
+# left, the Arabic letters join, the Hindi i goes before its consonant) it also prepares the texts. XUnity's cache and
+# the translation memory keep them as they are read
 WRITING_LANGS = ("ar", "he", "hi")
 WRITING_PLUGIN = "BepInEx/plugins/Patchsmith/Patchsmith.Writing.dll"
 WRITING_SOURCES = [os.path.join(PROJECT_FOLDER, "components", "plugin", n)
@@ -622,12 +624,14 @@ def _compile_plugin(folder, info):
     _compile(folder, info, SERVICE_PLUGIN, [SERVICE_SOURCE])
 
 
-def _compile_writing(folder, info):
-    """The plugin that writes the languages of WRITING_LANGS as they are read (PatchsmithWriting.cs)."""
-    _compile(folder, info, WRITING_PLUGIN, WRITING_SOURCES, ["BepInEx/core/0Harmony.dll"])
+def _compile_writing(folder, info, a):
+    """The plugin that makes the translations too long for their space smaller and, for the languages of WRITING_LANGS,
+    writes them as they are read (PatchsmithWriting.cs)."""
+    _compile(folder, info, WRITING_PLUGIN, WRITING_SOURCES, ["BepInEx/core/0Harmony.dll"],
+             ["-define:SHAPING"] if needs_writing(a) else [])
 
 
-def _compile(folder, info, plugin, sources, others=()):
+def _compile(folder, info, plugin, sources, others=(), defines=()):
     """Compiles a plugin against THIS game's libraries (so it works with every Unity version); for IL2CPP against
     BepInEx 6 (-define:IL2CPP). others: more libraries of BepInEx. Writes under a temporary name and then renames."""
     csc = _csc()
@@ -649,7 +653,7 @@ def _compile(folder, info, plugin, sources, others=()):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     temp_file = dest + TMP_SUFFIX
     command = [csc, "-nologo", "-noconfig", "-nostdlib", "-target:library", "-optimize", "-out:" + temp_file] + \
-        options + ["-r:" + r for r in references] + list(sources)
+        options + list(defines) + ["-r:" + r for r in references] + list(sources)
     outcome = subprocess.run(command, capture_output=True, timeout=180,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if outcome.returncode != 0 or not os.path.exists(temp_file):
@@ -775,21 +779,27 @@ def writing_note(a):
 
 
 def _configure_writing(folder, info, a, log):
-    """Puts the plugin of WRITING_LANGS in the game, or removes it if the language is another one now."""
+    """Puts in the game the plugin that works on the translations when they go on the screen (see WRITING_LANGS). If it
+    can't be compiled the game is translated all the same: it is said only for the languages that need it."""
     path = _path(folder, WRITING_PLUGIN)
-    if needs_writing(a):
-        try:
-            _compile_writing(folder, info)
-            log(DETAIL + "  %s: PatchSmith prepares the texts in the game, so that they are written as they are read"
-                % language.label(a))
-        except (UnityError, OSError, subprocess.SubprocessError) as e:
+    try:
+        _compile_writing(folder, info, a)
+    except (UnityError, OSError, subprocess.SubprocessError) as e:
+        if needs_writing(a):
             log("  ! %s (%s)" % (writing_note(a), e))
-    elif os.path.exists(path):
-        os.remove(path)
+        else:
+            log(DETAIL + "  The translations too long for their space can't become smaller in this game (%s)" % e)
+        if os.path.exists(path):  # (of the language before this one, or of another version)
+            os.remove(path)
         try:
             os.rmdir(os.path.dirname(path))
         except OSError:  # (the other plugin is there)
             pass
+        return
+    if needs_writing(a):
+        log(DETAIL + "  %s: PatchSmith prepares the texts in the game, so that they are written as they are read"
+            % language.label(a))
+    log(DETAIL + "  The translations too long for their space become smaller, when the game uses TextMesh Pro")
 
 
 def google_free():

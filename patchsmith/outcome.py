@@ -138,11 +138,12 @@ def _known_error(error):
 
 HOW_TO_SEE_IT = {
     "unity": "The translation is installed within the game (BepInEx + XUnity.AutoTranslator).\n\nStart the game as "
-             "usual: the pre-translated phrases appear immediately in Italian; the others appear in the original "
+             "usual: the pre-translated phrases appear already translated; the others appear in the original "
              "language for a moment, then are translated. In the game: ALT+T switches between the original and the "
              "translation.",
     "unity-localization": "The game's text tables are translated (the originals are saved and can be put back with "
-                          '"Restore originals").\n\nIn the game, keep English selected: its texts are now translated.',
+                          '"Restore originals").\n\nIn the game, keep the original language selected (usually '
+                          "English): its texts are now translated.",
     "gamemaker": "The game's text files are translated (the originals are saved and can be put back with \"Restore "
                  'originals").\n\nIn the game, keep the original language selected, usually English.',
     "xna": "The translation is installed as additional language files (the original files have not been "
@@ -174,7 +175,7 @@ STATE = {
     "OK": "completed.", "PARTIAL": "partially completed.", "NOTHING_TO_DO": "nothing to do.",
     "OFFICIAL": "the game already has the official language.", "NOT_SUPPORTED": "game not supported yet.",
     "ANTICHEAT": "game with anti-cheat, nothing changed.", "GAME_OPEN": "the game is open.",
-    "TRANSLATOR_BLOCKED": "translator stopped.", "TRANSLATOR_MISSING": "translator not ready.",
+    "TRANSLATOR_BLOCKED": "translator stopped.", "TRANSLATOR_MISSING": "translator not ready yet.",
     "ALREADY_ORIGINAL": "the game already has its original files.", "PERMISSIONS": "files locked.",
     "WRONG_FOLDER": "folder to change.", "ERROR": "failed.",
 }

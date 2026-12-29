@@ -62,6 +62,11 @@ def when(instant):
     return "at %s on %s" % (moment.strftime("%H:%M"), moment.strftime("%d/%m"))
 
 
+def until(instant):
+    """'until 18:30 tomorrow'."""
+    return when(instant).replace("at", "until", 1)
+
+
 class _Lock:
     """File lock (os.O_EXCL): one abandoned for more than 60 s is considered free."""
 
@@ -203,8 +208,8 @@ class Limiter:
             return "%s: %s, resumes %s." % (NAMES.get(self.service, self.service),
                                                 block.get("detail") or "quota reached", when(block["until"]))
         if now < block.get("until", 0):
-            return ("%s is paused until %s (block received %s): PatchSmith won't send requests before then, so as not "
-                    "to extend it." % (NAMES.get(self.service, self.service), when(block["until"]),
+            return ("%s is paused and resumes %s (block received %s): PatchSmith won't send requests before then, so "
+                    "as not to extend it." % (NAMES.get(self.service, self.service), when(block["until"]),
                                      when(block.get("since", now))))
         return None
 
@@ -284,7 +289,8 @@ class Limiter:
                                     "kind": "quota", "http": http, "detail": detail, "disabled": False},
                                    **(extra or {}))
                 self._write(data)
-                return "%s paused until %s (%s)." % (NAMES.get(self.service, self.service), when(until), detail)
+                return "%s is paused and resumes %s (%s)." % (NAMES.get(self.service, self.service), when(until),
+                                                              detail)
             most_recent = s.get("last_ok") and now - s["last_ok"] < DAY
             successes_24h = s.get("ok_total", 0)
             kind = "after_traffic" if (self.session_ok or most_recent) else "cold"
@@ -304,7 +310,7 @@ class Limiter:
         if kind == "cold":
             return ("%s rejected the first request: it's not an exceeded limit, %s doesn't accept automatic requests "
                     "from this program (this happens to many). Retrying right away won't help and could extend the "
-                    "block: PatchSmith won't retry before %s. The translations done stay saved. To continue right "
+                    "block: PatchSmith can retry %s, not before. The translations done stay saved. To continue right "
                     "away, use the local translator (recommended: no limits and no blocks), or DeepL (free with your "
                     "own key, 500,000 characters per month) or MyMemory (no account needed)."
                     % (name, name, when(until)))

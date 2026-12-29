@@ -64,6 +64,7 @@ PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": (
                         "LOCAL_MISSING": ("Local translator to install", "question"),
                         "SAME_GAME": ("Same game already translated?", "question")}
 _STOPPED = object()  # result of a work stopped with the "Stop" button
+PADDING = 12  # around the contents of the window
 MAX_LOGS = 30  # operation logs kept on disk (the oldest are deleted)
 
 
@@ -187,7 +188,6 @@ class App:
             icon.apply(root)
         except tk.TclError:  # damaged images: Tk's icon stays
             pass
-        root.minsize(770, 480)  # (the row of the buttons, in the language with the longest names)
         prefs = self._read_settings()
         # interface language (flag at the top right): the texts are translated when the window shows them
         self.ui_lang = ui.set_(prefs.get("interface") or ui.default_language())
@@ -208,7 +208,7 @@ class App:
             prefs["from"] = language.AUTO
         self.colors = theme.apply(root, self.theme_choice)
 
-        frame = ttk.Frame(root, padding=12)
+        frame = ttk.Frame(root, padding=PADDING)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
 
@@ -269,14 +269,14 @@ class App:
         src_lang = language.label(prefs.get("from") or language.AUTO)
         self.src_lang = tk.StringVar(value=ui.translate(src_lang if src_lang in source_items
                                                         else language.label(language.AUTO)))
-        ttk.Combobox(options, textvariable=self.src_lang, values=source_items, state="readonly",
-                     width=22).pack(side="left", padx=(4, 12))
+        self.source_choice = ttk.Combobox(options, textvariable=self.src_lang, values=source_items, state="readonly")
+        self.source_choice.pack(side="left", padx=(4, 12))
         ttk.Label(options, text="To:").pack(side="left")
         a = language.label(prefs.get("to") or language.windows_language())
         self.a = tk.StringVar(value=ui.translate(a if a in target_items else
                                                         language.label(language.windows_language())))
-        ttk.Combobox(options, textvariable=self.a, values=target_items, state="readonly",
-                     width=32).pack(side="left", padx=(4, 12))
+        self.target_choice = ttk.Combobox(options, textvariable=self.a, values=target_items, state="readonly")
+        self.target_choice.pack(side="left", padx=(4, 12))
         # forced_backend is for the automatic tests ("fake")
         self.forced_backend = None
 
@@ -292,7 +292,7 @@ class App:
         self.translator = tk.StringVar(value=TRANSLATORS[chosen])
         self._chosen = chosen
         self.translator_choice = ttk.Combobox(services, textvariable=self.translator, values=list(TRANSLATORS.values()),
-                                              state="readonly", width=32)
+                                              state="readonly")
         self.translator_choice.pack(side="left", padx=(4, 8))
         self.translator_choice.bind("<<ComboboxSelected>>", lambda _e: self._change_translator(just_chosen=True))
         self.credential_label = ttk.Label(services, text="")
@@ -314,7 +314,7 @@ class App:
         self._then = None  # to redo after installing the local translator (e.g. "Analyze and translate")
         self.local_model = tk.StringVar(value=LOCAL_MODELS[model])
         self.model_choice = ttk.Combobox(services, textvariable=self.local_model,
-                                           values=list(LOCAL_MODELS.values()), state="readonly", width=22)
+                                           values=list(LOCAL_MODELS.values()), state="readonly")
         self.model_choice.bind("<<ComboboxSelected>>", lambda _e: self._choose_model())
         self.btn_install = ttk.Button(services, text="Install…", command=self._install_local)
         self._change_translator(first=True)
@@ -339,6 +339,7 @@ class App:
         self.btn_stop = ttk.Button(buttons, text="Stop", command=self._stop)
         self.btn_stop.pack(side="right", padx=6)
         self.btn_stop.state(["disabled"])
+        self._rows = (corner, options, services, buttons)  # (see _fit_window)
         # disabled while a work is running: never two works at once (nor translator changes halfway)
         self.buttons = [self.btn_translate, self.btn_fix, self.btn_glossary, self.btn_shared, self.btn_restore,
                          self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
@@ -385,6 +386,7 @@ class App:
         self.btn_news = ttk.Button(self.news, text="What's new", command=self._open_download_page)
         self.buttons.append(self.btn_update)
         self.btn_updates_off = ttk.Button(self.news, text="Don't check again", command=self._change_updates)
+        self._fit_window()
 
         self.root.after(100, self._drain_queue)
         self.root.after(3000, self._watch_live)
@@ -448,6 +450,8 @@ class App:
             self.model_choice.pack(side="left", padx=(0, 8))
         self.ai.show(self._chosen == "ai", self.translator_choice.master.winfo_children()[0])
         self._update_service_status()
+        if not first:
+            self._fit_window()
         if just_chosen:
             self._save_settings()
         if just_chosen and self._chosen == "ai":
@@ -756,12 +760,23 @@ class App:
         self.model_choice.configure(values=list(LOCAL_MODELS.values()))
         self.local_model.set(LOCAL_MODELS[model])
         self.btn_language.configure(image=self._flags.get(self.ui_lang))
+        self._fit_window()
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", "".join(self._shown_line(r) + "\n" for r in self._log_lines))
         self.text.see("end")
         self.text.configure(state="disabled")
         self._save_settings()
+
+    def _fit_window(self):
+        """The drop-down menus and the window as wide as their texts need in this language."""
+        for box, minimum in ((self.source_choice, 22), (self.target_choice, 32), (self.translator_choice, 32),
+                             (self.model_choice, 22)):
+            ui.widen(box, minimum)
+        self.root.update_idletasks()
+        # (not the status line: a long message must not leave the window wide)
+        corner, options, *others = [w.winfo_reqwidth() for w in self._rows]
+        self.root.minsize(max(770, 2 * PADDING + max([corner + options] + others)), 480)
 
     def _target_lang(self):
         a = language.code(getattr(self, "_labels", {}).get(self.a.get(), self.a.get()))
@@ -991,10 +1006,10 @@ class App:
             if operation == "update":
                 self.state.set("Update stopped: PatchSmith hasn't changed.")
             elif description.startswith("Installing"):
-                self.state.set(description + ": stopped. 'Install…' resumes the download where it left off.")
+                self.state.set("%s: stopped. 'Install…' resumes the download where it left off." % description)
             else:
-                self.state.set(description + ": stopped. The translations done are saved: 'Analyze and translate' "
-                                             "resumes from there.")
+                self.state.set("%s: stopped. The translations done are saved: 'Analyze and translate' resumes from "
+                               "there." % description)
             self._log("Stopped.")
             self._close_log()
             return
@@ -1158,10 +1173,10 @@ class App:
         choice = theme.choose(
             self.root, self.colors, "Translation while playing",
             "The phrases found now are already translated. While you play, PatchSmith can keep its translator on to "
-            "also translate the new phrases that appear (the first time they show in English for a moment).\n\nIt "
-            "starts with the game and closes on its own when you close the game. It uses the graphics card (about 3 GB "
-            "of memory) only while you play. While it's on, below you'll see from time to time what it has translated, "
-            "and you can stop it with a button.\n\nKeep it on?",
+            "also translate the new phrases that appear (the first time they show in the original language for a "
+            "moment).\n\nIt starts with the game and closes on its own when you close the game. It uses the graphics "
+            "card (about 3 GB of memory) only while you play. While it's on, below you'll see from time to time what "
+            "it has translated, and you can stop it with a button.\n\nKeep it on?",
             [("Yes, keep it on", True), ("No, only the saved translations", False)], "question")
         if choice is None:  # dialog closed: it stays as it was
             return

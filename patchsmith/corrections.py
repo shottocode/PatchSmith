@@ -270,7 +270,7 @@ def _problems_of(x, problem, dest, pattern, protected, references, machine, prov
         first = tr.split()[0] if tr.split() else ""
         if _INFINITIVE.match(first) and not _NOT_INFINITIVE.search(first):
             shape = _imperative(first)
-            x.problems.setdefault("suspicious", "infinitive verb: buttons usually use %s" % (
+            x.problems.setdefault("suspicious", "infinitive verb: Italian buttons usually use %s" % (
                 '"%s", not "%s"' % (shape, first) if shape else 'the imperative ("%s" is in the infinitive)' % first))
 
 
