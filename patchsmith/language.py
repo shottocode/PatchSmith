@@ -216,6 +216,29 @@ def calendar_names(code):
     return dict(short, **output)  # ("May" is both: the long one)
 
 
+_SWITCH_WORDS = {  # "on" and "off" of an option
+    "it": "sì no", "es": "sí no", "fr": "oui non", "de": "an aus", "pt": "sim não", "nl": "aan uit",
+    "pl": "wł. wył.", "sv": "på av", "no": "på av", "da": "til fra", "fi": "päällä pois",
+    "cs": "zap. vyp.", "hu": "be ki", "tr": "açık kapalı", "vi": "bật tắt",
+    "ru": "вкл. выкл.", "uk": "увімк. вимк.",
+    "ja": "オン オフ", "ko": "켬 끔", "zh-CN": "开 关", "zh-TW": "開 關"}
+
+
+def switches(texts, orig, dest):
+    """{text: translation} of the "On" and "Off" of the options, if a game in English has both: alone, a translator
+    takes "on" for "on the table". Empty for a language that is not in the list."""
+    pair = (_SWITCH_WORDS.get(dest) or _SWITCH_WORDS.get(dest.split("-")[0]) or "").split()
+    found = [(t, t.strip().lower()) for t in texts if t.strip().lower() in ("on", "off")]
+    if orig.split("-")[0] != "en" or not pair or len({word for _, word in found}) < 2:
+        return {}
+    output = {}
+    for text, word in found:
+        new, old = pair[word == "off"], text.strip()
+        new = new.upper() if old.isupper() else new[0].upper() + new[1:] if old[0].isupper() else new
+        output[text] = text.replace(old, new)
+    return output
+
+
 # --- detection ----------------------------------------------------------------------------------
 
 _WRITING_SYSTEMS = [  # (language, character ranges)

@@ -49,6 +49,19 @@ class Filter:
         return c in self.added or self.base is None or c in self.base
 
 
+def lacks_letters(allowed, translations, dest_lang):
+    """True if a letter of the translations {original: text} is not in the game's fonts and can't be replaced with a
+    similar one (the l with a stroke of Polish, a Cyrillic letter): where the engine can draw it with another font, all
+    the letters of the game are then the real ones, instead of some texts with them and some without."""
+    if allowed is None:
+        return False
+    new = set()
+    for source, t in translations.items():
+        if isinstance(t, str):
+            new.update(set(t).difference(source))
+    return any(c.isalpha() and adapt_chars(c, Filter(allowed), dest_lang) is None for c in new)
+
+
 def adapt_without(text, excluded, target_lang):
     """The text without the 'excluded' characters (the ones the game said it cannot draw), replaced only with ASCII
     characters (è -> e', ò -> o': for the other accented characters it is not known whether the font has them), the

@@ -1,10 +1,10 @@
-# PatchSmith (v0.3.0)
+# PatchSmith (v0.4.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.3.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.4.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.4.0/PatchSmith-0.4.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -20,7 +20,7 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 ## Download and start
 
-1. Download [`PatchSmith-0.3.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.3.0/PatchSmith-0.3.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.4.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.4.0/PatchSmith-0.4.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed with **Steam games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
@@ -42,15 +42,16 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | Unity with Unity Localization (also IL2CPP) | **Supported**: translates the string tables inside their bundles, even with a checksummed or binary catalog. Tested on SWORN and Big Dig |
 | Unreal Engine 4 (unencrypted paks) | **Supported**: translated `.locres` files in a new patch pak; the game's paks are not touched. Tested on Dungeon Defenders: Awakened |
 | GameMaker with external localization files | **Supported**: line files, per-language JSON dictionaries, CSV tables. Tested on Dokimon, Forager, Another Door, Megaloot |
+| GameMaker with the texts in its code (`data.win`) | **Supported (new)** if the game is compiled for the virtual machine (VM): only the texts that surely appear on the screen are translated, with a backup of the file. The others stay in the original language, because the game may use them to work |
 | XNA / FNA / MonoGame with localized .NET resources | **Supported**: adds translated satellite assemblies. Tested on Rogue Legacy |
-| Godot 4 with translation tables | **Supported** (4.0-4.8, data pack in a `.pck` or inside the executable) without touching the game's files (`override.cfg` and a small script). Tested on You Know The Drill |
+| Godot 4 | **Supported** (4.0-4.8, data pack in a `.pck` or inside the executable) without touching the game's files (`override.cfg` and a small script), with translation tables or, **new**, without them: the texts are read from the game's scenes and scripts. Tested on You Know The Drill, Digseum |
 | Electron / NW.js / HTML5 | **Supported**: JSON data and menus. Tested on Sudoku Mansion |
 | Web games with encrypted files (e.g. GemShell) | **Translated while you play**, when the game has a readable `preload.js`. The encrypted file is never opened. Tested on Now That's a Big Dragon |
 | RPG Maker MV and MZ | **Supported (new)**: dialogues, choices, menus, items and skills, in the game's data files. Scripts, plugin commands and the names that plugins look up stay as they are |
-| Ren'Py 6.18 or newer | **Supported (new)**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. Tested on The Question |
+| Ren'Py 6.18 or newer | **Supported (new)**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
 | Unity IL2CPP (64-bit) without Unity Localization | **Supported (new)**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). Not yet for Unity 6.5.1 and later: BepInEx 6 cannot read their IL2CPP metadata (version 107), PatchSmith says so without installing |
 | Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported (new)**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
-| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker text compiled in `data.win`, Godot 3, Godot 4 without translation tables, older RPG Makers (XP, VX, VX Ace, 2000, 2003), KiriKiri, Wolf | Detected, not supported yet |
+| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker compiled with YYC without text files, Godot 3, older RPG Makers (XP, VX, VX Ace, 2000, 2003), KiriKiri, Wolf | Detected, not supported yet |
 | Web games packed in one archive (`app.asar`, `package.nw`), TyranoScript / TyranoBuilder | Detected, not supported yet: PatchSmith says why and changes nothing |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |
 

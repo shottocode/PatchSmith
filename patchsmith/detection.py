@@ -47,10 +47,13 @@ ADVICE = {
     "RenPy": "Supported (Ren'Py 6.18 or newer): PatchSmith reads the dialogues and menus from the game's scripts and "
              "adds the translation as new files (game/patchsmith), without modifying the game's own. Encrypted scripts "
              "and archives in the developer's own format: not supported.",
-    "Godot": "Supported (Godot 4) if the game uses Godot's translation tables: PatchSmith reads the English table from "
-             "the data package (without modifying it) and adds the translation next to the executable (override.cfg).",
-    "GameMaker": "Supported if the game has external localization files (e.g., Localization/english_*.txt): PatchSmith "
-                 "will translate them with a backup. Text written in the code (data.win): not supported yet.",
+    "Godot": "Supported (Godot 4): PatchSmith reads the texts from the game's translation tables or, if it has none, from "
+             "its scenes and scripts (without modifying the data package) and adds the translation next to the "
+             "executable (override.cfg).",
+    "GameMaker": "Supported if the game has external localization files (e.g., Localization/english_*.txt) or if its "
+                 "texts are in data.win: PatchSmith translates them with a backup, and of the texts written in the "
+                 "code only those that surely appear on the screen. Games compiled with YYC, without text files: not "
+                 "supported.",
     "Unreal": "Supported (Unreal 4 and 5, also with IoStore) if the paks are not encrypted: PatchSmith translates the "
               ".locres files and adds a patch pak. Encrypted paks are not opened: PatchSmith does not bypass developer "
               "protections.",

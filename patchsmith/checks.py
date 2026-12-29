@@ -41,8 +41,8 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, components,
-               shared_file, interruption)
+from . import (__version__, adapter_godot, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, components,
+               godot_texts, shared_file, interruption)
 from . import language, legacy, system
 from .adapter_webjson import write_atomic
 from .backend import BackendError, create_backend
@@ -1208,6 +1208,59 @@ def _verify_xna(c):
 RENPY_ERRORS = ("traceback.txt", "errors.txt")  # written by Ren'Py next to the executable when it shows its error page
 
 
+def _godot_folder(c):
+    """The folder of the game's package, where the translation is."""
+    entry = c.profile.get("godot") or {}
+    return os.path.dirname(os.path.join(c.folder, *str(entry.get("pck") or "x").split("/")))
+
+
+def _verify_godot(c):
+    folder, entry = _godot_folder(c), c.profile.get("godot") or {}
+    problems = []
+    dropped = adapter_godot.missing_files(folder)
+    if dropped:
+        problems.append(Problem(
+            "TRANSLATION_REMOVED", "warning", "The files with the translations (%s) are no longer in the game: "
+                                          "perhaps due to an update. I'll re-add them with the saved translations."
+                                          % ", ".join(dropped[:2]),
+            remedy=lambda: _reapply(c), safe=True, signal="removed:" + "|".join(sorted(dropped)), key="reapply",
+            action="reapply"))
+    changed = adapter_godot.package_changed(folder)
+    if changed:
+        problems.append(Problem(
+            "UPDATED", "warning", 'The game has been updated (%s): press "Analyze and translate" to translate the '
+                                    "new texts too." % changed,
+            signal="package:%s" % changed, action="translate"))
+    new = godot_texts.new_seen(folder, entry) if entry.get("texts") else []
+    if new:
+        n, example = len(new), " ".join(new[0].split())[:60]
+        signal = "seen:" + _sha1("|".join(new).encode("utf-8"))[:12]
+        if c.retranslate:
+            problems.append(Problem(
+                "SENTENCES_TO_REDO", "info", 'While you were playing, %d new texts appeared (e.g. "%s"): translating '
+                                             "them now." % (n, example),
+                remedy=lambda: _add_seen_godot(c), safe=True, signal=signal, action="translate"))
+        else:  # (not while PatchSmith is opening: see _verify_journal)
+            problems.append(Problem(
+                "SENTENCES_TO_RETRANSLATE", "warning", 'While you were playing, %d new texts appeared (e.g. "%s"): '
+                                                       'press "Re-translate" to translate them now (the next "Analyze '
+                                                       'and translate" also does it).' % (n, example),
+                action="retranslate", signal=signal, extra={"sentences": n}))
+    return problems
+
+
+def _add_seen_godot(c):
+    """Translates the texts seen while playing and adds them to the translation in the game."""
+    from . import auto as automatic
+    d = {}
+    done = automatic.godot_complete(c.path, c.log, network=True, backend=c.translator or _profile_translator(c.profile),
+                                    outcome=d)
+    e = d.get("outcome")
+    text = "translations in the game: %d%s" % (e.translated_items, ", left untranslated: %d" % e.remaining
+                                               if e.remaining else "") if e is not None else ""
+    return bool(done), text
+
+
 def _verify_renpy(c):
     problems = []
     manifest = adapter_renpy.read_manifest(c.folder)
@@ -1360,6 +1413,8 @@ def _installed(c):
         return adapter_xna.manifest_present(c.folder)
     if c.engine == "renpy":
         return adapter_renpy.manifest_present(c.folder)
+    if c.engine == "godot":
+        return adapter_godot.manifest_present(_godot_folder(c))
     if c.engine == "web-live":  # the script in preload.js (or its backup, if the game put the original back)
         from . import adapter_web_live
         preload = adapter_web_live.find_preload(c.folder)
@@ -1389,6 +1444,8 @@ def reference(c):
         timestamps.append(_mtime(os.path.join(c.folder, adapter_xna.MANIFEST)) or 0)
     elif c.engine == "renpy":
         timestamps.append(_mtime(os.path.join(c.folder, adapter_renpy.MANIFEST)) or 0)
+    elif c.engine == "godot":
+        timestamps.append(_mtime(os.path.join(_godot_folder(c), adapter_godot.MANIFEST)) or 0)
     for entry in c.profile.get("file") or []:
         rel = entry.get("path") if isinstance(entry, dict) else None
         if rel:
@@ -1444,6 +1501,13 @@ def signals(profile_path, profile=None):
         output["sources"] = _sha1("|".join(adapter_renpy.changed_sources(c.folder, manifest)).encode("utf-8"))
         for name in RENPY_ERRORS:
             date(name, os.path.join(c.folder, name))
+    elif c.engine == "godot":
+        folder = _godot_folder(c)
+        manifest = adapter_godot.read_manifest(folder) or {}
+        names = [adapter_godot.MANIFEST, adapter_godot.SEEN] + list(manifest.get("file") or {})
+        for name in names + [(manifest.get("package") or {}).get("name")]:
+            if name:
+                date(name, os.path.join(folder, name))
     elif c.engine in ("unreal", "xna"):
         module = adapter_unreal if c.engine == "unreal" else adapter_xna
         date("manifest", os.path.join(c.folder, module.MANIFEST))
@@ -1544,7 +1608,7 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
     elif c.engine == "web-live":
         problems = _verify_web_live(c)
     else:
-        problems = _verify_file(c) if c.engine not in ("unreal", "xna", "renpy") else []
+        problems = _verify_file(c) if c.engine not in ("unreal", "xna", "renpy", "godot") else []
         if c.engine == "unity-localization":  # (Unity's Player.log: without BepInEx it is the only log)
             problems += _verify_font(c, _player_logs(c))
         if c.engine == "unreal":
@@ -1553,6 +1617,8 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
             problems += _verify_xna(c)
         elif c.engine == "renpy":
             problems += _verify_renpy(c)
+        elif c.engine == "godot":
+            problems += _verify_godot(c)
         crash = _verify_crash_events(c, events)
         problems += crash
     problems += _verify_temp_files(c)

@@ -9,6 +9,8 @@ smaz; or Translation with the message dictionary), translates the texts and puts
   with a "bridge" (first the original text from the game's tables, then its translation): with the source
   language chosen in the game (usually English) the texts appear translated; it also adds the target language;
 - patchsmith-traduzione.json: the translations (original text -> translated).
+A game without tables has its texts in the scripts and in the scenes: see godot_texts, which has another script and
+other contents for the same three files.
 Everything is listed with its fingerprint in patchsmith-godot.json; "Restore originals" removes the files (and puts
 back an override.cfg of the game, if there was one).
 
@@ -32,6 +34,7 @@ MANIFEST = "patchsmith-godot.json"
 OVERRIDE = "override.cfg"
 SCRIPT = "patchsmith-traduzione.gd"
 DICTIONARY = "patchsmith-traduzione.json"
+SEEN = "patchsmith-visti.json"  # written by the script of godot_texts: the texts seen while playing and not known
 AUTOLOAD = "PatchsmithTraduzione"
 # <name of the CSV>.<language>.translation, with Godot's language codes: en, pt_BR, zh_Hans_CN, ca_ES_valencia
 _LANGUAGE_IN_NAME = re.compile(r"\.([A-Za-z]{2,3}(?:_[A-Za-z0-9]{2,8})*)\.translation$")
@@ -716,6 +719,39 @@ def install(folder, table_language, translations, dest_lang, log=print, present=
     """Writes (or updates) override.cfg, the script and the translations next to the executable, with the manifest.
     present: the languages of the game. The translated one is added to them, unless the game already has it (translated
     anyway: its own stays, ours takes the place of the original language only)."""
+    dictionary = {k: v for k, v in translations.items() if isinstance(v, str) and v and v != k}
+    contents = {"language": table_language.replace("-", "_"),
+                "additions": [x for x in [_godot_language(dest_lang)]
+                              if x not in [_godot_language(c) for c in present]],
+                "texts": dictionary}
+    return _write(folder, SCRIPT_GD, contents, len(dictionary), log)
+
+
+def install_texts(folder, script, contents, languages, count, package=None, log=print):
+    """Like install, for the games without tables (see godot_texts): its script and contents. package: the game's
+    package, to notice its updates (package_changed)."""
+    contents = dict(contents, languages=[_godot_language(c) for c in languages])
+    return _write(folder, script, contents, count, log, package)
+
+
+def missing_files(folder):
+    """The files of the translation that are no longer there, or an override.cfg that no longer starts it."""
+    files = (read_manifest(folder) or {}).get("file", {})
+    return [n for n in files if not os.path.exists(os.path.join(folder, n))
+            or n == OVERRIDE and not _is_ours(os.path.join(folder, n))]
+
+
+def package_changed(folder):
+    """The name of the game's package if it is no longer the one that was translated (an update), or None."""
+    package = (read_manifest(folder) or {}).get("package") or {}
+    try:
+        same = os.path.getsize(os.path.join(folder, package["name"])) == package["size"]
+    except (OSError, KeyError, TypeError):
+        return None
+    return None if same else package["name"]
+
+
+def _write(folder, script, dictionary, count, log, package=None):
     manifest = read_manifest(folder) or {"patchsmith": True, "version": 1, "file": {}}
     override = os.path.join(folder, OVERRIDE)
     # the game's override.cfg (its own, or a new one that came with an update of the game): it is kept
@@ -723,14 +759,12 @@ def install(folder, table_language, translations, dest_lang, log=print, present=
         with open(override, "rb") as f:  # (the exact bytes: it is put back identical)
             manifest["original_override"] = base64.b64encode(f.read()).decode("ascii")
         log("  game's override.cfg: kept, adding only PatchSmith's line")
-    dictionary = {k: v for k, v in translations.items() if isinstance(v, str) and v and v != k}
+    if package:
+        manifest["package"] = {"name": os.path.basename(package), "size": os.path.getsize(package)}
     contents = {
         OVERRIDE: _override_text(_original(manifest), SCRIPT).encode("utf-8"),
-        SCRIPT: SCRIPT_GD.encode("utf-8"),
-        DICTIONARY: json.dumps({"language": table_language.replace("-", "_"),
-                                "additions": [x for x in [_godot_language(dest_lang)]
-                                              if x not in [_godot_language(c) for c in present]],
-                                "texts": dictionary}, ensure_ascii=False, indent=0, sort_keys=True).encode("utf-8"),
+        SCRIPT: script.encode("utf-8"),
+        DICTIONARY: json.dumps(dictionary, ensure_ascii=False, indent=0, sort_keys=True).encode("utf-8"),
     }
     manifest["date"] = datetime.datetime.now().isoformat(timespec="seconds")
     write_atomic(os.path.join(folder, MANIFEST), json.dumps(dict(manifest, in_progress=True), indent=2).encode())
@@ -739,8 +773,8 @@ def install(folder, table_language, translations, dest_lang, log=print, present=
         manifest["file"][name] = hashlib.sha256(data).hexdigest()
     write_atomic(os.path.join(folder, MANIFEST), json.dumps(manifest, indent=2).encode())
     log("  Translation for Godot next to the executable: %d texts (override.cfg, %s, %s)" % (
-        len(dictionary), SCRIPT, DICTIONARY))
-    return len(dictionary)
+        count, SCRIPT, DICTIONARY))
+    return count
 
 
 def uninstall(folder, log=print):
@@ -770,6 +804,8 @@ def uninstall(folder, log=print):
     if original is not None:
         write_atomic(os.path.join(folder, OVERRIDE), base64.b64decode(original))
         log("  game's override.cfg restored as it was")
-    os.remove(os.path.join(folder, MANIFEST))
+    for name in (SEEN, MANIFEST):
+        if os.path.exists(os.path.join(folder, name)):
+            os.remove(os.path.join(folder, name))
     log("  Translation for Godot removed from the game folder")
     return True

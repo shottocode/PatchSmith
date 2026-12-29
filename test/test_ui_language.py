@@ -73,7 +73,7 @@ def test_translation():
                automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell",
                adapter_unity.REASON_BEPINEX6 % (too_new, adapter_unity.RESTORE_BEPINEX6),
                adapter_unity.REASON_BEPINEX6 % (too_new, ""), detection.PACKED % "app.asar", automatic.REASON_TYRANO,
-               automatic.REASON_GODOT_ENCRYPTED, automatic.REASON_GODOT_NO_TABLES, automatic.REASON_GODOT_OVERRIDE,
+               automatic.REASON_GODOT_ENCRYPTED, automatic.REASON_GODOT_NO_TEXTS, automatic.REASON_GODOT_OVERRIDE,
                automatic.REASON_GODOT_UNREADABLE % ("it was made with Godot 3, and for now PatchSmith only reads "
                                                     "Godot 4")]
     untranslated = []

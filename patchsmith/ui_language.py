@@ -442,7 +442,7 @@ def _looks_like_text(s):
 
 def program_texts(folder=None):
     """The texts of the code (patchsmith/*.py, in English), without the docstrings and the lists of words of the games
-    (constants called ..._WORDS), as they go in a language file."""
+    (constants called ..._WORDS) and the scripts for Godot (SCRIPT_GD), as they go in a language file."""
     folder = folder or os.path.dirname(os.path.abspath(__file__))
     texts = set()
     for name in sorted(os.listdir(folder)):
@@ -457,8 +457,9 @@ def program_texts(folder=None):
                 skip.add(id(n.body[0].value))
             if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "namedtuple":
                 skip.update(id(a) for a in n.args)
-            if isinstance(n, ast.Assign) and any("WORDS" in getattr(t, "id", "") for t in n.targets):
-                skip.update(id(a) for a in ast.walk(n.value))  # words looked for in the games: never shown
+            if isinstance(n, ast.Assign) and any("WORDS" in getattr(t, "id", "") or getattr(t, "id", "") == "SCRIPT_GD"
+                                                 for t in n.targets):
+                skip.update(id(a) for a in ast.walk(n.value))  # words looked for in the games, code: never shown
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
                 for piece in n.value.split("\n"):

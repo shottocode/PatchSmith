@@ -485,6 +485,12 @@ def test_mv(base):
     check("second run: nothing to translate again, identical files",
           completed and any("to translate: 0" in x for x in log) and fingerprints(folder) == after)
 
+    real = project.Project(path, lambda _m: None, test=True)  # (a letter that nothing can replace)
+    real.memory.update({"Potion": "Perché così", "You will never leave this place!": "Mai più, Łukasz"})
+    real.apply()
+    check("a letter without a replacement: all the texts keep the real letters, which the engine draws with a font of "
+          "Windows", data_of(folder, "www/data/Items.json")[1]["name"] == "Perché così")
+
     # letters the font lacks, a wrong number of lines, a description too long, written by hand
     p = project.Project(path, lambda _m: None, test=True)
     memory = dict(p.memory)

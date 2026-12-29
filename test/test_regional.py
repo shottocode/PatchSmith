@@ -37,6 +37,17 @@ def silent(_):
     pass
 
 
+def test_switches():
+    every = {c: language.switches(["On", "OFF", "off"], "en", c) for c in language.NAMES}
+    check("On and Off of an option: two different words, with the capitals of the original (%d languages)"
+          % sum(map(bool, every.values())), every["it"] == {"On": "S\u00ec", "OFF": "NO", "off": "no"}
+          and every["pt-BR"] == every["pt"] and every["tr"]["OFF"] == "KAPALI" and not every["en"]
+          and all(len(set(v.values())) == 3 or c in ("ja", "ko", "zh-CN", "zh-TW") for c, v in every.items() if v)
+          and all(v["On"] != v["off"] for v in every.values() if v))
+    check("... only if the game has both, and is in English", not language.switches(["On", "Go on"], "en", "it")
+          and not language.switches(["On", "Off"], "fr", "it"))
+
+
 def test_languages():
     known = {0x0416: "pt-BR", 0x0816: "pt", 0x0C0A: "es", 0x040A: "es", 0x080A: "es-419", 0x2C0A: "es-419",
              0x380A: "es-419", 0x540A: "es-419", 0x580A: "es-419", 0x5C0A: "es-419", 0x0410: "it", 0x0404: "zh-TW",
@@ -348,6 +359,7 @@ def main(base):
     system.game_open = project.game_open = lambda _c: False
 
     test_languages()
+    test_switches()
     test_translators(base)
     test_codes_in_games(base)
     test_memory(base)

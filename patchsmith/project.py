@@ -25,9 +25,9 @@ import unicodedata
 
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_unity_loc,
                adapter_webjson)
-from . import (adapter_webui, adapter_xna, shared_file, font_unity, interruption,
+from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, interruption,
                language, legacy, names as game_names, progress)
-from .characters import ASCII, Filter, adapt_chars, adapt_without, typical_letters, undrawable
+from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .backend import BackendError, _weight, _unchanged, translation_problems, clean
 from .system import game_open
 from .text import _TOKEN, split_lines, is_readable_text, protect, reassemble_lines, restore_placeholders
@@ -701,6 +701,8 @@ class Project:
                 texts = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
             elif entry.get("format") == "rpgmaker":
                 texts = [t for _, t in self._rpgmaker_file(path, entry).texts()]
+            elif entry.get("format") == "gamemaker-code":
+                texts = [t for _, t in gamemaker_code.read(path).texts()]
             else:
                 texts = [t for _, t in self._extract_json(adapter_webjson.JSONFile(path).data, entry)]
         except (OSError, ValueError, KeyError):
@@ -774,12 +776,24 @@ class Project:
         if entry.get("format") == "rpgmaker":
             f = self._rpgmaker_file(source, entry)
             return f, f.texts()
+        if entry.get("format") == "gamemaker-code":
+            f = self._gamemaker_code(source)
+            return f, f.texts()
         f = adapter_webjson.JSONFile(source)
         return f, self._extract_json(f.data, entry)
 
     def _rpgmaker_file(self, path, entry):
         """The RPG Maker data file (or its backup, in 'path') with what is known of the game (profile["rpgmaker"])."""
         return adapter_rpgmaker.RpgMakerFile(path, self.profile.get("rpgmaker"), entry["path"].rsplit("/", 1)[-1])
+
+    def _gamemaker_code(self, path):
+        """The texts of the code of a data.win (gamemaker_code.CodeTexts), kept until the file changes: it takes some
+        seconds, and it is needed to translate and then to write."""
+        info = os.stat(path)
+        key = (os.path.normcase(path), info.st_size, info.st_mtime_ns)
+        if getattr(self, "_code_texts", (None, None))[0] != key:
+            self._code_texts = (key, gamemaker_code.read(path))
+        return self._code_texts[1]
 
     def _once(self, message):
         """Writes a message to the log only once (the files are read several times: translation, writing)."""
@@ -1219,6 +1233,14 @@ class Project:
                 if t in item_set and t not in redo and self.is_machine(t) and \
                         (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS:
                     redo[t] = reason
+        switches = {t: v for t, v in language.switches(unique, orig, dest).items()
+                    if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
+        for t, v in switches.items():
+            self.memory[t] = self._machine[t] = v
+            redo.pop(t, None)
+        if switches:
+            self._save_memory()
+        own |= set(switches)  # (alone, in another game, it can be another word)
         if shared is not None:
             pattern = protected_pattern(self._protected())
             problems_removed = False
@@ -1865,6 +1887,8 @@ class Project:
                     ok, missing = self._apply_unity_tables(entry)
                 elif entry.get("format") == "rpgmaker":
                     ok, missing = self._apply_rpgmaker(entry)
+                elif entry.get("format") == "gamemaker-code":
+                    ok, missing = self._apply_gamemaker_code(entry)
                 else:
                     ok, missing = self._apply_json(entry)
             except (OSError, ValueError, UnicodeDecodeError) as e:
@@ -2273,18 +2297,23 @@ class Project:
         if not hasattr(self, "_rpgmaker_ruler"):
             settings = self.profile.get("rpgmaker") or adapter_rpgmaker.default_settings()
             widths = adapter_rpgmaker.font_widths(self._game_path(settings["font"])) if settings.get("font") else None
-            self._rpgmaker_ruler = (adapter_rpgmaker.Ruler(settings, widths), set(widths) if widths else None)
-            absent = [c for c in typical_letters(self.profile["target_language"]) if widths and c not in widths]
-            if absent:
+            chars, dest = set(widths) if widths else None, self.profile["target_language"]
+            absent = [c for c in typical_letters(dest) if widths and c not in widths]
+            if lacks_letters(chars, dict({"": "".join(absent)}, **self.memory), dest):
+                chars = None
+                self.log(DETAIL + "  Game font (%s): it lacks letters without a replacement, the game draws them with "
+                                  "a Windows font" % os.path.basename(settings["font"]))
+            elif absent:
                 self.log(DETAIL + "  Game font (%s): it doesn't have %s, adapting them (e.g. e')" % (
                     os.path.basename(settings["font"]), " ".join(absent)))
+            self._rpgmaker_ruler = adapter_rpgmaker.Ruler(settings, widths), chars
         return self._rpgmaker_ruler
 
     def _apply_rpgmaker(self, entry):
         """Data file of RPG Maker MV/MZ (adapter_rpgmaker): only the player's texts are rewritten; the messages are
         wrapped again to the lines of the game, so they may take more or fewer commands. The letters the game's font
-        lacks are adapted; if a character cannot be, the translation is written as it is, because the engine (a
-        browser) draws it with a Windows font. A description that does not fit in its window stays untranslated."""
+        lacks are adapted; if one cannot be, all of them are written as they are, because the engine (a browser) draws
+        them with a Windows font. A description that does not fit in its window stays untranslated."""
         f, units = self._load(entry)
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
@@ -2373,6 +2402,56 @@ class Project:
             for pos in rejected:
                 self._refuse(originals.get(pos), "the game would misinterpret the file with this translation (an empty "
                                                  "line, a number, or a file marker where the text should go)", entry)
+        missing = len(units) - len(replacements)
+        self._remaining(t for pos, t in units if pos not in replacements)
+        path = self._game_path(entry["path"])
+        self._prepare_write(path, data_bytes)
+        adapter_webjson.write_atomic(path, data_bytes)
+        self._writes += 1
+        self._applied.update(t for pos, t in units if pos in replacements)
+        self.log("  %s: %d texts translated, %d still untranslated%s" % (
+            entry["path"], len(replacements), missing,
+            ", %d adapted to the font characters" % adapted if adapted else ""))
+        return len(replacements), missing
+
+    def _apply_gamemaker_code(self, entry):
+        """The texts written in the code of a GameMaker game (gamemaker_code): the translations go at the end of
+        data.win. A translation with other lines, without one of the signs the game's code looks for, or with characters
+        the fonts cannot draw stays untranslated."""
+        f, units = self._load(entry)
+        if units is None:
+            self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
+            return 0, 0
+        replacements, adapted, rejected = {}, 0, set()
+        for pos, text in units:
+            translated = self.memory.get(text)
+            if not isinstance(translated, str) or not translated.strip():
+                continue
+            if translated.count("\n") != text.count("\n"):
+                rejected.add(text)
+                self._refuse(text, "different lines from the original (%d instead of %d)" % (
+                    translated.count("\n") + 1, text.count("\n") + 1), entry)
+                continue
+            is_ready = self._adapt(translated, text, repair=False)
+            if is_ready is None:
+                rejected.add(text)
+                absent = self._missing_chars(translated, text)
+                self._refuse(text, "characters that the game's fonts can't draw: %s" % " ".join(absent),
+                               entry, absent)
+                continue
+            written, signs = f.ready(pos, is_ready)
+            if written is None:
+                rejected.add(text)
+                self._refuse(text, "the signs that the game's code looks for in this text are not the same: %s"
+                             % " ".join(signs), entry)
+                continue
+            adapted += is_ready != translated
+            replacements[pos] = written
+        if rejected:
+            self.log("  ! %s: %d translations can't be written to the game and stay in the original, e.g. %r"
+                     % (entry["path"], len(rejected), min(rejected)[:60]))
+        self._rejected += len(rejected)
+        data_bytes = f.serialize(replacements)  # GameMakerError (ValueError) if it does not read back: not written
         missing = len(units) - len(replacements)
         self._remaining(t for pos, t in units if pos not in replacements)
         path = self._game_path(entry["path"])
@@ -2499,7 +2578,7 @@ class Project:
             for _, t in units:
                 unique[t] = t in self.memory
             is_modified = os.path.exists(self._game_path(entry["path"]) + BACKUP_SUFFIX)
-            kinds = {"web-ui": "interface", "lines": "texts", "csv": "text table"}
+            kinds = {"web-ui": "interface", "lines": "texts", "csv": "text table", "gamemaker-code": "texts"}
             kind = kinds.get(entry.get("format"), "data")
             self.log("  %s (%s): %d texts, %s" % (entry["path"], kind, len(units),
                                                  "translated (backup available)" if is_modified else "original"))

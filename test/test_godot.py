@@ -382,7 +382,7 @@ def check_reasons(base):
     off = {"project.binary": settings({"application/config/disable_project_settings_override": True})}
     damaged = {"text/ui.en.translation": optimized(["Play"])[:-9]}
     for name, data, words in (
-            ("no tables", package(plain, (4, 2, 2)), "has no translation tables"),
+            ("no texts", package(plain, (4, 2, 2)), "haven't found any texts to translate"),
             (".po files", package(dict(plain, **{"text/it.po": b'msgid ""'}), (4, 5, 0)), "in .po or .mo files"),
             ("encrypted", package(dict(plain, **table), pack_flags=1), "does not bypass developer protections"),
             ("Godot 3", b"GDPC" + struct.pack("<4I", 1, 3, 5, 3) + b"\0" * 80, "made with Godot 3"),

@@ -40,7 +40,8 @@ class Outcome:
     actions: from ACTIONS. extra: data for the interface's questions (official language, added language...) and what
     PatchSmith has already redone on its own (retried, redone, cache_fixed, hand_fixes_discarded, font_adapted,
     shortened, too_long: see automatic._extra_attempts). left_in: where the texts PatchSmith cannot read are (an
-    archive, or ".ks"), when only the files next to them were translated."""
+    archive, or ".ks"), when only the files next to them were translated; "code" for the texts of a GameMaker game
+    left as they are in its code. in_code: the translated texts are in the game's code (GameMaker's data.win)."""
     code: str
     reason: str = ""
     engine: str = None
@@ -224,7 +225,8 @@ def _how_to_see_it(e):
         return ('Only a part of the game is translated (the originals are saved and can be put back with "Restore '
                 'originals").\n\nStart the game as usual.')
     original = e.extra.get("original_language")  # (Ren'Py: the game has a language menu, and may start in another one)
-    text = HOW_TO_SEE_IT.get(e.engine, HOW_TO_SEE_IT[None])
+    # (GameMaker with the texts in its code: there are no files of a language, nor one to select)
+    text = HOW_TO_SEE_IT.get(None if e.extra.get("in_code") else e.engine, HOW_TO_SEE_IT[None])
     if original:
         text += ("\n\nIn the game's language menu, the language to select is the original one (%s): its texts are now "
                  "translated." % original)

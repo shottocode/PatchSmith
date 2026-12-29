@@ -37,7 +37,7 @@ from . import language, legacy
 from .adapter_csv import column_language
 from .adapter_webjson import write_atomic
 from .characters import Filter, adapt_chars, undrawable
-from .font_unity import ttf_chars
+from .font_unity import ttf_chars, unpack_woff
 from .text import DETAIL
 
 MANIFEST = "patchsmith-renpy.json"  # in the game's folder, next to the executable
@@ -1409,6 +1409,11 @@ def lost_codes(source, translated, formats=True):
     return ""
 
 
+# Thai has no spaces between the words, and the engine would let a long sentence run out of its box: a space of no
+# width, where it may start a new line, goes before the vowels that always begin a syllable (they are written first)
+_THAI_SYLLABLE = re.compile("(?<=[\u0e01-\u0e3a\u0e45-\u0e4e])(?=[\u0e40-\u0e44])")
+
+
 def usable(found, translations, allowed, dest_lang):
     """(pairs {old: new} to write, refused {source: (reason, characters not to use)}). translations: {source: text}.
     allowed: the characters the game's fonts can draw (None: unknown, no limit)."""
@@ -1431,7 +1436,7 @@ def usable(found, translations, allowed, dest_lang):
         if reason:
             refused[source] = (reason, "")
         else:
-            good[source] = ready
+            good[source] = _THAI_SYLLABLE.sub("\u200b", ready) if language.comparison_key(dest_lang) == "th" else ready
     pairs = {}
     if not good:  # the names of days and months alone are not a translation
         return pairs, refused
@@ -1481,6 +1486,10 @@ def font_chars(game, found, log=None):
     return allowed
 
 
+def _read_font(data):
+    return ttf_chars(unpack_woff(data) or data) if data else None
+
+
 def _chars_of(game, name):
     name = re.sub(r"^\d+@", "", name.replace("\\", "/"))
     for path in (name, "fonts/" + name):
@@ -1489,21 +1498,168 @@ def _chars_of(game, name):
         except (OSError, RenpyError):
             return None
         if data is not None:
-            return ttf_chars(data)
+            return _read_font(data)
+    path = os.path.join(game.root, "renpy", "common", *name.split("/"))
     try:
-        with open(os.path.join(game.root, "renpy", "common", *name.split("/")), "rb") as f:
-            return ttf_chars(f.read(MAX_FONT))
+        with open(path, "rb") as f:
+            return _read_font(f.read(MAX_FONT))
     except (OSError, ValueError):
-        return None
+        pass
+    # from 8.5 on the engine's own font is compressed in a way that Python can't read (.woff2); it is always the same
+    if name.lower() in ENGINE_FONTS and os.path.isfile(os.path.splitext(path)[0] + ".woff2"):
+        return {chr(c) for c in _points(ENGINE_FONT_WORDS)}
+    return None
 
 
 def draws(allowed, dest_lang):
     """False if the game's fonts do not have the alphabet of the language (e.g. Japanese): a translation would show only
-    small squares. For the Latin alphabet the missing accented letters are replaced (see characters.py)."""
+    small squares, unless another font is added (see other_font). For the Latin alphabet the missing accented letters
+    are replaced (see characters.py)."""
     if allowed is None:
         return True
-    sample = language.endonym(dest_lang) or ""
+    sample = ALPHABET_WORDS.get(language.comparison_key(dest_lang), ("", language.endonym(dest_lang) or ""))[1]
     return adapt_chars(sample, Filter(allowed), dest_lang) is not None
+
+
+# --- the letters that the game's fonts lack --------------------------------------------------------------------------
+#
+# They are drawn with another font, letter by letter: the engine's own (DejaVuSans: Cyrillic, Greek, Hebrew, Arabic...)
+# or one of Windows, which is not copied into the game but opened from its folder while playing. The letters that a font
+# of the game has stay in that font. See START_FONT_WORDS for what the added script does.
+
+ENGINE_FONT = "DejaVuSans.ttf"
+ENGINE_FONTS = ("dejavusans.ttf", "dejavusans-bold.ttf")
+WINDOWS_FONT = "patchsmith_font.ttc"  # the name by which the added script calls the font of Windows
+_GAME_FONT = re.compile(r"(?!tl/).*\.(?:ttf|otf|ttc|woff)$", re.I)
+# letters of DejaVuSans (its symbols are left out)
+ENGINE_FONT_WORDS = """
+    20-7e a0-2e9 2ec-2ee 2f3 2f7 300-34f 351-353 357-358 35a 35c-362 370-377 37a-37e 384-38a 38c 38e-3a1 3a3-525
+    531-556 559-55f 561-587 589-58a 5b0-5c3 5c6-5c7 5d0-5ea 5f0-5f4 606-607 609-60a 60c 615 61b 61f 621-63a 640-655
+    657 65a 660-670 674 679-6bf 6c6-6c8 6cb-6cc 6ce 6d0 6d5 6f0-6f9 10a0-10c5 10d0-10fc 1e00-1efb 1f00-1f15
+    1f18-1f1d 1f20-1f45 1f48-1f4d 1f50-1f57 1f59 1f5b 1f5d 1f5f-1f7d 1f80-1fb4 1fb6-1fc4 1fc6-1fd3 1fd6-1fdb
+    1fdd-1fef 1ff2-1ff4 1ff6-1ffe 2000-2064 206a-2071 2074-208e 2090-209c 20a0-20b5 20b8-20ba 20bd 2100-2109
+    210b-2149 214b 214e 2150-2185 2189 2190-2311 25a0-25ff 2600-269c fb00-fb06 fb13-fb17 fb1d-fb36 fb38-fb3c fb3e
+    fb40-fb41 fb43-fb44 fb46-fb4f fb52-fba3 fbaa-fbad fbd3-fbdc fbde-fbdf fbe4-fbe9 fbfc-fbff fe70-fe74 fe76-fefc"""
+_HAN_WORDS = " 2e80-2fdf 3000-303f 3400-4dbf 4e00-9fff f900-faff ff00-ffef"
+# {language: (its characters, a few that a font must have, fonts of Windows from the best one)}; ..._WORDS: not texts
+ALPHABET_WORDS = {
+    "ja": ("3040-30ff 31f0-31ff" + _HAN_WORDS, "\u65e5\u672c\u8a9e\u3042\u3092\u30a2\u30f3",
+           ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")),
+    "zh-hans": ("3100-312f" + _HAN_WORDS, "\u7b80\u4f53\u4e2d\u6587\u4eec", ("msyh.ttc", "msyh.ttf", "simsun.ttc")),
+    "zh-hant": ("3100-312f" + _HAN_WORDS, "\u7e41\u9ad4\u4e2d\u6587\u5011",
+                ("msjh.ttc", "msjh.ttf", "mingliu.ttc", "msyh.ttc")),
+    "ko": ("1100-11ff 3130-318f ac00-d7af" + _HAN_WORDS, "\ud55c\uad6d\uc5b4", ("malgun.ttf", "gulim.ttc")),
+    "th": ("e00-e7f", "\u0e20\u0e32\u0e29\u0e44\u0e17\u0e22", ("LeelawUI.ttf", "tahoma.ttf")),
+    "hi": ("900-97f", "\u0939\u093f\u0928\u094d\u0926\u0940", ("Nirmala.ttc", "Nirmala.ttf")),
+    "he": ("590-5ff fb1d-fb4f", "\u05e2\u05d1\u05e8\u05d9\u05ea", ("segoeui.ttf", "arial.ttf")),
+    "ar": ("600-6ff 750-77f fb50-fdff fe70-fefc", "\u0627\u0644\u0639\u0631\u0628\u064a\u0629",
+           ("segoeui.ttf", "arial.ttf")),
+    "ru": ("400-52f", "\u0420\u0443\u0441\u0441\u043a\u0438\u0439\u0451", ("segoeui.ttf", "arial.ttf")),
+    "uk": ("400-52f", "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430\u0454\u0491",
+           ("segoeui.ttf", "arial.ttf")),
+    "el": ("370-3ff 1f00-1fff", "\u0395\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac", ("segoeui.ttf", "arial.ttf")),
+}
+_LATIN_WORDS = ("a1-24f 300-36f 1e00-1eff", "\u0142\u0111\u01b0\u1ec7", ("segoeui.ttf", "arial.ttf"))
+
+# name: how the script calls the font; file: in the Windows folder ("": it is the engine's); chars: what it draws;
+# lacking: {characters that a font of the game lacks, as ranges: [fonts]}
+OtherFont = collections.namedtuple("OtherFont", "name file chars lacking")
+
+
+def _points(ranges):
+    """"41-43 61" -> {0x41, 0x42, 0x43, 0x61}."""
+    output = set()
+    for r in ranges.split():
+        first, _, last = r.partition("-")
+        output.update(range(int(first, 16), int(last or first, 16) + 1))
+    return output
+
+
+def _ranges(codes):
+    output = []
+    for c in sorted(codes):
+        if output and output[-1][1] == c - 1:
+            output[-1][1] = c
+        else:
+            output.append([c, c])
+    return " ".join("%x" % a if a == b else "%x-%x" % (a, b) for a, b in output)
+
+
+def windows_fonts():
+    return os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "fonts")
+
+
+def _windows_chars(file):
+    try:
+        with open(os.path.join(windows_fonts(), file), "rb") as f:
+            return ttf_chars(f.read(MAX_FONT))
+    except OSError:
+        return None
+
+
+def _knows(game, path, word):
+    """True if a file of the engine (renpy/<path>.py, or what Python compiled from it) contains the word."""
+    base = os.path.join(game.root, "renpy", *path.split("/"))
+    folder, name = os.path.split(base)
+    for f in [base + ".py", base + ".pyo", base + ".pyc"] + sorted(glob.glob(
+            os.path.join(glob.escape(folder), "__pycache__", name + ".*.pyc"))):
+        try:
+            with open(f, "rb") as data:
+                if word in data.read(MAX_SCRIPT):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _all_fonts(game):
+    """{font, in lower case, as a script may call it: characters} of the fonts of the game and of the engine."""
+    output = {}
+    for name in sorted(set(game.packed) | set(game.loose)):
+        chars = _chars_of(game, name) if _GAME_FONT.match(name) else None
+        if chars:
+            output[name.lower()] = chars
+    for name in list(output):  # from 8.0 on a font of the folder fonts/ can be called without it
+        if name.startswith("fonts/"):
+            output.setdefault(name[6:], output[name])
+    common = os.path.join(game.root, "renpy", "common")
+    names = [os.path.relpath(f, common).replace(os.sep, "/")
+             for f in glob.glob(os.path.join(glob.escape(common), "**", "*.[to]tf"), recursive=True)]
+    for name in names + [n for n in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf") if n not in names]:
+        chars = _chars_of(game, name) if name.lower() not in output else None
+        if chars:
+            output[name.lower()] = chars
+    return output
+
+
+def other_font(game, dest_lang, translations=None):
+    """The OtherFont for the letters that the game's fonts lack, or None: no font of the PC has them, or this version of
+    the engine does not choose the font letter by letter (it is looked for in its files)."""
+    if not (_knows(game, "text/text", b"subsegment") and _knows(game, "loader", b"file_open_callback")):
+        return None
+    alphabet, sample, files = ALPHABET_WORDS.get(language.comparison_key(dest_lang), _LATIN_WORDS)
+    used = {c for t in (translations or {}).values() if isinstance(t, str) for c in t if ord(c) > 0x7E
+            and not c.isspace()}
+    best = None
+    for name, file in [(ENGINE_FONT, "")] + [(WINDOWS_FONT, f) for f in files]:
+        chars = _windows_chars(file) if file else _chars_of(game, name)
+        if not chars or not chars.issuperset(sample):
+            continue
+        without = len(used - chars)
+        if best is None or without < best[0]:
+            best = without, name, file, chars
+        if not without:
+            break
+    if best is None:
+        return None
+    _, name, file, chars = best
+    codes, lacking = _points(alphabet) | {ord(c) for c in used & chars}, {}
+    for font, has in _all_fonts(game).items():
+        if font != name.lower():
+            missing = codes.difference(map(ord, has))
+            if missing:
+                lacking.setdefault(_ranges(missing), []).append(font)
+    return OtherFont(name, file, chars, lacking) if lacking else None
 
 
 # --- writing ----------------------------------------------------------------------------------------------------------
@@ -1539,10 +1695,10 @@ START_SCRIPT = '''%(header)s
 # is not changed: the other languages of the game, if it has them, stay as they are in its menu.
 
 init 1999 python hide:
-
+%(font)s
     try:
         slots = renpy.game.script.translator.strings
-        ours = slots["%(name)s"].translations
+        ours = slots["%(name)s"].translations%(condition)s
         slots[None].translations.update(ours)
     except Exception:
         try:
@@ -1577,11 +1733,90 @@ init 1999 python hide:
 '''
 
 
-def start_script(dest_lang):
-    script = START_SCRIPT % {"header": HEADER, "name": language_name(dest_lang)}
+# The part of the start script for the letters that the game's fonts lack. The engine divides every text into pieces
+# with the same font (TextSegment.subsegment, also used by its own font groups): the pieces with missing letters are
+# divided again, and those letters get the other font. A font of Windows is given to the engine from its folder.
+# (..._WORDS: nothing in it is a text of PatchSmith's window, see ui_language.program_texts)
+START_FONT_WORDS = '''
+    # The letters that the game's fonts lack are drawn with another font: the engine's own or, if there is a file name
+    # below, one opened from the folder of Windows (it is not copied here). Without it the game stays as it was.
+    def other_font(name, file, lacking):
+        import io
+        import os
+        import sys
+        config = renpy.config
+        if file:
+            path = os.path.join(os.environ.get("SystemRoot") or "C:\\\\Windows", "Fonts", file)
+            io.open(path, "rb").close()
+            before = config.file_open_callback
+
+            def open_font(wanted):
+                if wanted.split("/")[-1] == name:
+                    return io.open(path, "rb")
+                return before(wanted) if before else None
+
+            config.file_open_callback = open_font
+
+        table = {}
+        for ranges, fonts in lacking:
+            limits = [[int(n, 16) for n in r.split("-")] for r in ranges.split()]
+            codes = frozenset(c for r in limits for c in range(r[0], r[-1] + 1))
+            for font in fonts.split("|"):
+                table[font] = table[font] | codes if font in table else codes
+
+        kind = sys.modules["renpy.text.text"].TextSegment
+        divide = vars(kind).get("patchsmith_before") or vars(kind)["subsegment"]
+
+        def subsegment(self, text):
+            for segment, piece in divide(self, text):
+                try:
+                    missing = table.get(segment.font.split("@")[-1].lower())
+                except Exception:
+                    missing = None
+                if not missing:
+                    yield segment, piece
+                    continue
+                other = kind(segment)
+                other.font = name
+                start, changed = 0, False
+                for i, c in enumerate(piece):
+                    if ord(c) not in (0x20, 0x200b) and (ord(c) in missing) != changed:
+                        if i > start:
+                            yield (other if changed else segment), piece[start:i]
+                        start, changed = i, not changed
+                yield (other if changed else segment), piece[start:]
+
+        kind.patchsmith_before = divide
+        kind.subsegment = subsegment
+        return True
+
+    lacking = []
+%(lacking)s
+    try:
+        ready = other_font(%(name)s, %(file)s, lacking)
+    except Exception:
+        ready = False
+'''
+
+
+def _font_part(other):
+    lines = []
+    for ranges, fonts in other.lacking.items():
+        ranges = ranges.split()
+        for i in range(0, len(ranges), 2000):  # (a line of a script has a limit: see MAX_LINE)
+            for n in range(0, len(fonts), 100):
+                lines.append("    lacking.append((%s, %s))" % (quote(" ".join(ranges[i:i + 2000])),
+                                                             quote("|".join(fonts[n:n + 100]))))
+    return START_FONT_WORDS % {"name": quote(other.name), "file": quote(other.file), "lacking": "\n".join(lines)}
+
+
+def start_script(dest_lang, other=None):
+    script = START_SCRIPT % {"header": HEADER, "name": language_name(dest_lang),
+                             "font": _font_part(other) if other else "",
+                             "condition": " if ready else {}" if other else ""}
     if language.comparison_key(dest_lang) in ("ar", "he"):  # written from right to left (already so in Ren'Py 8.6)
         script = script.replace("translations.update(ours)\n",
-                                "translations.update(ours)\n        renpy.config.rtl = True\n")
+                                "translations.update(ours)\n        if ours:\n            renpy.config.rtl = True\n")
     return script
 
 
@@ -1694,13 +1929,14 @@ def _remove(folder, rel, fingerprint, log):
     return True
 
 
-def install(game, pairs, dest_lang, log=print):
-    """Writes (or updates) the scripts with the translations inside the scripts' folder, with the manifest."""
+def install(game, pairs, dest_lang, log=print, other=None):
+    """Writes (or updates) the scripts with the translations inside the scripts' folder, with the manifest. other: the
+    font for the letters that the game's fonts lack (see other_font)."""
     pairs = {k: v for k, v in pairs.items() if max(len(quote(k)), len(quote(v))) <= MAX_LINE}
     scripts = text_scripts(pairs, dest_lang)
     check_scripts(scripts, pairs, dest_lang)
     base = os.path.basename(game.scripts) + "/" + FOLDER + "/"
-    contents = {base + START_FILE: start_script(dest_lang)}
+    contents = {base + START_FILE: start_script(dest_lang, other)}
     contents.update({base + TEXTS_FILE % (n + 1): text for n, text in enumerate(scripts)})
     manifest = read_manifest(game.root) or {"patchsmith": True, "version": 1, "file": {}}
     manifest.pop("in_progress", None)

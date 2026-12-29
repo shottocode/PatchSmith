@@ -2,6 +2,21 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.4.0
+
+**New games**
+- Godot 4 games without translation tables: PatchSmith reads the texts from the game's scenes and scripts, also those put together while playing ("Level 3", "Cost: 20 gold"), and adds the translation next to the program without touching the game's files. A text it had not foreseen is noted while you play: **Check** or **Analyze and translate** translates it for the next time.
+- GameMaker games with their texts in `data.win`, if compiled for the virtual machine (VM): PatchSmith follows each text through the game's code and translates only those that appear on the screen; the others stay as they are. The original file is saved, and "Restore originals" puts it back.
+
+**Fonts**
+- Ren'Py: languages whose letters the game's fonts lack (Japanese, Chinese, Korean, Russian, Thai...) are no longer refused. The missing letters are drawn with another font already on the PC; no font is copied or downloaded.
+- RPG Maker MV and MZ: when a letter has no replacement (Polish "ł", German "ß"), all the texts keep their real letters, which the game draws with a Windows font.
+
+**Fixed**
+- Ren'Py 8.5 or newer: a game that uses the engine's own font was accepted for Japanese and similar languages, and would have shown squares.
+- "On" and "Off" of an option have a fixed translation in 21 languages, when the game has both: alone, a translator took "on" for "on the table".
+- **Check** now works for Godot games: it notices a translation removed by an update, or a game that changed after the translation.
+
 ## 0.3.0
 
 **New games**
