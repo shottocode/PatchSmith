@@ -347,10 +347,42 @@ def _memory_folder(profile_name):
 
 # --- XUnity configuration -----------------------------------------------------------------------
 
-def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=False):
+# Fonts of Windows for the letters that the game's fonts lack: {language: ((file, font name), ...)}, the best first.
+# Only for the languages with letters that cannot be written with similar ones (Cyrillic, Japanese, the Polish l with a
+# stroke, the German sharp s): in the others the accents that a font lacks are replaced (see characters.py).
+# (..._WORDS: names, not texts of the interface)
+_SEGOE_WORDS = (("segoeui.ttf", "Segoe UI"), ("arial.ttf", "Arial"))
+FALLBACK_FONT_WORDS = dict({
+    "ja": (("YuGothR.ttc", "Yu Gothic"), ("meiryo.ttc", "Meiryo"), ("msgothic.ttc", "MS Gothic")),
+    "zh-hans": (("msyh.ttc", "Microsoft YaHei"), ("simsun.ttc", "SimSun")),
+    "zh-hant": (("msjh.ttc", "Microsoft JhengHei"), ("mingliu.ttc", "MingLiU"), ("msyh.ttc", "Microsoft YaHei")),
+    "ko": (("malgun.ttf", "Malgun Gothic"), ("gulim.ttc", "Gulim")),
+    "th": (("LeelawUI.ttf", "Leelawadee UI"), ("tahoma.ttf", "Tahoma")),
+    "hi": (("Nirmala.ttc", "Nirmala UI"), ("Nirmala.ttf", "Nirmala UI")),
+}, **{code: _SEGOE_WORDS for code in "ru uk el he ar vi pl de fr da no tr".split()})
+_OUR_FONTS = {name for fonts in FALLBACK_FONT_WORDS.values() for _, name in fonts}
+FONT_KEY = "FallbackFontTextMeshPro"
+
+
+def fallback_font(folder, a):
+    """The font that XUnity gives TextMeshPro for the letters missing from the game's fonts: one of Windows that has
+    those of the language, "" if PatchSmith had set one for another language, None if the setting is to be left as it is
+    (the language does not need it, or the player chose a font)."""
+    now = ((read_ini(_path(folder, CONFIG_XUNITY)).get("Behaviour") or {}).get(FONT_KEY) or "").strip()
+    if now and now not in _OUR_FONTS:
+        return None
+    fonts = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "fonts")
+    for file, name in FALLBACK_FONT_WORDS.get(language.comparison_key(a), ()):
+        if os.path.exists(os.path.join(fonts, file)):
+            return name
+    return "" if now else None
+
+
+def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=False, font=None):
     """The XUnity keys that PatchSmith enforces. url: address of PatchSmith's translator (xunity_service); without
     it, XUnity uses free Google by itself (google=True) or no translator (empty Endpoint: Google paused). imgui and
-    textmesh: the ways of showing texts that XUnity translates only on request (see uses_imgui, uses_textmesh)."""
+    textmesh: the ways of showing texts that XUnity translates only on request (see uses_imgui, uses_textmesh).
+    font: see fallback_font."""
     values = {
         # empty FallbackEndpoint: an XUnity fallback to Google would bypass PatchSmith's pauses
         "Service": {"Endpoint": "CustomTranslate" if url else ("GoogleTranslateV2" if google else ""),
@@ -369,6 +401,8 @@ def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=Fal
         values["TextFrameworks"] = {"EnableIMGUI": "True"}
     if textmesh:  # off in XUnity too: with it, every object the game switches on is searched for these texts
         values.setdefault("TextFrameworks", {})["EnableTextMesh"] = "True"
+    if font is not None:
+        values["Behaviour"][FONT_KEY] = font
     if url:  # PatchSmith's translator on the PC: no waits between sentences and no XUnity anti-spam check
         # (which would switch the plugin off when a game shows many new sentences in a row); the pauses of the online
         # translators are respected by the service
@@ -493,7 +527,7 @@ def configure(folder, src_lang, a, imgui=None, url=None, google=True, textmesh=N
     PatchSmith's translator (xunity_service) for the new sentences; None = Google (google=False: none)."""
     path = _path(folder, CONFIG_XUNITY)
     values = _config_values(src_lang, a, uses_imgui(folder) if imgui is None else imgui, url, google,
-                            uses_textmesh(folder) if textmesh is None else textmesh)
+                            uses_textmesh(folder) if textmesh is None else textmesh, fallback_font(folder, a))
     lines = []
     if os.path.exists(path):
         with open(path, encoding="utf-8-sig") as f:
@@ -1466,9 +1500,58 @@ def to_renew(folder, manifest, info):
     return old, new
 
 
-def _update(folder, manifest, info, src_lang, a, log, local=None, profile_name=None):
-    """Already installed: puts back the missing files (e.g. removed by the antivirus) and updates the configuration.
-    The translations in the game are NOT touched (they are the most recent ones, with any fixes)."""
+def _is_xunity(rel):
+    return rel.startswith("BepInEx/plugins/") or rel == "BepInEx/core/XUnity.Common.dll"
+
+
+def _renew_xunity(folder, manifest, info, log, download):
+    """Puts today's XUnity in the place of the one that an earlier PatchSmith installed; BepInEx, the configuration and
+    the translations stay. Nothing changes if somebody else touched its files, or if today's package is not on the PC
+    and cannot be downloaded (download=False: it is not even tried). True if replaced."""
+    name = package_names(info)[1]
+    old, new = (manifest.get("components") or {}).get(name), components.CATALOG[name]["version"]
+    if not old or old == new or not (download or components.is_available(name)):
+        return False
+    before = {rel: h for rel, h in manifest["file"].items() if _is_xunity(rel)}
+    contents = {}
+    for rel, fingerprint in before.items():
+        path = _path(folder, rel)
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                contents[rel] = f.read()
+            if hashlib.sha256(contents[rel]).hexdigest() != fingerprint:
+                return False
+    try:
+        entries = _package_entries(components.obtain(name, log), folder)
+    except components.ComponentError as e:  # (e.g. without internet)
+        log("  ! The newer XUnity.AutoTranslator can't be downloaded now (%s): the one in the game stays" % e)
+        return False
+    if any(not _is_xunity(rel) or rel not in before and os.path.exists(_path(folder, rel)) for rel in entries):
+        return False
+    files = {rel: h for rel, h in manifest["file"].items() if rel not in before}
+    files.update((rel, entry[2]) for rel, entry in entries.items())
+    try:
+        for rel, entry in entries.items():
+            _write_entry(folder, rel, entry)
+        for rel in set(contents) - set(entries):
+            os.remove(_path(folder, rel))
+        _save_manifest(folder, dict(manifest, file=files, components=dict(manifest["components"], **{name: new})))
+    except BaseException:  # the old one goes back, whole
+        for rel in entries:
+            if rel not in contents and os.path.exists(_path(folder, rel)):
+                os.remove(_path(folder, rel))
+        for rel, content in contents.items():
+            write_atomic(_path(folder, rel), content)
+        raise
+    manifest["file"], manifest["components"][name] = files, new
+    log("  XUnity.AutoTranslator updated in the game (%s -> %s)" % (old, new))
+    return True
+
+
+def _update(folder, manifest, info, src_lang, a, log, local=None, profile_name=None, download=True):
+    """Already installed: puts back the missing files (e.g. removed by the antivirus) and updates XUnity and the
+    configuration. The translations in the game are NOT touched (they are the most recent ones, with any fixes)."""
+    _renew_xunity(folder, manifest, info, log, download)
     missing = [rel for rel in manifest["file"] if not os.path.exists(_path(folder, rel))]
     if missing:
         log("  ! %d installed files are missing (antivirus?), e.g. %s: putting them back" % (len(missing), missing[0]))

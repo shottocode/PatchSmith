@@ -490,7 +490,7 @@ def _reconfigure(c):
     translator of new lines as the game profile wants (normally PatchSmith's: plugin and command redone),
     configuration of XUnity and BepInEx, version in the manifest. Like a part of "Reapply", without touching the
     translations."""
-    from .auto import _live
+    from .auto import _live, note_font
     from .outcome import LIVE
     manifest = adapter_unity.read_manifest(c.folder)
     if manifest is None:
@@ -504,7 +504,8 @@ def _reconfigure(c):
     choice = _live_choice(c.profile)
     local = c.path if choice == "service" else ("none" if choice == "none" else False)
     src_lang, a = _unity_languages(c)
-    adapter_unity._update(c.folder, manifest, info, src_lang, a, c.log, local, c.name)
+    adapter_unity._update(c.folder, manifest, info, src_lang, a, c.log, local, c.name, download=False)
+    note_font(c.path, c.profile)
     if c.state.get("forced_entrypoint"):
         adapter_unity.bepinex_entrypoint(c.folder, None, force=True)
     kind, note = _live(c.folder, c.profile, local)
@@ -715,7 +716,8 @@ def _verify_config(c, manifest):
     src_lang, a = _unity_languages(c)
     url = adapter_unity.service_url(folder) if choice == "service" else None
     expectations = adapter_unity._config_values(src_lang, a, adapter_unity.uses_imgui(folder), url, google,
-                                                adapter_unity.uses_textmesh(folder))
+                                                adapter_unity.uses_textmesh(folder),
+                                                adapter_unity.fallback_font(folder, a))
     ini = adapter_unity.read_ini(os.path.join(folder, *adapter_unity.CONFIG_XUNITY.split("/")))
     mismatches = [(sec, k, (ini.get(sec) or {}).get(k), v) for sec, keys in expectations.items()
                for k, v in keys.items() if (ini.get(sec) or {}).get(k) != v]
@@ -1569,6 +1571,53 @@ def signals(profile_path, profile=None):
                     if os.path.isfile(p):
                         date("options:" + os.path.basename(p), p)
     return output
+
+
+STATE_ORDER = ("removed", "updated", "translated")
+_STATES = {"RESTORED_BY_GAME": "removed", "TRANSLATION_REMOVED": "removed", "MISSING_FILES": "removed",
+           "UPDATED": "updated"}
+
+
+def translation_state(profile_path, profile):
+    """'translated', 'updated' (after the translation the game got new files), 'removed' (the game put its own files
+    back, or was installed again) or None (not translated, or "Restore originals" was pressed). Read only, and quick:
+    the rest of the check only if something changed since the last one."""
+    folder, state = profile.get("game_folder"), read_state(profile_path)
+    if not folder or not os.path.isdir(folder) or profile.get("backend") == "fake":
+        return None
+    now = signals(profile_path, profile)
+    if not now:
+        # "Restore originals" empties 'seen' (from 0.5.2 on: for older ones it is not known who removed it)
+        return "removed" if state.get("seen") and _version_tuple(state.get("version")) >= (0, 5, 2) else None
+    if now == state.get("seen"):
+        codes = [p.get("code") for p in (state.get("last") or {}).get("problems") or ()
+                 if isinstance(p, dict) and p.get("state") in TO_DO]
+    else:
+        codes = [p.code for p in check(profile_path, False, lambda _m: None, events=[], retranslate=False)]
+    found = {_STATES[code] for code in codes if code in _STATES}
+    return next((s for s in STATE_ORDER if s in found), "translated")
+
+
+def translated_games():
+    """[(game folder, translation_state)] of the games translated on this PC."""
+    from . import auto as automatic
+    output = []
+    for path, profile in automatic.list_profiles():
+        try:
+            state = translation_state(path, profile)
+        except Exception:  # noqa: BLE001 - an unreadable game does not stop the others
+            continue
+        if state:
+            output.append((os.path.abspath(profile["game_folder"]), state))
+    return output
+
+
+def forget_seen(profile_path):
+    """After "Restore originals": the translation is no longer in the game because the player removed it."""
+    state = read_state(profile_path)
+    if state.get("seen"):
+        state.update(seen={}, version=__version__)
+        _save_state(profile_path, state)
 
 
 def to_check(events=None):

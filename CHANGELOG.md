@@ -2,6 +2,16 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.5.2
+
+**New**
+- **Installed games…** says which games are translated, which ones were updated after the translation and which ones lost it (for example because they were installed again). The translated games whose folder you chose with **Browse…** are in the list too.
+- Unity games translated with XUnity.AutoTranslator: if the game's fonts lack letters that can't be replaced with similar ones (Russian, Japanese, Chinese, Korean, Greek, Thai, the Polish `ł`, the German `ß`...), they are drawn with a font of Windows instead of little squares. For a game already translated, press **Analyze and translate** once.
+- XUnity.AutoTranslator is now version 5.6.4. **Analyze and translate** also replaces the one in the games already translated; the translations stay.
+
+**Fixed**
+- Games that only carry a web page, such as a manual or the documentation for mods (The Binding of Isaac: Rebirth), were taken for web games: PatchSmith translated that page and said the game was translated.
+
 ## 0.5.1
 
 **New games**

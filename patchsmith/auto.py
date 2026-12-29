@@ -2463,6 +2463,18 @@ def installed_translation(folder):
         return False
 
 
+def _removed_by_the_player(*folders):
+    """The games in these folders are no longer translated because the player wanted so: "Installed games…" must not say
+    that they lost the translation (see checks.translation_state)."""
+    from . import checks
+    for path, profile in list(list_profiles()):
+        if profile.get("game_folder") and any(_inside(profile["game_folder"], d) for d in folders if d):
+            try:
+                checks.forget_seen(path)
+            except OSError:
+                pass
+
+
 def restore(folder, log=print, outcome=None):
     """Puts back the originals of all the modified files, even without a game profile; the game's language last.
     With the game open it touches nothing (files in use cannot be put back and the game would rewrite its
@@ -2507,6 +2519,7 @@ def restore(folder, log=print, outcome=None):
     languages = list(dict.fromkeys(os.path.abspath(d) for d in candidates if d and official_language.is_set(d)))
     if not any((modified, unity, unreal, xna, godot, renpy, catalogues, languages)):
         log("No files modified in this folder: the game is already in its original state.")
+        _removed_by_the_player(folder, registered)
         _mark(outcome, "ALREADY_ORIGINAL", "I haven't found any PatchSmith changes in this folder: the game is "
                                         "already in its original state.")
         return False
@@ -2566,6 +2579,7 @@ def restore(folder, log=print, outcome=None):
                                    '"Restore originals" again to try again.')
         return False
     log("Originals restored.")
+    _removed_by_the_player(folder, registered)
     _mark(outcome, "OK", "Originals restored.")
     return True
 
@@ -2744,6 +2758,18 @@ def _remove_from_shared(profile, memory, copy_dir, log):
         log("  Shared memory: Removed %d automatic translations from this game (saved in the copy)" % len(removed))
 
 
+def note_font(profile_path, profile):
+    """When XUnity gets a font for the letters that the game's fonts lack (adapter_unity.fallback_font), those seen
+    missing until then can be used again: noted once in the game profile, together with the font."""
+    ini = adapter_unity.read_ini(os.path.join(profile["game_folder"], *adapter_unity.CONFIG_XUNITY.split("/")))
+    font = (ini.get("Behaviour") or {}).get(adapter_unity.FONT_KEY) or ""
+    if font != (profile.get("fallback_font") or ""):
+        profile["fallback_font"] = font
+        if font:
+            profile.pop("missing_chars", None)
+        scan.save_json(profile_path, profile)
+
+
 def unity_full(profile_path, log=print, network=True, anticheat=False, backend="google", outcome=None):
     """Installs/updates XUnity and pre-translates the game's texts into its cache.
 
@@ -2775,6 +2801,8 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
     if not src_lang:
         _mark(outcome, "NOTHING_TO_DO", _reason_already_in(profile["source_language"], a), engine="unity")
         return False
+    if not test:
+        note_font(profile_path, profile)
     project = Project(profile_path, log, test=test)
     failed = 0
     texts = []

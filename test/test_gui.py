@@ -35,8 +35,8 @@ import tkinter as tk  # noqa: E402
 from tkinter import ttk  # noqa: E402
 
 import fake_web_game  # noqa: E402
-from patchsmith import (auto as automatic, github, interruption, outcome, gui, gui_games, ollama, progress, project,
-                        report, stores, theme, ui_language, updater)  # noqa: E402
+from patchsmith import (auto as automatic, checks, github, interruption, outcome, gui, gui_games, ollama, progress,
+                        project, report, stores, theme, ui_language, updater)  # noqa: E402
 
 # the expected title of the "Analyze and translate" end dialog for each outcome
 TITLES = {"OK": "Translation installed", "PARTIAL": "Translation partially installed",
@@ -300,8 +300,42 @@ def _trial_installed_games(base):
               "empties the search", found == ["Moonlit Caf\u00e9"] and by_store == ["Azure Harbor"]
               and nothing == ([], "No game with this name.", "grid", True) and still_open
               and shown(w) == names and not w.is_closed and not w.message.winfo_manager())
+        w.close()
+        real_states = checks.translated_games
+        extra = os.path.join(base, "games", "Chosen by hand")
+        late = threading.Event()
+        checks.translated_games = lambda: late.wait(20) and [
+            (os.path.join(games[1]["folder"], "app"), "translated"), (games[3]["folder"], "updated"),
+            (games[3]["folder"], "translated"), (games[2]["folder"], "removed"), (extra, "translated")]
+        try:
+            w = window()
+            w._select(3)
+            before = [w.tree.item(i, "values")[2] for i in w.tree.get_children()]
+            late.set()
+            _pump(root, lambda: w._waiting_states is None)
+            rows = [w.tree.item(i, "values") for i in w.tree.get_children()]
+            chosen_name = w.tree.item(w.tree.selection()[0], "values")[0]
+            w.search.set("translated")
+            by_state = shown(w)
+            w.close()
+            app._change_ui("it")
+            w = window()
+            _pump(root, lambda: w._waiting_states is None)
+            in_italian = [w.tree.item(i, "values")[2] for i in w.tree.get_children()]
+            app._change_ui("en")
+        finally:
+            checks.translated_games = real_states
+            late.set()
+        check("Installed games: the list first, then which ones are translated, updated or lost the translation, also "
+              "those chosen with 'Browse…'; the selection stays (%s)" % rows, before == [""] * 5 and [
+                  (r[0], r[2]) for r in rows] == [
+                  ("Azure Harbor", ""), ("Chosen by hand", "Translated"), ("Lantern Keeper", "Translated"),
+                  (names[2], "Translation lost"), ("Stop", "Game updated"), ("Zeppelin Days", "")]
+              and rows[1][1] == "Other folder" and chosen_name == "Stop"
+              and by_state == ["Chosen by hand", "Lantern Keeper"]
+              and in_italian == ["", "Tradotto", "Tradotto", "Traduzione persa", "Gioco aggiornato", ""])
         w._esc()
-        check("Installed games: Esc again closes, and the folder stays as it was", w.is_closed
+        check("Installed games: Esc with an empty search closes, and the folder stays as it was", w.is_closed
               and not w.top.winfo_exists() and app.folder.get() == browsed)
 
         chosen = []

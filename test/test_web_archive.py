@@ -500,12 +500,35 @@ def test_closed(base):
     check("closed at the end of a restore: repeated, it finishes", len(removed) == 1 and restored(folder, before))
 
 
+def test_not_the_game(base):
+    """An index.html that is not the game: the documentation or a part of a game made with something else."""
+    def pages(name, *paths):
+        folder = os.path.join(base, "pages", name)
+        for p in paths:
+            os.makedirs(os.path.dirname(os.path.join(folder, *p.split("/"))), exist_ok=True)
+            with open(os.path.join(folder, *p.split("/")), "wb") as f:
+                f.write(b"<html><body><h1>Welcome to the page</h1></body></html>" if p.endswith(".html") else b"MZ")
+        outcome = detection.detect(folder)
+        return outcome["web_roots"], any(r["name"] == "Web" for r in outcome["results"])
+    nothing = ([], False)
+    check("the documentation for mods is not the game (The Binding of Isaac: tools/LuaDocs), nor is a manual",
+          pages("isaac", "isaac-ng.exe", "Lua5.3.3r.dll", "tools/LuaDocs/index.html", "tools/ModUploader/up.exe")
+          == nothing and pages("manual", "game.exe", "Manual/index.html", "docs/en/index.html") == nothing)
+    check("pages deep inside a game made with something else: not a web game",
+          pages("native", "bin/game.exe", "bin/data/gui/hud/index.html") == nothing)
+    check("a web game: next to its program, one folder below, with Chromium's files also deeper, or without a program",
+          [pages("plain", "game.exe", "index.html")[1], pages("www", "game.exe", "www/index.html")[1],
+           pages("cef", "game.exe", "libcef.dll", "data/html/index.html")[1], pages("alone", "a/b/index.html")[1]]
+          == [True] * 4)
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
     project.DATA_ROOT = os.path.join(base, "data_folder")
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
-    for test in (test_module, test_games, test_beside, test_refused, test_updates, test_same_size, test_closed):
+    for test in (test_module, test_games, test_beside, test_refused, test_updates, test_same_size, test_closed,
+                 test_not_the_game):
         test(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

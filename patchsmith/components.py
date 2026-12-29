@@ -19,7 +19,8 @@ def folder():
     return FOLDER or components_folder()
 
 # name -> {url, file, size, sha256, license, version}
-# Fingerprints read from the official GitHub releases API ("digest" field) on 2026-10-13.
+# Fingerprints read from the official GitHub releases API ("digest" field): BepInEx 5 on 2026-10-13,
+# XUnity on 2026-12-29.
 CATALOG = {
     "bepinex5_x64": {
         "url": "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip",
@@ -32,10 +33,10 @@ CATALOG = {
         "sha256": "37651c79e40d6f909572a4f461ac25350bb3ef8fe7fbd29f1aa8791a33b84c82", "license": "LGPL-2.1",
     },
     "xunity_bepinex5": {
-        "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
-               "XUnity.AutoTranslator-BepInEx-5.6.3.1.zip",
-        "file": "XUnity.AutoTranslator-BepInEx-5.6.3.1.zip", "size": 759511, "version": "5.6.3.1",
-        "sha256": "6c3ff03aafe9708f25c2115c0c04c255b6a9d88e716896ae7bacb590a8777609", "license": "MIT",
+        "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.4/"
+               "XUnity.AutoTranslator-BepInEx-5.6.4.zip",
+        "file": "XUnity.AutoTranslator-BepInEx-5.6.4.zip", "size": 760364, "version": "5.6.4",
+        "sha256": "95e242dc842f09ef1fda87c2d3092fcae5e79141c030f32b7a1fb570065865d7", "license": "MIT",
     },
     # Unity IL2CPP games: BepInEx 6 exists only as builds of the official build server (no GitHub release supports
     # Unity 6). The fingerprint of build 794 was computed on the file downloaded on 2026-12-29 (the server does not
@@ -49,10 +50,10 @@ CATALOG = {
         "metadata": (23, 108),
     },
     "xunity_bepinex6_il2cpp": {
-        "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"
-               "XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.3.1.zip",
-        "file": "XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.3.1.zip", "size": 762471, "version": "5.6.3.1",
-        "sha256": "f1d4d3151a061edfcda815e4472fe1f1de8756bdc23708c9b5ebb9bfe736fb1f", "license": "MIT",
+        "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.4/"
+               "XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip",
+        "file": "XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip", "size": 764228, "version": "5.6.4",
+        "sha256": "0f3419c7c68bb0aa664bb594efeae15ad7c557e912f9d079f59d184282e7af6d", "license": "MIT",
     },
 }
 

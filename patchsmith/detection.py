@@ -309,6 +309,27 @@ def _packed_archive(folder, items, web_roots):
     return None
 
 
+# Pages that are not the game: the manual, the documentation for mods (The Binding of Isaac: tools/LuaDocs), licenses.
+_NOT_THE_GAME = re.compile(r"(?:^|/)(?:[\w .-]*docs?|documentation|manuals?|help|licen[sc]es?|tools?|sdk|modding)/", re.I)
+# What a program needs to show a page as a game: Chromium (Electron, NW.js, CEF), WebView2 or a package.json
+_WEB_RUNTIME = re.compile(r"(?:^|/)(?:nw\.(?:dll|pak|exe)|libcef\.dll|webview2loader\.dll|chrome_\d+_percent\.pak|"
+                          r"package\.json|package\.nw|[^/]+\.asar)$", re.I)
+
+
+def _game_pages(items, pages):
+    """The pages that can be the game itself. Without the files that show a page as a game, one that is two or more
+    folders below a program (.exe) is only a part of a game made with something else."""
+    pages = [p for p in pages if not _NOT_THE_GAME.search(p)]
+    if any(_WEB_RUNTIME.search(p) for p in items):
+        return pages
+    programs = {p.rpartition("/")[0] for p in items if p.lower().endswith(".exe")}
+
+    def inside_a_program(page):
+        parts = page.split("/")[:-1]
+        return any("/".join(parts[:n]) in programs for n in range(len(parts) - 1))
+    return [p for p in pages if not inside_a_program(p)]
+
+
 def _web_framework(folder, items):
     """Recognizes the web frameworks in the folders that contain index.html (also inside .asar)."""
     found = {}
@@ -336,7 +357,7 @@ def _web_framework(folder, items):
                     continue
         if evidence:
             found[name] = evidence[:3]
-    return roots, found
+    return _game_pages(items, roots), found
 
 
 def _framework_inside(container, entries):

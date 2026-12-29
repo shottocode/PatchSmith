@@ -3,7 +3,11 @@
 with its store, and a search field. Double click, Enter or "Choose" put the game's folder in the main window's field,
 as "Browse…" does. If there are none, the window says so.
 
-Keyboard: what you type searches (also the store: "gog"); down arrow (or Enter) from the search goes to the list (or
+The third column says which games PatchSmith translated, and which of them lost the translation or got new files with an
+update (checks.translated_games: read only, it comes a moment after the list). The translated games whose folder was
+chosen with "Browse…" are listed too.
+
+Keyboard: what you type searches (also the store and the state: "gog", "translated"); down arrow (or Enter) from the search goes to the list (or
 chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc empties the search, then
 closes the window. The list is read in the background: a disk that has to wake up does not freeze the window.
 """
@@ -13,10 +17,12 @@ import tkinter as tk
 import unicodedata
 from tkinter import font as tkfont, ttk
 
-from . import stores, theme
+from . import auto as automatic, checks, stores, theme, ui_language as ui
 
 # of the list, in characters (name and store) and lines: the window's size follows the font's (high-DPI screens)
-WIDTH, STORE_WIDTH, LINES = 48, 15, 14
+WIDTH, STORE_WIDTH, STATE_WIDTH, LINES = 44, 15, 20, 14
+STATES = {"translated": "Translated", "updated": "Game updated", "removed": "Translation lost"}
+OTHER_FOLDER = "Other folder"  # in place of the store
 NO_GAMES = ("I haven't found any games installed by Steam, Epic Games, GOG or the other stores on this PC. Choose the "
             "game's folder with \"Browse…\" in the main window.")
 
@@ -27,10 +33,33 @@ def _comparable(text):
     return "".join(c for c in letters if not unicodedata.combining(c)).casefold()
 
 
+def state_label(game):
+    """What the third column says of a game, in the interface's language (a list is not translated by itself)."""
+    return ui.translate(STATES[game["state"]]) if game.get("state") else ""
+
+
 def search(games, text):
-    """The games whose name (or store) contains all the words of the text."""
+    """The games whose name (or store, or state) contains all the words of the text."""
     words = _comparable(text).split()
-    return [g for g in games if all(w in _comparable("%s %s" % (g["name"], g["store"])) for w in words)]
+    return [g for g in games if all(w in _comparable("%s %s %s" % (
+        g["name"], g["store"], state_label(g))) for w in words)]
+
+
+def with_states(games, translated):
+    """The games with their 'state' ([(folder, state)] of checks.translated_games: the folder can be inside that of the
+    store, or contain it), plus the translated ones that no store lists; in alphabetical order."""
+    games, others = [dict(g) for g in games], []
+    for folder, state in translated:
+        mine = [g for g in games if automatic._inside(folder, g["folder"])] or \
+            [g for g in games if automatic._inside(g["folder"], folder)]
+        for g in mine:
+            now = g.get("state")
+            if now is None or checks.STATE_ORDER.index(state) < checks.STATE_ORDER.index(now):
+                g["state"] = state
+        if not mine:
+            others.append({"name": automatic.game_title(folder), "folder": folder,
+                           "store": ui.translate(OTHER_FOLDER), "state": state})
+    return sorted(games + others, key=lambda g: _comparable(g["name"])) if others else games
 
 
 class Window:
@@ -42,8 +71,8 @@ class Window:
         self.games = None  # None until the list has been read; then those of stores.installed_games
         self.shown = []
         self.is_closed = False
-        self._waiting = None
-        self._read = []  # the background reading puts its result here
+        self._waiting = self._waiting_states = None
+        self._read = []  # the background reading puts its results here: the games, then the states
 
         top = self.top = tk.Toplevel(app.root)
         top.withdraw()
@@ -67,21 +96,22 @@ class Window:
         letters = tkfont.nametofont("TkDefaultFont", root=top)
         line = max(20, letters.metrics("linespace") + 6)
         ttk.Style(app.root).configure("Games.Treeview", rowheight=line)
-        width, store = letters.measure("n") * WIDTH, letters.measure("n") * STORE_WIDTH
+        width, store, state = (letters.measure("n") * n for n in (WIDTH, STORE_WIDTH, STATE_WIDTH))
         items_frame = ttk.Frame(frame)
         items_frame.grid(row=1, column=0, sticky="nsew")
         items_frame.columnconfigure(0, weight=1)
         items_frame.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(items_frame, columns=("name", "store"), show="", selectmode="browse", height=LINES,
-                                 style="Games.Treeview")
+        self.tree = ttk.Treeview(items_frame, columns=("name", "store", "state"), show="", selectmode="browse",
+                                 height=LINES, style="Games.Treeview")
         self.tree.column("name", width=width, stretch=True)
         self.tree.column("store", width=store, stretch=False)
+        self.tree.column("state", width=state, stretch=False)
         scrollbar = ttk.Scrollbar(items_frame, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
         # over the list, which is empty then: "Looking for the games", no games, nothing found
-        self.message = ttk.Label(frame, anchor="center", justify="center", wraplength=width + store - 20)
+        self.message = ttk.Label(frame, anchor="center", justify="center", wraplength=width + store + state - 20)
 
         buttons = ttk.Frame(frame)
         buttons.grid(row=2, column=0, sticky="ew", pady=(10, 0))
@@ -127,6 +157,11 @@ class Window:
             self._read.append(stores.installed_games())
         except Exception as e:  # noqa: BLE001 - said by the window (_wait), as for the errors in its commands
             self._read.append(e)
+            return
+        try:
+            self._read.append(checks.translated_games())
+        except Exception:  # noqa: BLE001 - the list is of use without the states too
+            self._read.append([])
 
     def _wait(self):
         self._waiting = None
@@ -138,6 +173,20 @@ class Window:
             self.close()
             raise self.games
         self.update_list()
+        self._wait_states()
+
+    def _wait_states(self):
+        self._waiting_states = None
+        if len(self._read) < 2:
+            self._waiting_states = self.top.after(100, self._wait_states)
+        elif self._read[1]:
+            chosen = self.tree.selection() if self.shown else ()
+            folder = self.shown[int(chosen[0])]["folder"] if chosen else None
+            self.games = with_states(self.games, self._read[1])
+            self.update_list()
+            again = next((i for i, g in enumerate(self.shown) if g["folder"] == folder), None)
+            if again is not None:  # what was selected stays selected
+                self._select(again)
 
     # --- list ---------------------------------------------------------------------------------------------
 
@@ -156,7 +205,7 @@ class Window:
         self.shown = search(self.games or [], self.search.get())
         self.tree.delete(*self.tree.get_children())
         for i, g in enumerate(self.shown):
-            self.tree.insert("", "end", iid=str(i), values=(g["name"], g["store"]))
+            self.tree.insert("", "end", iid=str(i), values=(g["name"], g["store"], state_label(g)))
         if self.shown:
             self._select(self._current() if not self.search.get().strip() else 0)
             self._show()
@@ -216,8 +265,9 @@ class Window:
         if self.is_closed:
             return
         self.is_closed = True
-        if self._waiting is not None:
-            self.top.after_cancel(self._waiting)
+        for waiting in (self._waiting, self._waiting_states):
+            if waiting is not None:
+                self.top.after_cancel(waiting)
         try:
             self.top.grab_release()
         except tk.TclError:

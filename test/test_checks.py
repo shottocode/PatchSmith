@@ -496,6 +496,51 @@ def test_old_version(base):
 
 # --- games with translated files, Windows crashes ------------------------------------------------------
 
+def _state_of(path):
+    """translation_state, which must not write anything."""
+    folder = os.path.dirname(path)
+    before = snapshot(folder)
+    state = checks.translation_state(path, checks._read_profile(path))
+    return state if snapshot(folder) == before else "written!"
+
+
+def test_states(base):
+    """What the games list says of a game that is no longer translated: lost if it was installed again, nothing if the
+    player pressed "Restore originals"."""
+    game = os.path.join(base, "games", "Paper Boats")
+    rel = fake_web_game.create(game)
+    path, _ = automatic.prepare(game, "auto", "it", "google", silent)
+    with open(path, encoding="utf-8") as f:
+        profile = json.load(f)
+    write(project.memory_path(profile), json.dumps({"Start a new game": "Inizia una nuova partita"}))
+    states = [_state_of(path)]
+    automatic.reapply(game, silent)
+    checks.check(path, apply=True, log=silent, events=[])
+    states.append(_state_of(path))
+    copy = game + " translated"
+    shutil.copytree(game, copy)
+    shutil.rmtree(game)
+    states.append(_state_of(path))
+    fake_web_game.create(game)
+    states.append(_state_of(path))
+    state = checks.read_state(path)
+    checks._save_state(path, dict(state, version="0.5.1"))
+    states.append(_state_of(path))
+    checks._save_state(path, state)
+    automatic.restore(game, silent)
+    states.append(_state_of(path))
+    shutil.rmtree(game)
+    shutil.move(copy, game)
+    states.append(_state_of(path))
+    automatic.restore(game, silent)
+    states.append(_state_of(path))
+    check("state in the games list: never translated, translated, folder gone, installed again, unknown for older "
+          "versions, restored by the player (%s)" % states, states == [
+              None, "translated", None, "removed", None, None, "translated", None]
+          and "Inizia" not in read_file(os.path.join(game, *rel.split("/"))))
+    os.remove(path)
+
+
 def test_file(base):
     game = os.path.join(base, "games", "Lantern Keeper")
     rel = fake_web_game.create(game)
@@ -513,6 +558,8 @@ def test_file(base):
               and project.read_info(texts).get("patchsmith_version") == __version__)
     problems = checks.check(path, apply=True, log=silent, events=[])
     check("web game just translated: nothing to do", problems == [])
+    state = _state_of(path)
+    check("state in the games list: translated (%s)" % state, state == "translated")
     # the info files with the name used up to 0.12 (.patchsmith-info.json) count as the last write
     old = os.path.join(base, "games", "old")
     os.makedirs(old)
@@ -526,6 +573,7 @@ def test_file(base):
               abs(checks.reference(c) - (time.time() - 3600)) < 5)
     # an update (or Steam's file verification) puts the original back
     shutil.copyfile(texts + project.BACKUP_SUFFIX, texts)
+    check("state in the games list: translation lost when the game puts its files back", _state_of(path) == "removed")
     check("file put back to the original by the game: to check at startup",
               path in checks.to_check(events=[]))
     problems = checks.check(path, apply=True, log=silent, events=[])
@@ -541,6 +589,9 @@ def test_file(base):
     e = checks.as_outcome(problems, path)
     check("file updated by the game: 'Analyze and translate' to do, nothing changed",
               codes(problems) == ["UPDATED"] and "translate" in e.actions and snapshot(game) == whole)
+    check("state in the games list: game updated, also when nothing changed since the last check",
+          _state_of(path) == "updated" and checks.signals(path) == checks.read_state(path)["seen"]
+          and (os.path.abspath(game), "updated") in checks.translated_games())
     # crash in the Windows event log after the translation: to confirm, it is not restored automatically
     event = {"id": "999", "instant": time.time() + 5, "code": 1000, "app": "Lantern Keeper.exe",
               "path": os.path.join(game, "Lantern Keeper.exe"), "text": ""}
@@ -996,6 +1047,7 @@ def main(base):
     test_crash_only(base)
     test_il2cpp_not_started(base)
     test_old_version(base)
+    test_states(base)
     test_file(base)
     test_gamemaker(base)
     test_unreal_xna(base)
