@@ -2,6 +2,35 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.5.0
+
+**New games**
+- Unity IL2CPP games made with Unity 6.5.1 and later. Before they were refused: BepInEx 6 is now build 794, which can read them.
+- Unreal games without text files (`.locres`), or with empty ones: PatchSmith reads the texts from the game's data (Unreal 4 and 5, also with IoStore) and adds the translation in a patch pak, without touching the game's files. If a game keeps its texts in a way that Unreal can't translate, PatchSmith says so and changes nothing.
+- Unreal 5: the newest archives (pak version 12) are read.
+- RPG Maker XP, VX and VX Ace: PatchSmith translates dialogues, choices, menus, items, skills and the words of the shops and battles, and wraps the messages to fit the windows of each version. Games packed in an encrypted archive (`Game.rgssad`, `.rgss2a`, `.rgss3a`) are not opened: PatchSmith says so and changes nothing.
+- RPG Maker MV and MZ: the texts that the plugins show are translated too (menu labels, messages, quests, the plugins' own files), when it is certain that they are for the player. Names of files, keys and words that the plugins' code uses stay as they are.
+- Godot 3 (3.0-3.6): games with translation tables and games without them, as already for Godot 4. The game's files stay as they are; letters that the game's fonts lack are drawn with a font of Windows. Encrypted scripts are not opened.
+- Godot games (3 and 4) that keep their translations in `.po` or `.mo` files are translated too.
+- Web games packed in one archive (`app.asar`, `package.nw`, or the NW.js program itself) are translated like the ones with loose files, RPG Maker MV and MZ included. PatchSmith changes only the texts inside the archive, and "Restore originals" gives back exactly the original one. A game that checks its archive, or whose program is signed, is left alone, and PatchSmith says why.
+- TyranoScript, TyranoBuilder and TyranoStudio visual novels: PatchSmith translates the sentences, the names of the characters, the choices and the buttons. Your saved games stay valid. Texts written in the game's scripts stay in the original language.
+- Games with gettext catalogues (`locale/<language>/LC_MESSAGES/*.mo` and similar): PatchSmith adds a catalogue for your language, and also puts it in the place of the original language, because the game's menu may not list the new one. "Restore originals" brings everything back.
+
+**New translators and glossary**
+- AI services with your own key: OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Mistral, OpenRouter, any other OpenAI-compatible service, and LM Studio on your PC (no key). The service charges your account, so PatchSmith first tells you how much it is going to send and starts only after your yes; what is already translated is not sent again.
+- **Glossary…**, next to **Fix translations…**: write how you want the terms of a game translated, or that they stay as they are. The machine translations that don't respect it are redone at the next **Analyze and translate**; your own corrections are not touched.
+
+**New in the window**
+- **Shared translation…**: puts the translation of a game (with your corrections) in one small file for whoever has the same game, or uses a file someone gave you. The file has none of the game's original texts, and every translation is checked before it goes into the game. It also works without a translator installed: what the file doesn't have stays in the original language. "Fix translations" lists the texts that came from a file and can take them out again.
+- **Installed games…** replaces "Steam games…": the list now also has the games of Epic Games, GOG, Ubisoft Connect, EA app, itch.io and Xbox, each with its store.
+
+**Fixed**
+- Unreal games that only have regional versions of their language (`en-US` and `en-GB`, but no `en`) were refused as if they had no texts.
+- Unity IL2CPP: an older BepInEx 6 that never managed to start in a game is replaced by **Analyze and translate**, and the translations stay.
+- Unity 6 IL2CPP games: **Check** no longer says at every run that the translation settings are incorrect.
+- Godot 4 games with translation tables: a translated game no longer ends with an error when it is closed.
+- Games with one language file per language: the sentences added by an update are translated too, instead of staying in the original language.
+
 ## 0.4.0
 
 **New games**

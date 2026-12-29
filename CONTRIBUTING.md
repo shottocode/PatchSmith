@@ -2,7 +2,7 @@
 
 Thanks for your interest! Bug reports, games that do not work, translations of the interface and code are all welcome.
 
-- **A game that does not work, a bug, an idea:** open an [issue](https://github.com/shottocode/PatchSmith/issues) (English or Italian) and attach the zip made by **Create report**: it does not contain your DeepL key or email.
+- **A game that does not work, a bug, an idea:** open an [issue](https://github.com/shottocode/PatchSmith/issues) (English or Italian) and attach the zip made by **Create report**: it does not contain your keys or your email.
 - **Questions:** [Discussions](https://github.com/shottocode/PatchSmith/discussions).
 - **Security problems:** privately, with [Report a vulnerability](https://github.com/shottocode/PatchSmith/security/advisories/new).
 
@@ -35,13 +35,15 @@ python -I smith.py gui
 |---|---|
 | `patchsmith/auto.py` | The automatic procedure behind **Analyze and translate**: detect, find the texts, translate, write |
 | `patchsmith/detection.py`, `scan.py` | Engine detection (SteamDB rules + file signatures), files with readable text |
-| `patchsmith/adapter_*.py` | One adapter per engine or file format (Unity, Unity Localization, Unreal, GameMaker, Godot 4, XNA, RPG Maker MV/MZ, Ren'Py, web) |
+| `patchsmith/adapter_*.py` | One adapter per engine or file format (Unity, Unity Localization, Unreal, GameMaker, Godot 3 and 4, XNA, RPG Maker MV/MZ and XP/VX/VX Ace, TyranoScript, Ren'Py, gettext, web) |
+| `patchsmith/archive.py` | Web games packed in one archive (`app.asar`, `package.nw`) |
 | `patchsmith/project.py` | Translation memory, backups, apply and restore |
-| `patchsmith/backend.py`, `ollama.py`, `limiter.py` | Translators (local, DeepL, MyMemory, Google) and limits |
+| `patchsmith/backend.py`, `ollama.py`, `ai_service.py`, `limiter.py` | Translators (local, DeepL, AI services, MyMemory, Google) and limits |
+| `patchsmith/glossary.py`, `shared_translation.py` | The user's glossary, the files with a translation for someone else |
 | `patchsmith/text.py`, `characters.py` | What counts as readable text, placeholder protection, letters the game's fonts lack |
 | `patchsmith/checks.py`, `outcome.py` | The after-play check and the outcome of each operation, as shown by the interface |
 | `patchsmith/github.py`, `updater.py`, `update_swap.py` | The notice of a newer version and the **Update** button |
-| `patchsmith/gui.py`, `gui_corrections.py`, `gui_steam.py`, `ui_language.py` | The window, **Fix translations…**, **Steam games…** and the interface languages |
+| `patchsmith/gui.py`, `gui_*.py`, `ui_language.py` | The window, **Fix translations…**, **Glossary…**, **Shared translation…**, **Installed games…** and the interface languages |
 | `web/` | The web page, in English and Italian (`python -I web/build.py <empty-folder>` builds it; GitHub publishes it at every push) |
 | `test/` | The tests (`test_*.py`) and fake games, translators and logs |
 

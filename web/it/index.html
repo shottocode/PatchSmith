@@ -91,18 +91,22 @@
       <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Motore</th><th scope="col" role="columnheader">Nella cartella trovi</th><th scope="col" role="columnheader">Si traduce?</th><th scope="col" role="columnheader">Provato su</th></tr></thead>
       <tbody role="rowgroup">
         <tr role="row"><th scope="row" role="rowheader">Unity</th><td role="cell" data-label="Nella cartella:"><code>UnityPlayer.dll</code></td><td role="cell"><span class="yes">Sì</span></td><td role="cell" data-label="Provato su:">Rubinite, Big Dig</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Unity IL2CPP</th><td role="cell" data-label="Nella cartella:">anche <code>GameAssembly.dll</code></td><td role="cell"><span class="yes">Sì (nuovo)</span>, a 64 bit. Non ancora con Unity 6.5.1 e successivi</td><td role="cell" data-label="Provato su:">SWORN</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Unreal Engine 4 e 5</th><td role="cell" data-label="Nella cartella:">una cartella <code>Engine</code> e file <code>.pak</code></td><td role="cell"><span class="yes">Sì</span>, se i testi sono in file <code>.locres</code> e i <code>.pak</code> non sono cifrati né firmati</td><td role="cell" data-label="Provato su:">Dungeon Defenders: Awakened</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">GameMaker</th><td role="cell" data-label="Nella cartella:"><code>data.win</code></td><td role="cell"><span class="yes">Sì</span>, se i testi sono in file a parte; novità: anche dentro <code>data.win</code>, se il gioco non è compilato con YYC</td><td role="cell" data-label="Provato su:">Dokimon, Forager, Another Door, Megaloot</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Godot 4</th><td role="cell" data-label="Nella cartella:">un file <code>.pck</code></td><td role="cell"><span class="yes">Sì</span>, con le tabelle delle traduzioni o, novità, senza</td><td role="cell" data-label="Provato su:">You Know The Drill, Digseum</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Electron, NW.js, HTML5</th><td role="cell" data-label="Nella cartella:"><code>index.html</code>, spesso in <code>resources\app</code></td><td role="cell"><span class="yes">Sì</span>, se i file non sono chiusi in <code>app.asar</code></td><td role="cell" data-label="Provato su:">Sudoku Mansion, Now That's a Big Dragon</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Unity IL2CPP</th><td role="cell" data-label="Nella cartella:">anche <code>GameAssembly.dll</code></td><td role="cell"><span class="yes">Sì</span>, a 64 bit; nuovo: anche con Unity 6.5.1 e successivi</td><td role="cell" data-label="Provato su:">SWORN</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Unreal Engine 4 e 5</th><td role="cell" data-label="Nella cartella:">una cartella <code>Engine</code> e file <code>.pak</code></td><td role="cell"><span class="yes">Sì</span>, se i <code>.pak</code> non sono cifrati né firmati; nuovo: anche quando i testi non sono in file <code>.locres</code></td><td role="cell" data-label="Provato su:">Dungeon Defenders: Awakened</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">GameMaker</th><td role="cell" data-label="Nella cartella:"><code>data.win</code></td><td role="cell"><span class="yes">Sì</span>, se i testi sono in file a parte; anche dentro <code>data.win</code>, se il gioco non è compilato con YYC</td><td role="cell" data-label="Provato su:">Dokimon, Forager, Another Door, Megaloot</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Godot 4</th><td role="cell" data-label="Nella cartella:">un file <code>.pck</code></td><td role="cell"><span class="yes">Sì</span>, con le tabelle delle traduzioni o senza</td><td role="cell" data-label="Provato su:">You Know The Drill, Digseum</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Godot 3</th><td role="cell" data-label="Nella cartella:">un file <code>.pck</code></td><td role="cell"><span class="yes">Sì (nuovo)</span>, con le tabelle delle traduzioni o senza</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Electron, NW.js, HTML5</th><td role="cell" data-label="Nella cartella:"><code>index.html</code>, spesso in <code>resources\app</code></td><td role="cell"><span class="yes">Sì</span>; nuovo: anche chiusi in <code>app.asar</code> o <code>package.nw</code>, se il gioco non controlla i suoi file</td><td role="cell" data-label="Provato su:">Sudoku Mansion, Now That's a Big Dragon</td></tr>
         <tr role="row"><th scope="row" role="rowheader">XNA, FNA, MonoGame</th><td role="cell" data-label="Nella cartella:">file <code>.xnb</code> in <code>Content</code>, oppure <code>FNA.dll</code> o <code>MonoGame.Framework.dll</code></td><td role="cell"><span class="yes">Sì</span>, se usa le risorse di lingua .NET</td><td role="cell" data-label="Provato su:">Rogue Legacy</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">RPG Maker MV e MZ</th><td role="cell" data-label="Nella cartella:"><code>rpg_core.js</code> o <code>rmmz_core.js</code></td><td role="cell"><span class="yes">Sì (novità)</span>: dialoghi, scelte, menu e oggetti</td><td role="cell"></td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Ren'Py</th><td role="cell" data-label="Nella cartella:">una cartella <code>renpy</code> e una <code>game</code></td><td role="cell"><span class="yes">Sì (novità)</span>, dalla versione 6.18, se gli script non sono cifrati. Anche in giapponese, cinese, coreano o russo quando al font del gioco mancano quelle lettere</td><td role="cell" data-label="Provato su:">The Question</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">RPG Maker MV e MZ</th><td role="cell" data-label="Nella cartella:"><code>rpg_core.js</code> o <code>rmmz_core.js</code></td><td role="cell"><span class="yes">Sì</span>: dialoghi, scelte, menu e oggetti; nuovo: anche i testi mostrati dai plugin</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">RPG Maker XP, VX e VX Ace</th><td role="cell" data-label="Nella cartella:">una cartella <code>Data</code> con file <code>.rxdata</code>, <code>.rvdata</code> o <code>.rvdata2</code></td><td role="cell"><span class="yes">Sì (nuovo)</span>, se i dati non sono chiusi in un archivio cifrato</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">TyranoScript, TyranoBuilder</th><td role="cell" data-label="Nella cartella:">una cartella <code>tyrano</code> accanto a una <code>data</code></td><td role="cell"><span class="yes">Sì (nuovo)</span>, anche chiusi in <code>app.asar</code> o <code>package.nw</code>, se i file <code>.ks</code> non sono cifrati</td><td role="cell"></td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Ren'Py</th><td role="cell" data-label="Nella cartella:">una cartella <code>renpy</code> e una <code>game</code></td><td role="cell"><span class="yes">Sì</span>, dalla versione 6.18, se gli script non sono cifrati. Anche in giapponese, cinese, coreano o russo quando al font del gioco mancano quelle lettere</td><td role="cell" data-label="Provato su:">The Question</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Cataloghi gettext</th><td role="cell" data-label="Nella cartella:">file <code>.mo</code> o <code>.po</code>, spesso in <code>locale</code></td><td role="cell"><span class="yes">Sì (nuovo)</span></td><td role="cell"></td></tr>
       </tbody>
     </table>
     <div class="not">
-      <p><strong>Non ancora</strong> Godot 3, RPG Maker XP, VX, VX Ace, 2000 e 2003, TyranoBuilder, KiriKiri, Wolf RPG Editor, Unity IL2CPP a 32 bit e GameMaker compilato con YYC senza file di testo.</p>
+      <p><strong>Non ancora</strong> RPG Maker 2000 e 2003, KiriKiri, Wolf RPG Editor, Unity IL2CPP a 32 bit e GameMaker compilato con YYC senza file di testo.</p>
       <p><strong>No</strong> Giochi online o con anti-cheat, e giochi per console in un emulatore.</p>
     </div>
     <p class="intro">Tutti i casi, uno per uno, sono nella <a href="https://github.com/shottocode/PatchSmith/blob/main/LEGGIMI.md#giochi-supportati">tabella completa su GitHub</a>.</p>
@@ -115,7 +119,7 @@
     <div class="steps">
       <ol>
         <li><h3>Scarica ed estrai</h3>Estrai lo zip dove vuoi e apri <code>PatchSmith.exe</code>. Si avvia subito, senza installazione.</li>
-        <li><h3>Scegli la cartella del gioco</h3>È quella che contiene il file <code>.exe</code> del gioco. Per un gioco di Steam, premi <b>Giochi Steam…</b> e sceglilo dall'elenco.</li>
+        <li><h3>Scegli la cartella del gioco</h3>È quella che contiene il file <code>.exe</code> del gioco. Per un gioco installato da un negozio (Steam, Epic Games, GOG...), premi <b>Giochi installati…</b> e sceglilo dall'elenco.</li>
         <li><h3>Premi «Analizza e traduci»</h3>La prima volta ti propone di installare il traduttore locale gratuito. Poi trova i testi, fa una copia dei file originali e scrive la traduzione. Quando ha finito, avvia il gioco.</li>
       </ol>
       <img src="../img/window-it.png" width="902" height="652" loading="lazy" alt="La finestra di PatchSmith dopo aver tradotto i 23 testi di Lantern Keeper">
@@ -130,6 +134,7 @@
     <dl class="translators">
       <div><dt>Traduttore locale</dt><dd>È quello consigliato: gira sul tuo PC, senza account e senza limiti, e poi funziona anche offline. Si installa una volta sola, se dici di sì: usa Ollama (1,5&nbsp;GB) e un modello TranslateGemma di Google (3,3 o 8,1&nbsp;GB). Va meglio con una scheda video: provato con NVIDIA; dovrebbero funzionare anche le schede AMD e Intel, ma non sono ancora state provate.</dd></div>
       <div><dt>DeepL</dt><dd>Con la tua chiave gratuita «DeepL API Free»: 500.000 caratteri al mese.</dd></div>
+      <div><dt>Servizio IA</dt><dd>Con la tua chiave di OpenAI, Claude, Gemini, DeepSeek, Mistral, OpenRouter e altri. Non è gratis: il servizio si paga sul tuo account. PatchSmith ti dice quanto sta per mandare e parte solo se dici di sì.</dd></div>
       <div><dt>MyMemory</dt><dd>Senza registrazione: 5.000 caratteri al giorno, 50.000 se indichi un'email.</dd></div>
       <div><dt>Google</dt><dd>Gratuito ma non ufficiale: spesso blocca le richieste. PatchSmith tiene ciò che ha già tradotto.</dd></div>
     </dl>
@@ -144,17 +149,17 @@
         <p>Sì, può succedere la prima volta. PatchSmith è gratuito e non è firmato con un certificato a pagamento, quindi Windows non lo conosce. Premi «Ulteriori informazioni», poi «Esegui comunque».</p>
         <p>Il codice è <a href="https://github.com/shottocode/PatchSmith">tutto pubblico su GitHub</a>, ed è GitHub stesso a creare lo zip da quel codice. La <a href="https://github.com/shottocode/PatchSmith/releases/latest">pagina della versione</a> mostra anche l'impronta SHA-256, per controllare che il file scaricato sia quello originale.</p></details>
       <details><summary>Può rovinare il gioco?</summary>
-        <p>Prima di cambiare un file, PatchSmith ne fa una copia. «Ripristina originali» rimette i file identici e toglie quello che ha aggiunto. Le traduzioni restano salvate, così puoi rimetterle quando vuoi.</p></details>
+        <p>Prima di cambiare un file, PatchSmith salva ciò che serve per rimetterlo com'era. «Ripristina originali» rimette i file identici e toglie quello che ha aggiunto. Le traduzioni restano salvate, così puoi rimetterle quando vuoi.</p></details>
       <details><summary>Traduce solo in italiano?</summary>
         <p>No: puoi scegliere tra 29 lingue, sia per l'originale sia per la traduzione. La finestra di PatchSmith è in italiano e in inglese.</p></details>
       <details><summary>Cosa esce dal mio PC?</summary>
         <p>Con il traduttore locale, «Analizza e traduci» non manda fuori nulla. Se però tieni accesa la traduzione mentre giochi, una frase nuova che il traduttore locale non riesce a tradurre può essere inviata a Google.</p>
-        <p>Con DeepL, MyMemory o Google, i testi vengono inviati a quel servizio. MyMemory riceve anche la tua email, se la indichi.</p>
+        <p>Con DeepL, un servizio IA, MyMemory o Google, i testi vengono inviati a quel servizio. MyMemory riceve anche la tua email, se la indichi.</p>
         <p>Una volta al giorno PatchSmith chiede a GitHub se c'è una versione nuova, senza inviare nulla su di te o sui tuoi giochi. Si può disattivare.</p></details>
       <details><summary>Devo rifare tutto quando esce una versione nuova?</summary>
         <p>No. PatchSmith ti avvisa e si aggiorna quando premi «Aggiorna». Traduzioni e impostazioni restano.</p></details>
       <details><summary>Un gioco non funziona. Che faccio?</summary>
-        <p>Prima premi «Crea rapporto» e allega lo zip a una <a href="https://github.com/shottocode/PatchSmith/issues">segnalazione su GitHub</a>, anche in italiano: non contiene la tua chiave DeepL né la tua email. Poi premi «Ripristina originali» per tornare com'era.</p></details>
+        <p>Prima premi «Crea rapporto» e allega lo zip a una <a href="https://github.com/shottocode/PatchSmith/issues">segnalazione su GitHub</a>, anche in italiano: non contiene le tue chiavi né la tua email. Poi premi «Ripristina originali» per tornare com'era.</p></details>
     </div>
   </div>
 </section>

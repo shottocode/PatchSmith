@@ -20,6 +20,7 @@ body:
       options:
         - Local translator (on your PC)
         - DeepL
+        - AI service (with your key)
         - MyMemory
         - Free Google
         - Not relevant
@@ -32,7 +33,7 @@ body:
     id: report
     attributes:
       label: Report
-      description: Drag here the zip made by **Create report** (it does not contain your DeepL key or email) and screenshots of the error.
+      description: Drag here the zip made by **Create report** (it does not contain your keys or your email) and screenshots of the error.
   - type: checkboxes
     id: checks
     attributes:

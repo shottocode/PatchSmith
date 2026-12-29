@@ -8,11 +8,13 @@
    "_999" = high patch number, so it wins even over the official patches "_1_P", "_2_P"...).
 The original paks are never modified: to go back, removing the added pak is enough.
 
-Current limits: pak version 3-11 (UE 4.x and 5) with an unencrypted index and uncompressed, zlib or Oodle files
+Current limits: pak version 3-12 (UE 4.x and 5) with an unencrypted index and uncompressed, zlib or Oodle files
 (Oodle only with an Oodle library already on the PC, see oodle.py); the patch pak has the format of the game's pak;
 the original language (usually English) must be selected in the game. In UE5 games with IoStore (.utoc/.ucas) the
-.locres files stay in the .pak, so they are translated in the same way.
+.locres files stay in the .pak, so they are translated in the same way. A game without .locres files is translated too,
+if Unreal can look up the texts of its assets: see unreal_texts.
 """
+import contextlib
 import datetime
 import hashlib
 import json
@@ -39,7 +41,7 @@ REASON_OODLE = ("The game's texts are compressed with Oodle, a proprietary forma
                 "it to read the texts.")
 
 
-def _game_root(pak_path):
+def game_root(pak_path):
     """The game's folder from the path of one of its paks (<game>/<project>/Content/Paks/...): where its own Oodle
     library could be."""
     folder = os.path.dirname(os.path.abspath(pak_path))
@@ -80,6 +82,23 @@ def _write_fstring(s):
         return struct.pack("<i", len(s) + 1) + s.encode("ascii") + b"\x00"
     encoded = s.encode("utf-16-le", "surrogatepass")
     return struct.pack("<i", -(len(encoded) // 2 + 1)) + encoded + b"\x00\x00"
+
+
+def _read_name(data, pos, version):
+    """The name of a file in the directory index of a pak: from version 12 in UTF-8, without a terminator."""
+    if version < 12:
+        return _read_fstring(data, pos)
+    n = struct.unpack_from("<i", data, pos)[0]
+    if not 0 <= n <= len(data) - pos - 4:
+        raise UnrealError("inconsistent index")
+    return data[pos + 4:pos + 4 + n].decode("utf-8"), pos + 4 + n
+
+
+def _write_name(name, version):
+    if version < 12:
+        return _write_fstring(name)
+    encoded = name.encode("utf-8")
+    return struct.pack("<i", len(encoded)) + encoded
 
 
 # --- .pak archives ------------------------------------------------------------------------------
@@ -167,8 +186,9 @@ def _decode_entry(data, pos):
 
 
 class Pak:
-    """Reader of Unreal paks version 3-9 ('legacy' index, UE4) and 10-11 (encoded entries and directory index,
-    UE 4.26+ and UE5)."""
+    """Reader of Unreal paks version 3-9 ('legacy' index, UE4) and 10-12 (encoded entries and directory index,
+    UE 4.26+ and UE5). Version 12 is like 11, with the names of the files (not those of the folders) in UTF-8 and
+    without a terminator in the directory index."""
 
     def __init__(self, path):
         self.path = path
@@ -180,8 +200,8 @@ class Pak:
         if i < 0:
             raise UnrealError("%s is not a valid Unreal pak" % os.path.basename(path))
         self.version, self.index_offset, self.index_size = struct.unpack_from("<Iqq", tail, i + 4)
-        if not 3 <= self.version <= 11:
-            raise UnrealError("Pak version %d: Not yet supported (versions 3-11, Unreal 4 and 5, are supported)"
+        if not 3 <= self.version <= 12:
+            raise UnrealError("Pak version %d: Not yet supported (versions 3-12, Unreal 4 and 5, are supported)"
                               % self.version)
         self.index_encrypted = self.version >= 4 and tail[i - 1] != 0
         self.key_guid = tail[i - 17:i - 1] if self.version >= 7 else b"\x00" * 16
@@ -228,7 +248,7 @@ class Pak:
         return mount, entries
 
     def _read_index_v10(self, f, idx):
-        """Index of versions 10-11: mount point, number of files, the optional path hash index and the full directory
+        """Index of versions 10-12: mount point, number of files, the optional path hash index and the full directory
         index (elsewhere in the file), the encoded entries and the entries that could not be encoded. The names
         come from the directory index ({folder: {file: where its entry is}})."""
         mount, pos = _read_fstring(idx, 0)
@@ -258,7 +278,7 @@ class Pak:
             n = struct.unpack_from("<i", directories, p)[0]
             p += 4
             for _ in range(n):
-                file, p = _read_fstring(directories, p)
+                file, p = _read_name(directories, p, self.version)
                 where = struct.unpack_from("<i", directories, p)[0]
                 p += 4
                 entry = _decode_entry(encoded, where)[0] if where >= 0 else listed[-where - 1]
@@ -276,8 +296,9 @@ class Pak:
             return self.methods[entry.method - 1] if entry.method - 1 < len(self.methods) else "?"
         return {1: "Zlib", 2: "Gzip"}.get(entry.method, "Custom")
 
-    def read_file(self, name):
-        """The data of a file in the pak, from its name in the pak or its full name (see full_name)."""
+    def read_file(self, name, file=None):
+        """The data of a file in the pak, from its name in the pak or its full name (see full_name). file: the pak
+        already open (when reading many files)."""
         entry = self.entries.get(name)
         if entry is None and self.prefix and name.startswith(self.prefix):
             entry = self.entries.get(name[len(self.prefix):])
@@ -285,7 +306,7 @@ class Pak:
             raise KeyError(name)
         if entry.flags & 1:
             raise UnrealError("%s is encrypted: not supported" % name)
-        with open(self.path, "rb") as f:
+        with contextlib.nullcontext(file) if file else open(self.path, "rb") as f:
             if not entry.method:
                 f.seek(entry.offset + entry.header_length)
                 data = f.read(entry.size)
@@ -293,7 +314,7 @@ class Pak:
                 method = self.method_name(entry).lower()
                 library = None
                 if method == "oodle":
-                    library = oodle.find(_game_root(self.path))
+                    library = oodle.find(game_root(self.path))
                     if not library:
                         raise UnrealError(REASON_OODLE % oodle.user_folder(), "NOT_SUPPORTED")
                 elif method != "zlib":
@@ -327,8 +348,8 @@ def _serialize_entry(version, offset, data, method_width=4):
     return parts
 
 
-def _index_v10(mount, entries, index_offset):
-    """(primary index, directory index) of versions 10-11 for uncompressed files: the encoded entries (offset and size
+def _index_v10(mount, entries, index_offset, version=11):
+    """(primary index, directory index) of versions 10-12 for uncompressed files: the encoded entries (offset and size
     in 32 bits) and the full directory index right after the primary one, without the path hash index (Unreal uses
     the directory index when a pak has only that)."""
     encoded, folders = bytearray(), {}
@@ -340,7 +361,7 @@ def _index_v10(mount, entries, index_offset):
     for folder, files in folders.items():
         directories += _write_fstring(folder) + struct.pack("<i", len(files))
         for file, where in files:
-            directories += _write_fstring(file) + struct.pack("<i", where)
+            directories += _write_name(file, version) + struct.pack("<i", where)
     head = _write_fstring(mount) + struct.pack("<iQi", len(entries), 0, 0)  # files, hash seed, no path hash index
     tail = struct.pack("<i", len(encoded)) + bytes(encoded) + struct.pack("<i", 0)  # no entries left not encoded
     primary_size = len(head) + 4 + 16 + 20 + len(tail)
@@ -362,7 +383,7 @@ def write_pak(path, model, file, mount=None):
         body += data
         entries.append((name, offset, data))
     if v >= 10:
-        idx, after = _index_v10(mount, entries, len(body))
+        idx, after = _index_v10(mount, entries, len(body), v)
     else:
         idx, after = _write_fstring(mount) + struct.pack("<i", len(entries)), b""
         for name, offset, data in entries:
@@ -457,7 +478,7 @@ def _paks(folder):
     found = []
     for root, dirs, files in os.walk(folder):
         rel = os.path.relpath(root, folder).replace(os.sep, "/")
-        if rel.split("/")[0] == "Engine":
+        if "Engine" in rel.split("/"):
             dirs[:] = []
             continue
         for f in files:
@@ -484,11 +505,35 @@ def present_cultures(folder):
     return cultures
 
 
-def find_locres(folder, skipped=None):
+# the regions to be preferred when a language has only regional versions, before the one with the language's own name
+# (fr-FR, de-DE, it-IT...) and the others
+_FIRST_REGIONS = {"en": ("us", "gb"), "ja": ("jp",), "ko": ("kr",), "zh": ("hans", "cn", "hant", "tw"), "uk": ("ua",),
+                  "cs": ("cz",), "da": ("dk",), "sv": ("se",), "nb": ("no",), "el": ("gr",), "ar": ("sa",),
+                  "pt": ("pt", "br")}
+
+
+def same_language_culture(native, cultures):
+    """The culture to translate among those of the game: the native one or, if it is not there (the .locmeta says "en"
+    and the game only has en-US and en-GB), its language without a region or the best region. None if there is none."""
+    native = native.lower()
+    base = native.split("-")[0]
+    regions = _FIRST_REGIONS.get(base, (base,))
+
+    def rank(culture):
+        c = culture.lower()
+        region = c[len(base) + 1:]
+        return c != native, c != base, regions.index(region) if region in regions else len(regions), c
+
+    return min((c for c in cultures if language.same_language(c, native)), key=rank, default=None)
+
+
+def find_locres(folder, skipped=None, regions=None):
     """[(pak, full name, target, culture)] of the .locres files of the original language (highest-priority
     version), with full names also from paks with a deeper mount point (see full_name: Pak.read_file accepts them).
     A pak that cannot be read (newer format, encrypted, corrupted) is skipped, without stopping the others: 'skipped'
-    (a list) receives 'name: reason'."""
+    (a list) receives 'name: reason'. If the paks do not have the native culture, the .locres are those of a region of
+    the same language (see same_language_culture) or, lacking that too, of English; 'regions' (a dictionary) then
+    receives {full name: [(pak, full name) of the other regions]}: which one the game loads depends on the player."""
     read_items = []
     for path in _paks(folder):
         try:
@@ -508,16 +553,60 @@ def find_locres(folder, skipped=None):
                 except (UnrealError, OSError, struct.error, ValueError) as e:
                     if skipped is not None:
                         skipped.append("%s (%s): %s" % (os.path.basename(pak.path), name, e))
-    sources = {}
+    present = {}  # {folder of the target: {culture: (pak, name, target, culture)}}; later paks overwrite (priority)
     for pak, names in read_items:
         for name in names:
             m = re.match(r"^(.*/Localization/([^/]+))/([^/]+)/\2\.locres$", name)
-            if not m or name.startswith("Engine/"):
-                continue
-            target_root, target, culture = m.group(1), m.group(2), m.group(3)
-            if culture == (native_lang.get(target_root) or "en"):
-                sources[name] = (pak, name, target, culture)  # later paks overwrite (priority)
-    return list(sources.values())
+            if m and not name.startswith("Engine/"):
+                present.setdefault(m.group(1), {})[m.group(3)] = (pak, name, m.group(2), m.group(3))
+    sources = []
+    for target_root, cultures in present.items():
+        native = native_lang.get(target_root) or "en"
+        culture = same_language_culture(native, cultures) or same_language_culture("en", cultures)
+        if culture is None:
+            continue
+        sources.append(cultures[culture])
+        if native not in cultures and regions is not None:
+            regions[cultures[culture][1]] = [x[:2] for c, x in sorted(cultures.items())
+                                             if c != culture and language.same_language(c, culture)]
+    return sources
+
+
+FEW_TEXTS = 500  # with fewer texts in the .locres files, the assets are looked at too
+
+
+def find_sources(folder, log=print, skipped=None, regions=None):
+    """find_locres, plus the texts of the assets in the same form (see unreal_texts) if the game has no .locres files,
+    or if they hold so little that most of the texts must be elsewhere (files left there from an old version, or empty
+    ones: Bloodstained, Palworld)."""
+    sources = find_locres(folder, skipped, regions)
+    texts = {s for pak, name, _, _ in sources for s, _ in read_locres(pak.read_file(name))["strings"]
+             if any(c.isalpha() for c in s)}
+    if len(texts) >= FEW_TEXTS:
+        return sources
+    from . import unreal_texts
+    try:
+        return unreal_texts.sources(folder, sources, len(texts), log, skipped)
+    except UnrealError:
+        if texts:
+            return sources
+        raise
+
+
+def current_sources(folder, manifest):
+    """The "sources" of the manifest as they are now in the game: if they are different, it has been updated. For the
+    texts taken from the assets it only looks at the game's archives, without reading the assets again."""
+    regions = {}
+    found = find_locres(folder, regions=regions)
+    if "cultures" not in manifest:  # (made up to version 0.4.0, which only looked for the native culture itself)
+        found = [x for x in found if x[1] not in regions]
+    current = {n: hashlib.sha1(pak.read_file(n)).hexdigest() for pak, n, _, _ in found}
+    if manifest.get("assets"):  # (the empty .locres that were not used do not count: the fingerprint is enough)
+        from . import unreal_texts
+        now = unreal_texts.fingerprint(folder)
+        current = {n: h for n, h in current.items() if n in manifest.get("sources", {})}
+        current.update((n, now) for n in manifest["assets"])
+    return current
 
 
 def analyze(folder):
@@ -584,19 +673,19 @@ def _checks(folder):
 
 def texts_to_translate(folder, log=print):
     """(sources, unique texts to translate, original language)."""
-    sources = find_locres(folder)
+    sources = find_sources(folder, log)
     if not sources:
         raise UnrealError("I haven't found any localization files (.locres) within the game's PAK files.",
                           "NOT_SUPPORTED")
-    texts, cultures = {}, set()
+    texts, cultures = {}, {}
     for pak, name, target, culture in sources:
         info = read_locres(pak.read_file(name))
         log("  %s (%s): %d phrases" % (name, culture, len(info["strings"])))
-        cultures.add(culture)
+        cultures[culture] = cultures.get(culture, 0) + len(info["strings"])
         for s, _ in info["strings"]:
             if any(c.isalpha() for c in s):
                 texts.setdefault(s, None)
-    return sources, list(texts), sorted(cultures)[0]
+    return sources, list(texts), max(sorted(cultures), key=cultures.get)
 
 
 # typographic punctuation that Google may introduce: if the game does not already use it, its font
@@ -613,7 +702,6 @@ def culture_chars(folder, excluded_cultures=()):
     """(characters of the texts of the game's other languages written in Latin script, [those languages]) from the
     .locres files in the paks (read only): a letter the game uses in its official translations, its fonts can draw."""
     chars, cultures = set(), set()
-    excluded_cultures = {c.lower() for c in excluded_cultures}
     for path in _paks(folder):
         try:
             pak = Pak(path)
@@ -625,7 +713,8 @@ def culture_chars(folder, excluded_cultures=()):
             if not m or full.startswith("Engine/"):
                 continue
             culture = m.group(3)
-            if culture.lower() in excluded_cultures or culture.split("-")[0].lower() in _NON_LATIN_LANGS:
+            if culture.split("-")[0].lower() in _NON_LATIN_LANGS or \
+                    any(language.same_language(culture, c) for c in excluded_cultures):  # (also its other regions)
                 continue
             try:
                 info = read_locres(pak.read_file(name))
@@ -666,6 +755,15 @@ def _adapt(translation, present, allowed=None, target_lang="it"):
     return ready_text
 
 
+def _same_keys(info, pak, name):
+    """True if another region of the same language has the same texts: the translation can take its place too."""
+    try:
+        other = read_locres(pak.read_file(name))
+    except (UnrealError, OSError, struct.error, ValueError):
+        return False
+    return {k[:2] for k in info["keys"]} == {k[:2] for k in other["keys"]}
+
+
 def install(folder, a, profile_name, memory, log=print, refused=None):
     """Writes the patch pak with the translated .locres files using the translations in 'memory' {original:
     translated}. Returns the number of translated lines inserted. Characters the game's fonts probably lack are
@@ -673,7 +771,8 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
     'refused' (if given), {original: chars}, for problemi.json."""
     folder = os.path.abspath(folder)
     _checks(folder)
-    sources = find_locres(folder)
+    regions = {}
+    sources = find_sources(folder, log, regions=regions)
     if not sources:
         raise UnrealError("I haven't found any localization files (.locres) within the game's PAK files.",
                           "NOT_SUPPORTED")
@@ -703,7 +802,10 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
         checks = read_locres(new)  # it must read back with the same structure
         if checks["keys"] != info["keys"] or checks["head"] != info["head"]:
             raise UnrealError("Check of the translated .locres failed for %s: not writing anything" % name)
-        by_pak.setdefault(os.path.dirname(pak.path), (pak, []))[1].append((name, new, original))
+        file = by_pak.setdefault(os.path.dirname(pak.path), (pak, []))[1]
+        file.append((name, new, original))
+        added = [(n, new) for p, n in regions.get(name, ()) if _same_keys(info, p, n)]
+        file += [(n, d, None) for n, d in added + list(getattr(pak, "extra", {}).items())]
     if adapted:
         log("  %d phrases adapted to the game's font characters (letters that its languages don't use, e.g., \"è\")"
             % adapted)
@@ -713,6 +815,8 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
                 len(rejected), next(iter(rejected))[:60]))
         if refused is not None:
             refused.update(rejected)
+
+    cultures = sorted({n.rsplit("/", 2)[1] for _, f in by_pak.values() for n, _, _ in f if n.endswith(".locres")})
 
     # 1) each new pak is written alongside with a temporary name (Unreal only loads .pak files) and verified
     ready, old_files = {}, (manifest or {}).get("file", {})
@@ -731,9 +835,9 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
                 raise UnrealError("Verification of the written pak failed: not installing anything")
             ready[rel] = (temp_file, dest_lang, _sha256(temp_file))
     except BaseException:
-        for temp_file, _, _ in ready.values():
-            if os.path.exists(temp_file):
-                os.remove(temp_file)
+        for paks_folder in by_pak:
+            if os.path.exists(os.path.join(paks_folder, pak_name(a)) + TMP_SUFFIX):
+                os.remove(os.path.join(paks_folder, pak_name(a)) + TMP_SUFFIX)
         raise
 
     # 2) manifest written BEFORE putting the paks in place: if things stop halfway, restore
@@ -744,7 +848,9 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
             "profile": profile_name,
             "date": datetime.datetime.now().isoformat(timespec="seconds"),
             "file": file, "prior": prior,
-            "sources": {n: hashlib.sha1(o).hexdigest() for _, (_, f) in by_pak.items() for n, _, o in f},
+            "sources": {name: getattr(pak, "fingerprint", None) or hashlib.sha1(original).hexdigest()
+                        for pak, name, original, _ in read_items},
+            "cultures": cultures, "assets": [name for pak, name, _, _ in read_items if hasattr(pak, "extra")],
         }, ensure_ascii=False, indent=2).encode("utf-8"))
 
     new_files = {rel: fingerprint for rel, (_, _, fingerprint) in ready.items()}
@@ -803,8 +909,7 @@ def state(folder, log=print):
         ok = os.path.exists(p) and _sha256(p) == fingerprint
         log("  %s %s (language %s, %s)" % ("OK " if ok else "NO ", rel, manifest.get("language"), manifest.get("date")))
     try:
-        current_count = {n: hashlib.sha1(pak.read_file(n)).hexdigest() for pak, n, _, _ in find_locres(folder)}
-        if current_count != manifest.get("sources"):
+        if current_sources(folder, manifest) != manifest.get("sources"):
             log("  ! The game has been updated: press 'Analyze and translate' to translate the new texts too (the ones "
                 "already translated are kept).")
     except UnrealError as e:

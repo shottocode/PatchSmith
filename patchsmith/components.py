@@ -38,15 +38,15 @@ CATALOG = {
         "sha256": "6c3ff03aafe9708f25c2115c0c04c255b6a9d88e716896ae7bacb590a8777609", "license": "MIT",
     },
     # Unity IL2CPP games: BepInEx 6 exists only as builds of the official build server (no GitHub release supports
-    # Unity 6); build 785 is the one already used with XUnity on Unity 6 games. Its fingerprint was computed on the
-    # file downloaded on 2026-10-31 (the server does not publish one). metadata: the IL2CPP metadata versions its
-    # Cpp2IL (2022.1.0-development.1452) can read: with a newer one (Unity 6.5.1+: 107) BepInEx cannot start.
+    # Unity 6). The fingerprint of build 794 was computed on the file downloaded on 2026-12-29 (the server does not
+    # publish one). metadata: the IL2CPP metadata versions its Cpp2IL (2022.1.0-development.1772) can read (Unity
+    # 6.5.1+ writes 107): with a newer one BepInEx cannot start.
     "bepinex6_il2cpp_x64": {
-        "url": "https://builds.bepinex.dev/projects/bepinex_be/785/"
-               "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.785%2B6abdba4.zip",
-        "file": "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.785+6abdba4.zip", "size": 34335572, "version": "6.0.0-be.785",
-        "sha256": "2a7cbf74d26abe4765c3e662db1721b923bac39849ebfef2ca5dc7de7e2d9b7f", "license": "LGPL-2.1",
-        "metadata": (23, 106),
+        "url": "https://builds.bepinex.dev/projects/bepinex_be/794/"
+               "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.794%2B54792c7.zip",
+        "file": "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.794+54792c7.zip", "size": 40460870, "version": "6.0.0-be.794",
+        "sha256": "0db23e255f957d8c8e1eb5fa4c3a02487b14b9440eb2864abf30e9ec76ca1f60", "license": "LGPL-2.1",
+        "metadata": (23, 108),
     },
     "xunity_bepinex6_il2cpp": {
         "url": "https://github.com/bbepis/XUnity.AutoTranslator/releases/download/v5.6.3.1/"

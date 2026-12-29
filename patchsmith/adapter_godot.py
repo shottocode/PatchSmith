@@ -1,14 +1,19 @@
-"""Godot 4 adapter: games that use Godot's translations (.translation tables imported from CSV files).
+"""Godot 3 and 4 adapter: games that use Godot's translations (.translation tables imported from CSV files, gettext
+catalogues .po and .mo).
 
 The game is not touched: the data package (PCK, also embedded in the executable) is only read. PatchSmith
-reads the tables of the source language (OptimizedTranslation: keys in the form of hashes, texts compressed with
-smaz; or Translation with the message dictionary), translates the texts and puts next to the executable:
+reads the tables of the source language (OptimizedTranslation, in Godot 3 PHashTranslation: keys in the form of hashes,
+texts compressed with smaz; or Translation with the message dictionary), translates the texts and puts next to the
+executable:
 - override.cfg: the project settings that Godot reads at startup from the executable's folder (the way
   Godot provides to change them without touching the game), with a PatchSmith autoload;
 - patchsmith-traduzione.gd: the autoload script, which at startup replaces the tables of the source language
   with a "bridge" (first the original text from the game's tables, then its translation): with the source
-  language chosen in the game (usually English) the texts appear translated; it also adds the target language;
+  language chosen in the game (usually English) the texts appear translated; it also adds the target language.
+  Godot 3 has a script of its own (see godot3);
 - patchsmith-traduzione.json: the translations (original text -> translated).
+With gettext catalogues the messages are often the texts themselves, and the source language has no table: then the
+script adds one.
 A game without tables has its texts in the scripts and in the scenes: see godot_texts, which has another script and
 other contents for the same three files.
 Everything is listed with its fingerprint in patchsmith-godot.json; "Restore originals" removes the files (and puts
@@ -27,7 +32,7 @@ import re
 import struct
 import zlib
 
-from . import legacy
+from . import gettext_files, legacy
 from .adapter_webjson import write_atomic
 
 MANIFEST = "patchsmith-godot.json"
@@ -56,7 +61,10 @@ class Encrypted(GodotError):
 #
 # How the engine writes and reads it (core/io/file_access_pack.cpp, core/io/pck_packer.cpp and
 # editor/export/editor_export_platform.cpp, from 4.0 to 4.8). Everything is little endian:
-#   "GDPC", format, engine version (major, minor, patch), flags: 6 x u32; file base: u64; then
+#   "GDPC", format, engine version (major, minor, patch): 5 x u32; then
+#   - format 1 (3.0-3.6): 64 reserved bytes, then the directory, whose files have no flags; their positions count from
+#     the start of the file on disk, even if the package is embedded in an executable;
+#   and in the others flags: u32; file base: u64; then
 #   - format 2 (4.0-4.4): 64 reserved bytes, then the directory; the files come after it;
 #   - formats 3 (4.5, 4.6) and 4 (4.7, 4.8): directory position (u64, from the start of the package) and 64 reserved
 #     bytes (in format 4 the first 32 hold the salt of an encrypted sparse bundle). The files come first, then the
@@ -70,7 +78,7 @@ class Encrypted(GodotError):
 # The paths start with res:// up to 4.3, without it from 4.4; "user://" ones are not files of the game.
 
 MAGIC = b"GDPC"
-FORMATS = (2, 3, 4)
+FORMATS = (1, 2, 3, 4)
 DIRECTORY_ENCRYPTED, RELATIVE_BASE, SPARSE_BUNDLE = 1, 2, 4  # flags of the package
 FILE_ENCRYPTED, FILE_REMOVED, FILE_DELTA = 1, 2, 4  # flags of a file (the last two only in patches of other packages)
 _NO_MD5 = b"\0" * 16
@@ -124,12 +132,12 @@ def has_package(path):
 
 
 class Pck:
-    """The Godot 4 PCK (.pck file or embedded in the executable): list of files and reading. NotAPackage if the file is
+    """The Godot PCK (.pck file or embedded in the executable): list of files and reading. NotAPackage if the file is
     not one; GodotError, with the reason, if PatchSmith can't read it."""
 
     def __init__(self, path):
         self.path = path
-        self.file = {}
+        self.file, self.catalogues = {}, {}  # catalogues: those already read (see _catalogue)
         with open(path, "rb") as f:
             self.start = _package_start(f)
             if self.start is None:
@@ -144,12 +152,12 @@ class Pck:
     def _read_directory(self, f):
         f.seek(self.start + 4)
         self.fmt, self.major, self.minor, self.patch = struct.unpack("<4I", f.read(16))
-        if self.fmt < min(FORMATS):
-            raise GodotError("it was made with Godot %d, and for now PatchSmith only reads Godot 4" % self.major)
+        if self.fmt < min(FORMATS) or self.major < 3:
+            raise GodotError("it was made with Godot %d, and PatchSmith only reads Godot 3 and 4" % self.major)
         if self.fmt not in FORMATS:
             raise GodotError("it was made with Godot %s, whose package format (%d) is too new for this version of "
                              "PatchSmith" % (self.version(), self.fmt))
-        flags, base = struct.unpack("<IQ", f.read(12))
+        flags, base = struct.unpack("<IQ", f.read(12)) if self.fmt > 1 else (0, 0)
         if flags & DIRECTORY_ENCRYPTED:
             raise Encrypted("the game's file list is encrypted")
         if flags & SPARSE_BUNDLE:
@@ -167,12 +175,13 @@ class Pck:
         count = struct.unpack("<I", f.read(4))[0]
         if count * 36 > self.length:  # (36 bytes, plus the path, for each file)
             raise GodotError(_DAMAGED)
+        form = struct.Struct("<QQ16sI" if self.fmt > 1 else "<QQ16s")
         for _ in range(count):
             length = struct.unpack("<I", f.read(4))[0]
             if length > self.length:
                 raise GodotError(_DAMAGED)
             name = _simple_path(f.read(length).split(b"\0", 1)[0].decode("utf-8", "replace"))
-            position, size, md5, file_flags = struct.unpack("<QQ16sI", f.read(36))
+            position, size, md5, file_flags = (form.unpack(f.read(form.size)) + (0,))[:4]
             if not file_flags & FILE_REMOVED:
                 self.file[name] = Entry(base + position, size, md5, file_flags)
 
@@ -218,7 +227,7 @@ class Pck:
             r, output = _Reader(data, 4), {}
             for _ in range(r.u32()):
                 name = r.read_string()
-                value = _setting(r.take(r.u32()))
+                value = _setting(r.take(r.u32()), self.major)
                 if value is not None:
                     output[name] = value
             return output
@@ -243,7 +252,7 @@ def _read_entry(f, entry):
     return data if entry.md5 in (_NO_MD5, hashlib.md5(data).digest()) else None
 
 
-def _setting(data):
+def _setting(data, major=4):
     """A value of project.binary (core/io/marshalls.cpp): yes/no, text or list of texts; None for the other types."""
     r = _Reader(data)
     kind = r.u32() & 0xFF
@@ -251,7 +260,7 @@ def _setting(data):
         return bool(r.u32())
     if kind == 4:
         return r.read_string()
-    if kind == 34:
+    if kind == (34 if major > 3 else 23):
         return [r.read_string(aligned=True) for _ in range(r.u32())]
     return None
 
@@ -444,7 +453,7 @@ def _uncompressed(data):
 
 
 def read_resource(data):
-    """(type, {property: value}) of the last internal resource of a binary Godot 4 .translation file."""
+    """(type, {property: value}) of the last internal resource of a binary .translation file."""
     if data[:4] == b"RSCC":  # (inside, without "RSRC" at the start: the positions count from there)
         r = _Reader(_uncompressed(data))
     elif data[:4] == b"RSRC":
@@ -484,7 +493,7 @@ def table_texts(data):
     try:
         kind, p = read_resource(data)
         language = p.get("locale") or "en"  # (en is the default value: Godot does not write it)
-        if kind == "OptimizedTranslation":
+        if kind in ("OptimizedTranslation", "PHashTranslation"):
             return language, _optimized_texts(p)
         if kind == "Translation":
             return language, _message_texts(p.get("messages") or {})
@@ -496,8 +505,10 @@ def table_texts(data):
 
 
 def _message_texts(messages):
-    """The texts of a Translation. Up to 4.5 {key: text}; from 4.6 {[context, key]: [text, plural forms...]} (the
-    engine still accepts the previous ones)."""
+    """The texts of a Translation. In Godot 3 [key, text, key, text...]; up to 4.5 {key: text}; from 4.6 {[context,
+    key]: [text, plural forms...]} (the engine still accepts the previous ones)."""
+    if isinstance(messages, list):
+        return [t for t in messages[1::2] if isinstance(t, str)]
     texts = []
     for value in messages.values():
         texts += [t for t in (value if isinstance(value, list) else [value]) if isinstance(t, str)]
@@ -540,29 +551,77 @@ def _optimized_texts(p):
 def tables(pck):
     """{language: [paths in the package]} of the translation tables, from their names (e.g. ui.en.translation). A game
     can have several for each language, one for each CSV file. Those of the add-ons count only if the project loads
-    them: they are often texts for the developers."""
-    loaded = {_simple_path(n) for k, v in pck.settings().items() if isinstance(v, list)
-              and k.startswith("internationalization/locale/translations") for n in v}
+    them: they are often texts for the developers. The gettext catalogues, that Godot loads as they are, say their
+    language inside (or in the name: it.po); in a game with tables, a language that only has catalogues not loaded by
+    the project is not one of the game's."""
+    loaded = {_simple_path(n) for k, v in pck.settings().items() if isinstance(v, list) and k.startswith(
+        ("internationalization/locale/translations", "locale/translations")) for n in v}
     output = {}
     for name in sorted(pck.file):
+        if "://" in name or name.startswith(".godot/") or name not in loaded and name.startswith("addons/"):
+            continue
         m = _LANGUAGE_IN_NAME.search(name)
-        if m and "://" not in name and not name.startswith(".godot/") and \
-                (name in loaded or not name.startswith("addons/")):
-            output.setdefault(m.group(1).replace("_", "-"), []).append(name)
-    return output
+        code = m.group(1) if m else None
+        if _is_catalogue(name):
+            code = _catalogue_language(pck, name)
+        if code:
+            output.setdefault(code.replace("_", "-"), []).append(name)
+    used = {c: names for c, names in output.items() if any(n in loaded or not _is_catalogue(n) for n in names)}
+    return used if any(not _is_catalogue(n) for names in used.values() for n in names) else output
 
 
-def gettext_files(pck):
-    """The translations in the gettext format (.po, .mo), which Godot loads as they are: PatchSmith doesn't read them
-    yet."""
-    return sorted(n for n in pck.file if n.lower().endswith((".po", ".mo")) and not n.startswith("addons/"))
+def _is_catalogue(name):
+    return name.lower().endswith((".po", ".mo"))
+
+
+def _catalogue(pck, name):
+    """The gettext catalogue of the package with this name. GodotError if it can't be read."""
+    if name not in pck.catalogues:
+        try:
+            pck.catalogues[name] = gettext_files.read(pck.read_file(name), name)
+        except gettext_files.GettextError as e:
+            raise GodotError("%s: %s" % (name, e)) from None
+    return pck.catalogues[name]
+
+
+def _catalogue_language(pck, name):
+    from .adapter_gettext import _pattern
+    try:
+        code = _catalogue(pck, name).language
+    except GodotError:  # (the reason comes out when its texts are read)
+        code = None
+    return code or (_pattern(name) or (None, None))[1]
+
+
+def source_messages(pck, present):
+    """The texts of a game whose gettext catalogues (present: see tables) are translated from the texts themselves:
+    their messages, in the original language. Empty if there are none, or if they are names (MENU_START)."""
+    from .adapter_gettext import are_keys
+    entries, problem = [], None
+    for name in sorted(n for names in present.values() for n in names if _is_catalogue(n)):
+        try:
+            entries += _catalogue(pck, name).entries
+        except GodotError as e:  # (the other languages have the same messages)
+            problem = problem or e
+    if problem and not entries:
+        raise problem
+    if are_keys(dict.fromkeys(e.id for e in entries)):
+        return []
+    return [t for t in dict.fromkeys(t for e in entries for t in (e.id, e.plural)) if t and t.strip()]
 
 
 def texts_of(pck, names):
     """The texts of the tables with these names, each one once. GodotError if one can't be read (the game would stay
     partly in the original language) or if there are none."""
+    from .adapter_gettext import are_keys
     texts = []
     for name in names:
+        if _is_catalogue(name):
+            entries = _catalogue(pck, name).entries
+            keys = are_keys([e.id for e in entries])
+            for e in entries:  # (an empty translation shows the message itself)
+                texts += e.strings if e.translated else [] if keys else [e.id, e.plural or ""]
+            continue
         data = pck.read_file(name)
         try:
             texts += table_texts(data)[1]
@@ -604,12 +663,24 @@ class Bridge extends Translation:
 			var source := String(original.get_plural_message(src_message, src_plural_message, n, context))
 			if not source.is_empty():
 				return _translate(source, src_message)
-		return _translate("", src_message)
+		return _translate("", src_message if n == 1 else src_plural_message)
 
 var _done := false
+var _originals: Array = []
+var _bridges: Array = []
 
 func _enter_tree() -> void:
 	_replace()
+
+func _exit_tree() -> void:
+	# (when the game closes, the engine ends the scripts before the translations: one of ours left there would crash it)
+	for bridge in _bridges:
+		TranslationServer.remove_translation(bridge)
+	for original in _originals:
+		TranslationServer.add_translation(original)
+	_bridges.clear()
+	_originals.clear()
+	_done = false
 
 func _ready() -> void:
 	if _done:
@@ -640,7 +711,8 @@ func _replace() -> void:
 		originals.append(original)
 		TranslationServer.remove_translation(original)
 		original = TranslationServer.get_translation_object(language)
-	if originals.is_empty():
+	# (with "sources" the messages of the game are the texts themselves, and their language can have no table)
+	if originals.is_empty() and not data.get("sources", false):
 		return
 	_done = true
 	var texts: Dictionary = data.get("texts", {})
@@ -652,6 +724,8 @@ func _replace() -> void:
 		bridge.texts = texts
 		bridge.locale = l
 		TranslationServer.add_translation(bridge)
+		_bridges.append(bridge)
+	_originals = originals
 	TranslationServer.set_locale(TranslationServer.get_locale())
 
 func _refresh() -> void:
@@ -715,16 +789,24 @@ def _godot_language(code):
     return "es" if code == "es-419" else code.replace("-", "_")
 
 
-def install(folder, table_language, translations, dest_lang, log=print, present=()):
+def install(folder, table_language, translations, dest_lang, log=print, present=(), pck=None, names=(), sources=False):
     """Writes (or updates) override.cfg, the script and the translations next to the executable, with the manifest.
     present: the languages of the game. The translated one is added to them, unless the game already has it (translated
-    anyway: its own stays, ours takes the place of the original language only)."""
+    anyway: its own stays, ours takes the place of the original language only). pck, names: the game's package and its
+    tables in the original language; sources: there are none, the messages are the texts (see source_messages)."""
     dictionary = {k: v for k, v in translations.items() if isinstance(v, str) and v and v != k}
     contents = {"language": table_language.replace("-", "_"),
                 "additions": [x for x in [_godot_language(dest_lang)]
                               if x not in [_godot_language(c) for c in present]],
                 "texts": dictionary}
-    return _write(folder, SCRIPT_GD, contents, len(dictionary), log)
+    if sources:
+        contents["sources"] = True
+    if pck is None or pck.major != 3:
+        return _write(folder, SCRIPT_GD, contents, len(dictionary), log, pck and pck.path)
+    from . import godot3
+    contents = dict(contents, sources=sources, fonts=godot3.fonts_for(dest_lang),
+                    **godot3.table_contents(pck, names, dictionary))
+    return _write(folder, godot3.SCRIPT_TABLES, contents, len(dictionary), log, pck.path)
 
 
 def install_texts(folder, script, contents, languages, count, package=None, log=print):
@@ -764,7 +846,8 @@ def _write(folder, script, dictionary, count, log, package=None):
     contents = {
         OVERRIDE: _override_text(_original(manifest), SCRIPT).encode("utf-8"),
         SCRIPT: script.encode("utf-8"),
-        DICTIONARY: json.dumps(dictionary, ensure_ascii=False, indent=0, sort_keys=True).encode("utf-8"),
+        # (the letters outside ASCII as codes, for Godot 3: on Windows it would lose those beyond the first 65536)
+        DICTIONARY: json.dumps(dictionary, ensure_ascii="fonts" in dictionary, indent=0, sort_keys=True).encode(),
     }
     manifest["date"] = datetime.datetime.now().isoformat(timespec="seconds")
     write_atomic(os.path.join(folder, MANIFEST), json.dumps(dict(manifest, in_progress=True), indent=2).encode())

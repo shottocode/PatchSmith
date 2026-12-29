@@ -10,7 +10,8 @@ Usage: python -I test/test_godot.py <test_folder_that_does_not_exist>
 - flow: Analyze and translate with the fake translator -> override.cfg with the autoload, script and translations next
   to the executable; Reapply; Restore originals with the folder identical (also with a game's own override.cfg);
 - Italian table already present: official language, no file written;
-- what the player reads when it can't be done: package that can't be read, no tables, .po files, override.cfg off.
+- what the player reads when it can't be done: package that can't be read, no tables, override.cfg off.
+Godot 3 and the .po files are in test_godot3.
 """
 import hashlib
 import json
@@ -272,11 +273,11 @@ def check_refusals(base):
     """What can't be read is refused with its reason, never read wrongly."""
     files = {"file%d.txt" % i: (b"text number %d " % i) * (20 + i) for i in range(9)}
     good = package(files, (4, 5, 0))
-    old = b"GDPC" + struct.pack("<4I", 1, 3, 5, 3) + b"\0" * 64 + struct.pack("<I", 0) + b"\0" * 64
+    old = b"GDPC" + struct.pack("<4I", 1, 2, 1, 5) + b"\0" * 64 + struct.pack("<I", 0) + b"\0" * 64
     for name, data, words in (
             ("encrypted list", package(files, pack_flags=1), "file list is encrypted"),
             ("sparse bundle", package(files, (4, 7, 2), pack_flags=4), "sparse bundle"),
-            ("Godot 3", old, "made with Godot 3"),
+            ("Godot 2", old, "made with Godot 2"),
             ("format of the future", package(files, (4, 8, 0), fmt=5), "too new"),
             ("list cut", package(files, (4, 4, 1))[:300], "incomplete or damaged"),
             ("list at the end cut", good[:-200], "incomplete or damaged"),
@@ -351,15 +352,15 @@ def check_tables(base):
              "text/ui.en.translation": optimized(["Play"]), "text/story.en.translation": optimized(["Once", "Play"]),
              "text/ui.zh_Hans_CN.translation": optimized(["X"]), "addons/tool/a.en.translation": optimized(["Tool"]),
              "addons/used/b.en.translation": optimized(["Used"]), ".godot/x.en.translation": b"",
-             "text/story.po": b"", "addons/tool/readme.po": b""}
+             "text/story.po": b"", "addons/tool/readme.po": b"",
+             "tools/it.po": b'msgid ""\nmsgstr "Language: it\\n"\n\nmsgid "Play"\nmsgstr "Gioca"\n'}  # (not loaded)
     write(base, {"tables.pck": package(files, (4, 6, 3))})
     pck = adapter_godot.Pck(os.path.join(base, "tables.pck"))
     found = adapter_godot.tables(pck)
     check("several tables for each language (%s)" % found, found == {
         "en": ["addons/used/b.en.translation", "text/story.en.translation", "text/ui.en.translation"],
         "zh-Hans-CN": ["text/ui.zh_Hans_CN.translation"]}
-        and adapter_godot.texts_of(pck, found["en"]) == ["Used", "Once", "Play"]
-        and adapter_godot.gettext_files(pck) == ["text/story.po"])
+        and adapter_godot.texts_of(pck, found["en"]) == ["Used", "Once", "Play"])
 
 
 def check_script():
@@ -383,9 +384,8 @@ def check_reasons(base):
     damaged = {"text/ui.en.translation": optimized(["Play"])[:-9]}
     for name, data, words in (
             ("no texts", package(plain, (4, 2, 2)), "haven't found any texts to translate"),
-            (".po files", package(dict(plain, **{"text/it.po": b'msgid ""'}), (4, 5, 0)), "in .po or .mo files"),
             ("encrypted", package(dict(plain, **table), pack_flags=1), "does not bypass developer protections"),
-            ("Godot 3", b"GDPC" + struct.pack("<4I", 1, 3, 5, 3) + b"\0" * 80, "made with Godot 3"),
+            ("Godot 2", b"GDPC" + struct.pack("<4I", 1, 2, 1, 5) + b"\0" * 80, "made with Godot 2"),
             ("wrong contents", package(dict(plain, **table), (4, 2, 2), base_error=-16), "not where its list says"),
             ("damaged table", package(dict(plain, **damaged)), "text/ui.en.translation: it is incomplete or damaged"),
             ("override.cfg turned off", package(dict(off, **table), (4, 6, 3)), "turned off the settings file"),
@@ -544,6 +544,13 @@ def main(base):
               and dictionary["language"] == "en" and dictionary["additions"] == ["it"]
               and dictionary["texts"].get("Upgrade", "").startswith("[it]")
               and "[color=40ff40]" in dictionary["texts"].get("Unlock [color=40ff40]overdrive[/color] mode", ""))
+    with open(os.path.join(folder, adapter_godot.SCRIPT), encoding="utf-8") as f:
+        script = f.read()
+    leaving = script.partition("func _exit_tree()")[2].partition("\nfunc ")[0]
+    # (seen with the real engine 4.2.2: a translation made by a script and still there at the end crashes it)
+    check("the script takes its translations away when the game closes",
+          script.count("add_translation(bridge)") == script.count("_bridges.append(bridge)") == 1
+          and "for bridge in _bridges:" in leaving and "remove_translation(bridge)" in leaving)
     check("the game's package has not changed", fingerprints(folder)["drill.exe"] == before["drill.exe"])
     automatic.reapply(folder, lines.append, test=True, outcome={})
     automatic.restore(folder, lines.append, outcome={})

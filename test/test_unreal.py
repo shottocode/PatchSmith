@@ -77,11 +77,12 @@ def pak_v9(file):
     return body + idx + tail
 
 
-def pak_v11(files, methods=("Zlib",)):
+def pak_v11(files, methods=("Zlib",), version=11):
     """Pak v11 (UE 4.27/UE5), built independently of the adapter: encoded entries, a path hash index (not used) and
     the full directory index. files: [(name, data, method, block size, how)]: method 0 = none, 1.. = methods[i-1]
     (compressed with zlib for Zlib, kept as they are for the others); how: "" = encoded with 32-bit numbers,
-    "64" = offset and sizes in 64 bits, "listed" = among the entries that could not be encoded."""
+    "64" = offset and sizes in 64 bits, "listed" = among the entries that could not be encoded. version 12: the names
+    of the files in UTF-8, without a terminator."""
     body, encoded, listed, folders = bytearray(), bytearray(), [], {}
     for name, data, method, block, how in files:
         offset = len(body)
@@ -122,7 +123,9 @@ def pak_v11(files, methods=("Zlib",)):
     directories = struct.pack("<i", len(folders))
     for folder, items in folders.items():
         directories += fs(folder) + struct.pack("<i", len(items))
-        directories += b"".join(fs(f) + struct.pack("<i", where) for f, where in items)
+        for f, where in items:
+            name = fs(f) if version < 12 else struct.pack("<i", len(f.encode("utf-8"))) + f.encode("utf-8")
+            directories += name + struct.pack("<i", where)
     path_hashes = b"\x07" * 24  # not read by the adapter
     head = fs("../../../") + struct.pack("<iQ", len(files), 0x1234)
     tail = (struct.pack("<i", len(encoded)) + bytes(encoded) + struct.pack("<i", len(listed)) + b"".join(listed))
@@ -132,7 +135,7 @@ def pak_v11(files, methods=("Zlib",)):
                + struct.pack("<iqq", 1, at + len(path_hashes), len(directories)) + hashlib.sha1(directories).digest()
                + tail)
     names = b"".join(m.encode("ascii").ljust(32, b"\x00") for m in methods).ljust(160, b"\x00")
-    footer = (b"\x00" * 16 + b"\x00" + struct.pack("<IIqq", 0x5A6F12E1, 11, len(body), len(primary))
+    footer = (b"\x00" * 16 + b"\x00" + struct.pack("<IIqq", 0x5A6F12E1, version, len(body), len(primary))
               + hashlib.sha1(primary).digest() + names)
     return bytes(body) + primary + path_hashes + directories + footer
 
@@ -199,6 +202,108 @@ def test_v11(base):
         oodle.find, oodle.decompress, oodle._found = real
 
 
+def test_v12(base):
+    """Paks v12 of the latest Unreal 5: like v11, with the names of the files in UTF-8."""
+    game = os.path.join(base, "v12")
+    paks = os.path.join(game, "Proj", "Content", "Paks")
+    os.makedirs(paks)
+    pak = os.path.join(paks, "Proj-Windows.pak")
+    name = "Proj/Content/Localization/Game/en/Game.locres"
+    files = [("Proj/Content/Localization/Game/Game.locmeta", locmeta("en"), 0, 0, ""),
+             (name, locres_v2([("UI", "Start", "Start Game")]), 1, 64, ""),
+             ("Proj/Content/Données/été.txt", b"accents", 0, 0, ""), ("Proj/Content/b.bin", b"x" * 99, 0, 0, "64")]
+    with open(pak, "wb") as f:
+        f.write(pak_v11(files, version=12))
+    p = adapter_unreal.Pak(pak)
+    check("pak v12: names in UTF-8, files read", p.version == 12 and set(p.entries) == {n for n, *_ in files}
+          and all(p.read_file(n) == d for n, d, *_ in files))
+    before = {f: open(os.path.join(paks, f), "rb").read() for f in os.listdir(paks)}
+    adapter_unreal.install(game, "it", "test", {"Start Game": "Inizia partita"}, silent)
+    written = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    check("pak v12: patch pak written in version 12", written.version == 12 and "Inizia partita" in [
+        s for s, _ in adapter_unreal.read_locres(written.read_file(name))["strings"]])
+    adapter_unreal.uninstall(game, silent)
+    check("pak v12: restored", {f: open(os.path.join(paks, f), "rb").read() for f in os.listdir(paks)} == before)
+    adapter_unreal.write_pak(pak + ".tmp", p, [("Proj/Content/è/日本.txt", b"abc")])
+    check("pak v12: names with accents and ideograms written and read back",
+          adapter_unreal.Pak(pak + ".tmp").read_file("Proj/Content/è/日本.txt") == b"abc")
+    data = pak_v11(files, version=13)
+    with open(pak, "wb") as f:
+        f.write(data)
+    try:
+        adapter_unreal.Pak(pak)
+        check("pak of a version still unknown: refused", False)
+    except adapter_unreal.UnrealError as e:
+        check("pak of a version still unknown: refused", "version 13" in str(e))
+
+
+def test_regions(base):
+    """The .locmeta says "en" and the paks only have en-US and en-GB."""
+    choose = adapter_unreal.same_language_culture
+    check("culture to translate: the native one, the language without a region, the best region",
+          choose("en", ["de", "en-GB", "en-US", "en"]) == "en" and choose("en", ["en-AU", "en-GB", "en-US"]) == "en-US"
+          and choose("en", ["en-AU", "en-GB"]) == "en-GB" and choose("en-US", ["en", "en-GB"]) == "en"
+          and choose("fr", ["fr-CA", "fr-FR"]) == "fr-FR" and choose("ja", ["ja-JP", "en"]) == "ja-JP"
+          and choose("zh-Hans", ["zh-TW", "zh-CN"]) == "zh-CN" and choose("de", ["en", "fr"]) is None)
+    game = os.path.join(base, "regions")
+    paks = os.path.join(game, "Proj", "Content", "Paks")
+    os.makedirs(paks)
+    root = "Proj/Content/Localization/Game/"
+    english = [("UI", "Start", "Start Game"), ("UI", "Color", "Color of the armor")]
+    british = [("UI", "Start", "Start Game"), ("UI", "Color", "Colour of the armoür")]
+
+    def write(british_texts, us="en-US"):
+        with open(os.path.join(paks, "Proj-Windows.pak"), "wb") as f:
+            f.write(pak_v9([(root + "Game.locmeta", locmeta("en")), (root + "en-GB/Game.locres",
+                                                                     locres_v2(british_texts)),
+                            (root + us + "/Game.locres", locres_v2(english)),
+                            (root + "de/Game.locres", locres_v2([("UI", "Start", "Spiel starten"),
+                                                                 ("UI", "Color", "Rüstungsfarbe")]))]))
+
+    write(british)
+    before = sorted(os.listdir(paks)) + sorted(os.listdir(game))
+    sources, texts, culture = adapter_unreal.texts_to_translate(game, silent)
+    check("native language only with regions: the American one is translated", culture == "en-US"
+          and [x[1] for x in sources] == [root + "en-US/Game.locres"] and texts == ["Start Game", "Color of the armor"])
+    chars, cultures = adapter_unreal.culture_chars(game, {culture})
+    check("the letters of the other languages: without the other regions of the original one", cultures == ["de"]
+          and "ü" in chars)
+    memory = {"Start Game": "Inizia partita", "Color of the armor": "Colore"}
+    adapter_unreal.install(game, "it", "test", memory, silent)
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    manifest = adapter_unreal.read_manifest(game)
+    check("the other region with the same texts gets the translation too: which one is loaded depends on the PC",
+          sorted(pak.entries) == [root + "en-GB/Game.locres", root + "en-US/Game.locres"]
+          and pak.read_file(root + "en-GB/Game.locres") == pak.read_file(root + "en-US/Game.locres")
+          and manifest["cultures"] == ["en-GB", "en-US"] and list(manifest["sources"]) == [root + "en-US/Game.locres"]
+          and adapter_unreal.current_sources(game, manifest) == manifest["sources"])
+    adapter_unreal.uninstall(game, silent)
+    check("regions: restored", sorted(os.listdir(paks)) + sorted(os.listdir(game)) == before)
+    write(british[:1])
+    adapter_unreal.install(game, "it", "test", memory, silent)
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    check("a region with other texts is left alone", list(pak.entries) == [root + "en-US/Game.locres"])
+    adapter_unreal.uninstall(game, silent)
+    write(british, us="en")
+    adapter_unreal.install(game, "it", "test", memory, silent)
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    check("with the native culture in the paks: only that one, as before",
+          list(pak.entries) == [root + "en/Game.locres"])
+    adapter_unreal.uninstall(game, silent)
+    more = "Proj/Content/Localization/DLC/"
+    with open(os.path.join(paks, "Proj-DLC.pak"), "wb") as f:
+        f.write(pak_v9([(more + "DLC.locmeta", locmeta("en")),
+                        (more + "en-US/DLC.locres", locres_v2([("DLC", "One", "Another chapter")]))]))
+    adapter_unreal.install(game, "it", "test", memory, silent)
+    manifest = adapter_unreal.read_manifest(game)
+    old = {k: v for k, v in manifest.items() if k != "cultures"}  # (as version 0.4.0, which did not look at regions)
+    old["sources"] = {root + "en/Game.locres": manifest["sources"][root + "en/Game.locres"]}
+    check("installed by version 0.4.0, without the texts that only have a region: not a game that was updated",
+          len(manifest["sources"]) == 2 and adapter_unreal.current_sources(game, manifest) == manifest["sources"]
+          and adapter_unreal.current_sources(game, old) == old["sources"])
+    adapter_unreal.uninstall(game, silent)
+
+
 def create_game(base):
     paks = os.path.join(base, "Proj", "Content", "Paks")
     os.makedirs(paks)
@@ -220,6 +325,8 @@ def main(base):
     if os.path.exists(base) and os.listdir(base):
         raise SystemExit("The test folder must be empty: %s" % base)
     adapter_unreal.game_open = lambda c: False
+    from patchsmith import project
+    project.DATA_ROOT = os.path.join(base, "data_folder")  # (these games have few texts: their assets are read too)
     game = os.path.join(base, "game")
     paks = create_game(game)
     before = sorted(os.listdir(paks)) + sorted(os.listdir(game))
@@ -342,6 +449,8 @@ def main(base):
     adapter_unreal.uninstall(game, silent)
 
     test_v11(base)
+    test_v12(base)
+    test_regions(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

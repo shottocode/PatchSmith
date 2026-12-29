@@ -423,6 +423,17 @@ def test_il2cpp_not_started(base):
           "later start (%s)" % ", ".join(codes(problems)),
           failed and failed.action == "restore" and "version of Unity" in failed.message
           and not {"STARTUP_CRASH", "INCOMPLETE_STARTUP", "MOD_CRASH"} & set(codes(problems)))
+    check("...no start setting of BepInEx 5 to fix (MonoBehaviour), also with Unity 6",
+          "CONFIGURATION" not in codes(problems))
+    entry = components.CATALOG["bepinex6_il2cpp_x64"]
+    today = entry["version"]
+    entry["version"] = "a newer one"
+    try:
+        failed = by_code(checks.check(path, apply=False, log=silent, events=[]), "BEPINEX_NOT_STARTED")
+    finally:
+        entry["version"] = today
+    check("...and this PatchSmith has a newer BepInEx 6: 'Analyze and translate' replaces it",
+          failed and failed.action == "translate" and "newer" in failed.message)
     write(log, "[Message: Preloader] BepInEx 6.0.0-be.785 - Forge\n[Message:   BepInEx] Chainloader initialized\n",
           after + 10)
     problems = checks.check(path, apply=False, log=silent, events=[])
@@ -628,6 +639,16 @@ def test_unreal_xna(base):
     problems = checks.check(path, apply=False, log=silent, events=[])
     check("Unreal: the game used another language (from its log) -> reported, pak loaded",
               codes(problems) == ["UNREAL_LANGUAGE"] and "'fr'" in problems[0].message)
+    profile, manifest = (json.loads(read_file(p)) for p in (path, os.path.join(game, adapter_unreal.MANIFEST)))
+    scan.save_json(path, dict(profile, source_language="auto"))
+    write(os.path.join(game, adapter_unreal.MANIFEST), json.dumps(dict(manifest, sources={
+        "DDS/Content/Localization/Game/en/Game.locres": "y"})), before)
+    write(log_file, real)
+    problems = checks.check(path, apply=False, log=silent, events=[])
+    check("Unreal: translated by version 0.4.0 with the language on Automatic, played in the original one: fine",
+          "UNREAL_LANGUAGE" not in codes(problems))
+    scan.save_json(path, profile)
+    write(os.path.join(game, adapter_unreal.MANIFEST), json.dumps(manifest), before)
     write(log_file, "\n".join(r for r in real.splitlines() if "zz_Patchsmith" not in r))
     problems = checks.check(path, apply=False, log=silent, events=[])
     check("Unreal: PatchSmith's pak not loaded -> report", codes(problems) == ["PAK_NOT_LOADED"]

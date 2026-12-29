@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for reporting! You can write in English or Italian (*puoi scrivere in italiano*).
         The most useful thing is the zip made by **Create report** (bottom right in PatchSmith's window): it contains
-        the logs and what PatchSmith detected, without your DeepL key or email.
+        the logs and what PatchSmith detected, without your keys or your email.
   - type: input
     id: game
     attributes:

@@ -29,6 +29,7 @@ RULES = {
                             (DAY, 300, 1_000_000))},
     "deepl": {"pause": 0.5, "variation": 0.0, "windows": ()},
     "mymemory": {"pause": 1.0, "variation": 0.5, "windows": ((MINUTE, 50, None),)},
+    "ai": {"pause": 0.0, "variation": 0.0, "windows": ()},  # each service has its own limits, and says when to wait
 }
 # waits after a block: "cold" = the very first request was rejected (not a limit exceeded, access is refused: no
 # point retrying soon); "after_traffic" = after successful requests (a rate limit)
@@ -36,7 +37,7 @@ WAITS = {"cold": (DAY, 3 * DAY, 7 * DAY), "after_traffic": (HOUR, 6 * HOUR, DAY,
 MAX_FUTURE = 8 * DAY  # a farther "until" (wrong clock, damaged file) is reduced
 FORGET_AFTER = 7 * DAY  # a week without blocks: start again from the first level
 OK_TO_RESET = 10
-NAMES = {"google": "Google", "deepl": "DeepL", "mymemory": "MyMemory"}
+NAMES = {"google": "Google", "deepl": "DeepL", "mymemory": "MyMemory", "ai": "AI service"}
 LOCAL_ADVICE = ("To continue right away, use the local translator (recommended: no limits and no blocks) or another "
                 "translator.")
 

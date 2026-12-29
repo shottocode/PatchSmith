@@ -1,0 +1,432 @@
+"""Games made with TyranoScript (see patchsmith/adapter_tyrano.py): fake games written here, in Japanese and in English,
+with loose files, in app.asar and in package.nw. A small reader of the scenario files, written for this test, counts the
+pieces of each file as the engine does: the saved games hold a number of piece, so they must stay the same.
+
+Usage: python -I test/test_tyrano.py <test_folder_that_does_not_exist>
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from patchsmith import adapter_tyrano, auto as automatic, detection, project  # noqa: E402
+from test_web_archive import (ELECTRON, NWJS, asar, asar_files, fingerprints, program, read, restored,  # noqa: E402
+                              translate, write, zipped)
+import test_rpgmaker  # noqa: E402
+import test_web_archive as packed  # noqa: E402
+
+check, OUTCOMES = packed.check, packed.OUTCOMES
+
+
+# --- a scenario file as the engine reads it --------------------------------------------------------------------------
+
+def values(tag, old):
+    """{parameter: value} of a tag; the old versions delete the spaces inside the values."""
+    found = {}
+    for m in re.finditer(r'''([^\s=]+)\s*=\s*("[^"]*"|'[^']*'|[^ ]*)''', tag):
+        value = m.group(2)
+        value = value[1:-1] if value[:1] in "\"'" else value
+        found[m.group(1)] = (value.replace(" ", "") if old else value).strip()
+    return found
+
+
+def pieces(text, old=False):
+    """[(line, kind, content)]: ("tag", (name, parameters)), ("text", ...), ("name", ...), ("label", ...)."""
+    found, comment, script = [], False, False
+    for n, line in enumerate(text.split("\n")):
+        line = line.strip()
+        script = script and "endscript" not in line
+        if line in ("/*", "*/") and comment == (line == "*/"):
+            comment = not comment
+        elif comment or not line or line[0] == ";":
+            continue
+        elif line[0] == "#":
+            found.append((n, "name", line[1:].strip().split(":")[0]))
+        elif line[0] == "*":
+            found.append((n, "label", line))
+        elif line[0] == "@":
+            found.append((n, "tag", (line[1:].split(" ")[0], values(line[1:], old))))
+        else:
+            line, at, word = line[1:] if line[0] == "_" else line, 0, ""
+            while at < len(line):
+                if line[at] != "[" or script:
+                    word, at = word + line[at], at + 1
+                    continue
+                if word:
+                    found.append((n, "text", word))
+                    word = ""
+                end, depth, quote = at, 0, ""
+                while True:
+                    c = line[end]
+                    quote = ("" if c == quote else quote) if quote else c if c in "\"'" and not old else ""
+                    depth += (c == "[") - (c == "]") if not quote else 0
+                    end += 1
+                    if not depth:
+                        break
+                tag = line[at + 1:end - 1]
+                script = tag == "iscript"
+                found.append((n, "tag", (tag.split(" ")[0], values(tag, old))))
+                at = end
+            if word:
+                found.append((n, "text", word))
+    return found
+
+
+def screen(text, old=False):
+    """What the player reads: the sentences of each page, without the tags that do nothing."""
+    pages, page = [], ""
+    for _, kind, content in pieces(text, old):
+        if kind == "text":
+            page += content
+        elif kind == "tag" and content[1].get("cond") != "false":
+            page += {"r": "\n", "emb": "<%s>" % content[1].get("exp")}.get(content[0], "")
+            if content[0] in ("p", "cm", "s", "endlink"):
+                pages.append(page.replace("\u200b", ""))
+                page = ""
+    return pages
+
+
+# --- the games -------------------------------------------------------------------------------------------------------
+
+NEW_PARSER = b"var start_quot = ''; var keep = that.kag.config.KeepSpaceInParameterValue;"
+OLD_PARSER = b"var flag_quot_c = '';"
+FIRST = """; the first scene
+*start|始まり
+[title name="灯台の守り人"]
+[cm][clearfix]
+[chara_new name="akane" storage="chara/akane/normal.png" jname="あかね"]
+[chara_new name="ken" storage="chara/ken/normal.png" jname='健']
+/*
+これはコメントです。
+*/
+@bg storage="room.jpg" time=1000
+#akane:happy
+おはよう、[emb exp="f.name"]さん。[l]今日はいい天気ですね。[l][r]
+[ruby text="がっ"]学[ruby text="こう"]校へ行きましょう。[p]
+#あかね
+広い海の向こうに小さな灯台が見えていて[r]
+その光は夜通し消えない。[p]
+#少女
+\u3000「[font color=red]危険[resetfont]です」[p]
+#
+名前：健[r]
+年齢：17[p]
+[iscript]
+f.place = "港の近くの古い宿屋";
+f.list = ["少女の手紙", 'x'];
+[endscript]
+[if exp="f.seen=='謎の声'"]
+#謎の声
+また会ったね。[p]
+[endif]
+*choice
+[glink text="外に出る" target="*out" x=300 y=200 color="blue"]
+[glink text="&f.place" target="*out" x=300 y=300]
+[button graphic="title/start.png" target="*out" hint="はじめから"]
+[link target=*out]はい[endlink][r]
+[s]
+*out
+[ptext layer=1 name="place" text="古い港" x=10 y=10][memory text="幼い日の記憶" kind="夢"]
+[dialog type="confirm" text="本当に終了しますか？" label_ok="はい" label_cancel="いいえ"]
+[jump storage="scene2.ks" target="*start"]
+"""
+MACROS = """[macro name="memory"]
+[ptext layer=2 text=%text x=0 y=0]
+[bg storage=%kind]
+[endmacro]
+[return]
+"""
+SCENE2 = """*start
+[deffont effect="rotateIn" size=28]
+汽笛が鳴った。[l]
+誰かが呼んでいる。[p]
+"""
+ENGLISH = """*start
+#Marlo
+_ Good evening, [emb exp="f.name"]. The harbor is closed tonight.[l] Come back tomorrow.[p]
+#Marlo
+Take this [font color=red]old lamp[resetfont] and follow the stairs.[p]
+[glink text="Follow the stairs" target="*start"]
+"""
+
+
+def game(scenarios, parser=NEW_PARSER, config=b";System.title = Harbor;\r\n;KeepSpaceInParameterValue = 2;\r\n"):
+    lang = ('window.tyrano_lang = {\n    word: {\n        go_title: "タイトルに戻ります'
+            '。よろしいですか？",\n        tag: "タグ",\n    },\n};\n')
+    return {"package.json": b'{"name": "harbor", "main": "index.html"}',
+            "main.js": b"const {app} = require('electron')",
+            "index.html": b'<!DOCTYPE html><html><head><title>Loading</title><script src="./tyrano/tyrano.js"></script>'
+                          b'</head><body></body></html>', "tyrano/tyrano.js": b"(function () {})()",
+            "tyrano/lang.js": lang.encode(), "tyrano/plugins/kag/kag.parser.js": parser,
+            "data/system/Config.tjs": config, "data/image/title/start.png": bytes(5000),
+            **{"data/scenario/" + n: t.replace("\n", "\r\n").encode() for n, t in scenarios.items()}}
+
+
+JAPANESE = game({"first.ks": FIRST, "system/macro.ks": MACROS, "scene2.ks": SCENE2})
+# the translations, in the memory of the game before it is translated
+SAID = {"おはよう、{1}さん。": "Good morning, {1}!",
+        "今日はいい天気ですね。": "Nice weather today.",
+        "学校へ行きましょう。": "Let's go to school.",
+        "広い海の向こうに小さな灯台が見えていて"
+        "その光は夜通し消えない。":
+            "Across the wide sea stands a small lighthouse, whose light never goes out.",
+        "「{1}危険{2}です」": "\"It's {1}dangerous{2}!\"",
+        "あかね": "Akane Mori", "健": "Ken", "少女": "Girl",
+        "名前：健": "Name: Ken", "年齢：17": "* Age: 17",
+        "外に出る": "Go [out] \"now\"", "はじめから": "From the start",
+        "はい": "Yes", "いいえ": "No", "古い港": "Old harbor",
+        "幼い日の記憶": "Memory of a child",
+        "本当に終了しますか？": "Do you really want to quit?",
+        "また会ったね。": "We meet again.", "汽笛が鳴った。":
+            "The whistle blew.", "誰かが呼んでいる。": "Someone is calling."}
+
+
+def same_pieces(before, after, old=False):
+    a, b = pieces(before.decode(), old), pieces(after.decode(), old)
+    return len(a) == len(b) and [x[0] for x in a] == [x[0] for x in b] and \
+        [x for x in a if x[1] == "label"] == [x for x in b if x[1] == "label"] and \
+        before.count(b"\r\n") == after.count(b"\r\n") == after.count(b"\n")
+
+
+def written(files, translations, dest="en", settings=None):
+    """The scenario files of a game after writing the translations, without the rest of the procedure."""
+    folder = os.path.join(written.base, "written%d" % written.count)
+    written.count += 1
+    write(folder, files)
+    a = adapter_tyrano.Analysis(folder)
+    output, reasons = {}, {}
+    for rel, _ in a.files:
+        f = adapter_tyrano.TyranoFile(os.path.join(folder, *rel.split("/")), a.settings)
+        data, rejected = f.serialize({p: translations[t] for p, t in f.texts() if t in translations}, dest)
+        texts = dict(f.texts())
+        reasons.update({texts[p]: r for p, r in rejected.items()})
+        output[rel] = data
+    return a, output, reasons
+
+
+# --- the tests -------------------------------------------------------------------------------------------------------
+
+def test_files():
+    a, new, reasons = written(JAPANESE, SAID)
+    first = new["data/scenario/first.ks"]
+    text = first.decode()
+    pages = screen(text)
+    check("every text of the scenes written (%s)" % reasons, not reasons and set(new) == {
+        "data/scenario/first.ks", "data/scenario/scene2.ks", "tyrano/lang.js"})
+    check("same lines, same pieces, same labels: the saved games stay valid", all(
+        same_pieces(JAPANESE[n], new[n]) for n in new if n.endswith(".ks")))
+    check("sentences with the player's name, a click in the middle and a space after it (%r)" % pages[1],
+          pages[1] == "Good morning, <f.name>! Nice weather today.\nLet's go to school.")
+    check("a sentence cut in two by the author's line break becomes one (%r)" % pages[2], pages[2] ==
+          "Across the wide sea stands a small lighthouse, whose light never goes out.")
+    check("tags of the colors in their place", '\u3000"It\'s [font color=red]dangerous[resetfont]!"[p]' in text)
+    check("entries of a list stay on their lines, also one that begins like a label",
+          "Name: Ken[r]\r\n_* Age: 17[p]" in text)
+    check("names: the shown one is translated in chara_new and after '#', the internal one is not",
+          'name="akane" storage="chara/akane/normal.png" jname="Akane Mori"' in text and "\r\n#akane:happy\r\n" in text
+          and "\r\n#Akane Mori\r\n" in text and "jname='Ken'" in text and "\r\n#Girl\r\n" in text)
+    check("...and one that the scripts compare stays everywhere", a.settings["kept"] == ["謎の声"]
+          and "\r\n#謎の声\r\n" in text)
+    check("buttons, choices, labels on the screen, dialogs",
+          '[glink text="Go (out) \u201cnow\u201d" target="*out" x=300 y=200 color="blue"]' in text
+          and 'hint="From the start"' in text and "[link target=*out]Yes[endlink][r]" in text
+          and 'text="Old harbor"' in text and
+          'text="Do you really want to quit?" label_ok="Yes" label_cancel="No"' in text)
+    check("macros of the game: the parameter shown is translated, the one with a file is not",
+          '[memory text="Memory of a child" kind="夢"]' in text)
+    kept = ["; the first scene", "*start|始まり", "[title name=\"灯台の守り人\"]",
+            "これはコメントです。", 'f.place = "港の近くの',
+            '[glink text="&f.place" target="*out" x=300 y=300]', "[if exp=\"f.seen=='謎の声'\"]"]
+    check("comments, labels, scripts, conditions, variables and the title stay as they are",
+          all(k in text for k in kept))
+    second = new["data/scenario/scene2.ks"].decode()
+    check("sentences on two lines, without a line break: a space between them (%r)" % screen(second)[0],
+          screen(second) == ["The whistle blew. Someone is calling."])
+    check("effect that would cut the words in two: replaced", '[deffont effect="fadeIn" size=28]' in second)
+    for dest in ("zh-CN",):
+        _, other, _ = written(JAPANESE, {t: "你好" for t in SAID if "{" not in t}, dest)
+        check("...not in a language without spaces", 'effect="rotateIn"' in other["data/scenario/scene2.ks"].decode()
+              and "你好[l]\r\n你好[p]" in other["data/scenario/scene2.ks"].decode())
+    same = written(JAPANESE, {})[1]
+    check("without translations the files are identical", all(same[n] == JAPANESE[n] for n in same))
+
+    # first versions of the engine: they delete the spaces in the values
+    files = game({"first.ks": FIRST, "system/macro.ks": MACROS}, OLD_PARSER, b"")
+    _, new, reasons = written(files, SAID)
+    first = new["data/scenario/first.ks"]
+    shown = [v for _, k, v in pieces(first.decode(), True) if k == "tag"]
+    names = {v for _, k, v in pieces(first.decode(), True) if k == "name"}
+    check("old versions, which delete the spaces in the values: the words stay apart", not reasons and
+          same_pieces(files["data/scenario/first.ks"], first, True)
+          and any(p.get("text", "").split() == ["Do", "you", "really", "want", "to", "quit?"] for _, p in shown)
+          and any(p.get("jname") in names for t, p in shown if t == "chara_new"))
+
+    # the player's name at the beginning of the sentence, and in another place in the translation
+    lines = "*a\n[emb exp=f.name]さん、こんにちは。[p]\n彼は[emb exp=\"f['x']\"]だ" \
+            "。[l]\n[emb exp=f.a]と[emb exp=f.b]。[p]\n"
+    files = game({"first.ks": lines})
+    _, new, reasons = written(files, {"{1}さん、こんにちは。": "Hello, {1}! It's you.",
+                                      "彼は{1}だ。": "{1} is he.", "{1}と{2}。": "{2}, {1}"})
+    text = new["data/scenario/first.ks"].decode()
+    check("no piece left for a word: it goes into the tag of the variable (%s)" % text.split("\r\n")[1],
+          not reasons and same_pieces(files["data/scenario/first.ks"], new["data/scenario/first.ks"])
+          and "[emb exp=\"'Hello, '+(f.name)\"]! It's you.[p]" in text and "[emb exp=f.b], [emb exp=f.a]" in text)
+
+    # a macro of the game with a text of its own, in the middle of a sentence; the values that are not texts
+    lines = "[macro name=red][font color=red][emb exp=mp.text][resetfont][endmacro]\n" \
+            "これは[red text=\"大事\"]です。[p]\n" \
+            "[loading_log preload=notext save=none]\n[loading_log preload=default save=\"保存中\"]\n"
+    files = game({"first.ks": lines})
+    a, new, reasons = written(files, {
+        "これは{1}です。": "This is {1}, you know.", "大事": "important",
+        "保存中": "Saving", "notext": "no text", "none": "nothing", "default": "usual"})
+    text = new["data/scenario/first.ks"].decode()
+    check("a macro inside a sentence: its text is translated too (%s)" % text.split("\r\n")[1], not reasons
+          and "This is [red text=\"important\"], you know.[p]" in text
+          and same_pieces(files["data/scenario/first.ks"], new["data/scenario/first.ks"]))
+    check("...not refused with the sentence, if only the sentence cannot be written", "これは[red text=\"important\"]です" in
+          written(files, {"これは{1}です。": "<b>{1}", "大事": "important"})[1]["data/scenario/first.ks"].decode())
+    check("the words that tell the engine what to show (none, default, notext) stay",
+          "[loading_log preload=notext save=none]" in text and "[loading_log preload=default save=\"Saving\"]" in text)
+
+    # translations that cannot be written: they stay in the original, the others are written
+    files = game({"first.ks": "*a\n海は[font size=9]青[resetfont]い。[p]\n空。[p]\n#猫\n火。[p]\n"})
+    _, new, reasons = written(files, {"海は{1}青{2}い。": "{2}Blue{1} sea",
+                                      "空。": "Sky <b>", "猫": "Cat", "火。": "Fire"})
+    text = new["data/scenario/first.ks"].decode()
+    check("tags in another order or a character of the pages: that text stays, the others are written (%s)" % sorted(
+        reasons.values()), len(reasons) == 2 and "海は[font size=9]青" in text and "空。[p]" in text
+          and "#Cat\r\nFire[p]" in text)
+
+    files = game({"first.ks": ENGLISH})
+    a, new, reasons = written(files, {"Good evening, {1}. The harbor is closed tonight.": "Buonasera, {1}. Il porto è "
+                                      "chiuso.", "Come back tomorrow.": "Torna domani.", "Marlo": "Marlo Rossi",
+                                      "Take this {1}old lamp{2} and follow the stairs.":
+                                          "Prendi questa {1}vecchia lampada{2} e segui le scale.",
+                                      "Follow the stairs": "Segui le scale"}, "it")
+    text = new["data/scenario/first.ks"].decode()
+    check("English game: the spaces of the original stay", not reasons and screen(text)[:2] == [
+        " Buonasera, <f.name>. Il porto è chiuso. Torna domani.", "Prendi questa vecchia lampada e segui le scale."])
+
+    # damaged or unusual lines never stop the reading
+    odd = "[\n]\n[ptext text=\"空\n\\[空\\]\n#\n#:\n*\n@\n_\n[emb]空[emb exp=]\n[link][[]]空\n[ptext text=]\n" \
+          "[macro]\n[endmacro]\n[chara_new]\n[iscript]\n*\n#a\n[x]\n[endscript]空\n[html]\n空\n[endhtml]\n/*\n空"
+    files = game({"first.ks": odd + "\n*/\n空が青い。[p]\n"})
+    _, new, reasons = written(files, {"空が青い。": "The sky is blue.", "空": "Sky"})
+    after = new["data/scenario/first.ks"].decode()
+    check("damaged and unusual lines: read, and left as they are", "The sky is blue.[p]" in after
+          and after.count("\n") == odd.count("\n") + 3 and "[html]\r\n空\r\n" in after and "/*\r\n空\r\n*/" in after
+          and "[ptext text=\"空\r\n\\[空\\]\r\n" in after)
+
+
+def test_games(base):
+    def content(folder, name, container):
+        if container is None:
+            return {n: read(folder, *(name + n).split("/")) for n in JAPANESE}
+        data = read(folder, *container.split("/"))
+        if container.endswith(".asar"):
+            return asar_files(data)
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return {n: z.read(n) for n in z.namelist()}
+
+    def beneath(prefix):
+        return {prefix + n: d for n, d in JAPANESE.items()}
+
+    for name, files, prefix, container in (
+            ("nw", {**NWJS, **JAPANESE}, "", None),
+            ("electron", {**ELECTRON, **beneath("resources/app/")}, "resources/app/", None),
+            ("page", JAPANESE, "", None),
+            ("asar", {**ELECTRON, "resources/app.asar": asar(JAPANESE)}, "", "resources/app.asar"),
+            ("package", {**NWJS, "package.nw": zipped(JAPANESE)}, "", "package.nw"),
+            ("exe", {**NWJS, "Game.exe": program() + zipped(JAPANESE)}, "", "Game.exe")):
+        folder = os.path.join(base, name, "Harbor " + name)
+        write(folder, files)
+        before = fingerprints(folder)
+        e, path, log = translate(folder, "en")
+        profile = automatic._read_profile(path) if path else {}
+        after = content(folder, prefix, container)
+        changed = {n for n in JAPANESE if after[n] != JAPANESE[n]}
+        check("%s: translated, only the scenes and the words of the engine change (%s)" % (name, sorted(changed)),
+              e.written and profile.get("engine") == "tyrano" and set(after) == set(JAPANESE)
+              and changed == {"data/scenario/first.ks", "data/scenario/scene2.ks", "tyrano/lang.js"}
+              and all(same_pieces(JAPANESE[n], after[n]) for n in changed if n.endswith(".ks")))
+        check("...and the outcome says that the texts of the scripts stay in the original", e.code == "PARTIAL"
+              and e.reason == automatic.LEFT_IN_CODE and not e.remaining)
+        d = {}
+        automatic.reapply(folder, lambda _m: None, test=True, outcome=d)
+        check("...'Reapply' and a second time: the same files", d["outcome"].code == translate(folder, "en")[0].code
+              == "PARTIAL" and not d["outcome"].remaining and content(folder, prefix, container) == after)
+        lines = []
+        check("...listed by 'Show remaining' without errors", project.Project(
+            path, lines.append, test=True).show_status() is None and any("translated (backup" in x for x in lines))
+        check("...restored, byte for byte", restored(folder, before))
+
+    # an update adds a sentence: only that one is translated
+    folder = os.path.join(base, "nw", "Harbor nw")
+    _, path, _ = translate(folder, "en")
+    memory = project.memory_path(automatic._read_profile(path), True)
+    before = len(json.loads(read(memory)))
+    write(folder, {"data/scenario/scene2.ks": JAPANESE["data/scenario/scene2.ks"] +
+                   "新しい朝が来た。[p]\r\n".encode()})
+    e, _, _ = translate(folder, "en")
+    check("update of the game: only the new sentence is translated", not e.remaining
+          and len(json.loads(read(memory))) == before + 1)
+
+
+def test_refused(base):
+    secret = bytes(range(128, 256)) * 20
+    files = {**NWJS, **{n: secret if n.endswith(".ks") else d for n, d in JAPANESE.items()}}
+    folder = os.path.join(base, "encrypted", "Harbor")
+    write(folder, files)
+    before = fingerprints(folder)
+    e, path, _ = translate(folder, "en")
+    check("encrypted scenes: refused with the reason, nothing touched", e.code == "NOT_SUPPORTED" and path is None
+          and "(.ks)" in e.reason and "protections" in e.reason and fingerprints(folder) == before)
+    # one encrypted scene among the others, and a font of the game without the accented letters
+    folder = os.path.join(base, "one-encrypted", "Harbor")
+    css = b"/* @font-face { font-family: a; src: url('no.ttf') } */ @font-face { font-family: \"Sea\";" \
+          b" src: url(\"../../data/others/sea.ttf?x\") format(\"truetype\"); }"
+    write(folder, {**NWJS, **game({"first.ks": ENGLISH, "second.ks": ENGLISH, "third.ks": ENGLISH}),
+                   "data/scenario/third.ks": secret, "tyrano/css/font.css": css,
+                   "data/others/sea.ttf": test_rpgmaker.font("abcdefghijklmnopqrstuvwxyzéè")})
+    e, path, log = translate(folder)
+    check("one encrypted scene: left as it is, said in the outcome (%s)" % e.code, e.code == "PARTIAL" and e.written
+          and e.reason == automatic.LEFT_IN_FILES and read(folder, "data", "scenario", "third.ks") == secret
+          and "third.ks" in log)
+    check("letters that the game's own font lacks: said in the log",
+          "sea.ttf lacks some letters (àìòùÈ)" in log)
+    folder = os.path.join(base, "official", "Harbor")
+    write(folder, {**NWJS, **JAPANESE, "data/others/lang/en.json": b'{"scenes": {}}'})
+    e, path, _ = translate(folder, "en")
+    check("a translation made by the authors (version 6): that one", e.code == "OFFICIAL" and path is None)
+    folder = os.path.join(base, "other-name", "Harbor")  # the main script of the engine with another name
+    write(folder, {**NWJS, **{n.replace("tyrano/tyrano.js", "tyrano/t.min.js"): d for n, d in JAPANESE.items()}})
+    check("recognized by the engine's folder too", detection.tyrano(detection.detect(folder)))
+    lines = []
+    detection.print_summary(detection.detect(folder), lines.append)
+    check("the 'detect' command calls it supported", any("(.ks)" in x and "Supported" in x for x in lines))
+
+
+def main(base):
+    base = os.path.abspath(base)
+    os.makedirs(base)
+    project.DATA_ROOT = os.path.join(base, "data_folder")
+    automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
+    written.base, written.count = base, 0
+    test_files()
+    test_games(base)
+    test_refused(base)
+    failed = [n for n, ok in OUTCOMES if not ok]
+    print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    sys.exit(main(sys.argv[1]))

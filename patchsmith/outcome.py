@@ -15,6 +15,7 @@ ACTIONS = ("close_game", "use_local", "install_local", "show_remaining", "create
 MAX_EXAMPLES = 20  # texts left untranslated to show (the first ones)
 LIVE = {"local": "PatchSmith, with the local translator (on your PC)",
             "online": "PatchSmith, with the online translator (with pauses that avoid getting blocked)",
+            "ai": "PatchSmith, with your AI service",
             "google": "XUnity, with free Google access (via the internet)",
             "none": "none, they remain in their original form"}
 # why PatchSmith is not the one translating the new sentences (Outcome.extra["live_note"], see automatic._live)
@@ -28,6 +29,8 @@ LIVE_NOTES = {
                       "hold: any new phrases will remain in their original language. You can create a report to send "
                       "to anyone who is helping you with PatchSmith.",
 }
+NOTHING_COVERED = ("None of the texts found in the game's files are in the shared translation: it's probably for "
+                   "another game, or for a very different version.")
 
 
 @dataclass
@@ -39,8 +42,8 @@ class Outcome:
     playing, 'local', 'google', 'none' (None: there is no live translation). reason: one sentence for the user.
     actions: from ACTIONS. extra: data for the interface's questions (official language, added language...) and what
     PatchSmith has already redone on its own (retried, redone, cache_fixed, hand_fixes_discarded, font_adapted,
-    shortened, too_long: see automatic._extra_attempts). left_in: where the texts PatchSmith cannot read are (an
-    archive, or ".ks"), when only the files next to them were translated; "code" for the texts of a GameMaker game
+    shortened, too_long, received: see automatic._extra_attempts). left_in: where the texts PatchSmith cannot read are
+    (an archive, or ".ks"), when only the files next to them were translated; "code" for the texts of a GameMaker game
     left as they are in its code. in_code: the translated texts are in the game's code (GameMaker's data.win)."""
     code: str
     reason: str = ""
@@ -197,7 +200,7 @@ GROUP_STATES = {"fixed": "fixed", "failed": "to_do", "already_tried": "to_do", "
 # operations that do not touch the game's files (installation of the local translator, report, window
 # commands, update of PatchSmith): no "Try again" (it would repeat the last operation on the game) nor advice about
 # the open game
-OUTSIDE_GAME = ("install", "report", "interface", "update")
+OUTSIDE_GAME = ("install", "report", "interface", "update", "export")
 
 
 def title_text(e, operation="translate"):
@@ -209,10 +212,18 @@ def title_text(e, operation="translate"):
         return "PatchSmith not updated"
     if e.code == "OK" and not e.written and operation == "translate":
         return "Done"
+    if e.code == "TRANSLATOR_BLOCKED" and e.written and e.extra.get("received"):  # (nothing was interrupted)
+        return TITLES["PARTIAL"]
     return OPERATION_TITLES.get((operation, e.code)) or TITLES[e.code]
 
 
 def _how_to_see_it(e):
+    catalogue = e.extra.get("new_catalogue")
+    if catalogue:  # (gettext: PatchSmith can't know which languages the game's menu has)
+        return ("The translation is a new language for the game: %s. If the game follows the language of Windows there "
+                "is nothing to choose; otherwise choose it in the game's language menu.\n\nIf the menu does not have "
+                "it, select %s: its texts are translated too, until you press \"Restore originals\"." % (
+                    catalogue["name"], catalogue["original"]))
     added_lang = e.extra.get("added_language")
     if added_lang:
         return ('The translation is a new language for the game: "%s". The original remains as it was and you can '
@@ -368,6 +379,16 @@ def _attempts_text(e):
     """What PatchSmith has already done on its own for the texts left (Outcome.extra, see automatic._extra_attempts):
     in place of the old "rilancia", which repeated the same questions and gave the same answers."""
     lines = []
+    received = e.extra.get("received")  # (see shared_translation.take)
+    if received:
+        if not received["covered"]:
+            lines.append(NOTHING_COVERED)
+        else:
+            lines.append("The shared translation has %d of the game's %d texts." % (received["covered"],
+                                                                                    received["texts"]))
+        if received["refused"]:
+            lines.append("%d of its translations aren't used, because they don't pass the checks: those texts are "
+                         "translated as usual." % received["refused"])
     if e.extra.get("retried"):
         n = e.extra["retried"]
         # whole sentences, singular and plural (in pieces they cannot be translated into the interface language)

@@ -8,8 +8,9 @@ Usage: python -I test/test_rpgmaker.py <test_folder_that_does_not_exist>
   choices follow them; names the plugins look up stay; second run, game update, Restore originals identical;
 - a game translated by the old experimental procedure: first back to the original, with the translations kept;
 - MZ: speaker's name, font and sizes from System.json, plugin that wraps by itself, files with BOM, \\u or indentation;
-- refused with the reason: encrypted data, game in a single file, older RPG Makers, two games, anti-cheat; the game's
-  own Italian; the game open.
+- refused with the reason: encrypted data, game in a single file, two games, anti-cheat; the game's own Italian; the
+  game open.
+The texts of the plugins: test_rpgmaker_plugins. XP, VX and VX Ace: test_rgss.
 """
 import hashlib
 import json
@@ -700,7 +701,7 @@ def test_refused(base):
     enigma = b"MZ" + b"\0" * 600 + b".enigma1" + b"\0" * 6000 + "rmmz_core.js".encode("utf-16-le") + b"\0" * 50
     refused("Virtual box", {"Tale.exe": enigma, "nw.dll": b"MZ"}, "Tale.exe")
     refused("VX Ace", {"Game.exe": b"MZ", "Game.rgss3a": b"RGSSAD\0\3" + b"\0" * 50, "Game.ini": "[Game]\n",
-                       "System/RGSS301.dll": b"MZ"}, "older RPG Maker", "MV and MZ")
+                       "System/RGSS301.dll": b"MZ"}, "Game.rgss3a", "encrypted")
 
     def two(folder):
         mz_game(os.path.join(folder, "Chapter 1"))

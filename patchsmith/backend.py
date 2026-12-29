@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import interruption, legacy, progress
+from . import glossary, interruption, legacy, progress
 from .system import https_context
 from .text import DETAIL
 
@@ -51,6 +51,19 @@ class Fake(Backend):
     def translate_lines(self, lines, origin, dest_lang):
         interruption.check()
         return ["[%s] %s" % (dest_lang, r) for r in lines]
+
+
+class NoTranslator(Backend):
+    """"none": only the translations already saved and those of a shared translation (see its receive)."""
+
+    name = "none"
+
+    def pause(self):
+        from .shared_translation import WITHOUT_TRANSLATOR
+        return WITHOUT_TRANSLATOR
+
+    def translate_lines(self, lines, origin, dest_lang):
+        raise BackendError(self.pause(), "TRANSLATOR_MISSING")
 
 
 # invisible characters that Google sometimes inserts (e.g."​​gli"): in games they can show up
@@ -582,6 +595,8 @@ WIDTH_CONTEXT = ("In the game this text is a short label with little space: the 
 # the same for a whole sentence, too long for the window that shows it (RPG Maker's descriptions)
 ROOM_CONTEXT = ("In the game this text has little space: the %s translation must be at most %d characters long. "
                 "Say the same thing in fewer words.\n")
+# the terms of the glossary the user wrote for this game (see glossary.py)
+GLOSSARY_CONTEXT = "Translate these terms as given, adapting them to the sentence (plural, articles): %s\n"
 _CONTROL_CHARS = re.compile(r"<\s*/?\s*(?:end_of_turn|start_of_turn)\s*>|<\|[^|>]*\|>|<｜[^｜>]*｜?>")
 _PREAMBLE = re.compile(r"^\s*(?:translation|translated text|traduzione|testo tradotto|here is the translation|"
                         r"here's the translation|ecco la traduzione|note|nota)\b[^:\n]{0,40}:", re.I)
@@ -978,6 +993,8 @@ class Local(Backend):
         do_not_use = "".join(c for c in dict.fromkeys(context.get("do_not_use") or "") if not c.isspace())
         if do_not_use:
             lines += CHARS_FIX % " ".join(do_not_use)
+        if context.get("glossary"):
+            lines += GLOSSARY_CONTEXT % "; ".join("%s = %s" % x for x in context["glossary"].items())
         width = context.get("width")
         if isinstance(width, int) and width > 0:  # (only when a label is requested shorter)
             lines += (ROOM_CONTEXT if context.get("sentence") else WIDTH_CONTEXT) % (
@@ -1092,7 +1109,8 @@ class Local(Backend):
 
     def _translate_one(self, text, origin, dest_lang, context=None, round_=0):
         if len(text) > 1500:
-            pieces = [self._translate_one(p, origin, dest_lang, round_=round_) for p in _split_long(text, 1500)]
+            terms = {"glossary": (context or {}).get("glossary")}
+            pieces = [self._translate_one(p, origin, dest_lang, terms, round_) for p in _split_long(text, 1500)]
             return "" if any(not p for p in pieces) else " ".join(pieces)
         from .text import _TOKEN
         last, echo, echoes_seen = "", None, 0
@@ -1102,6 +1120,7 @@ class Local(Backend):
         references = [r for r in (current.get("references") or {}).values() if r and r.strip()]
         attempts, fix = self._attempts(text, round_), ""
         proposal = None  # (translation, problems) rejected with the fewest problems: for self.rejects
+        outside = None  # a good translation, but without a term of the user's glossary: one more attempt
         for n, (temperature, seed) in enumerate(attempts):
             base = self._context_text(current, dest_lang)
             num_predict = min(1024, 64 + 2 * (len(text) // 3 + 1))
@@ -1136,7 +1155,12 @@ class Local(Backend):
                 attempts[1] = attempts[0]  # the same question, with the correction (then the third attempt remains)
             if not problems:
                 if same_language or not _unchanged(text, translated):
-                    return translated
+                    if not glossary.missing(current.get("glossary"), translated):
+                        return translated
+                    if outside is not None:
+                        return outside
+                    outside = translated
+                    continue
                 # equal to the original: we believe it only if it repeats
                 echo, echoes_seen = translated, echoes_seen + 1
                 if echoes_seen >= 2:
@@ -1145,6 +1169,8 @@ class Local(Backend):
                 last = translated
             if translated.strip() and (proposal is None or len(problems) < len(proposal[1])):
                 proposal = (translated, problems)
+        if outside is not None:
+            return outside
         if self.rejects is not None and proposal is not None:
             self.rejects[text] = proposal
         # with only the placeholders wrong the translation goes back to PatchSmith, which re-translates the pieces
@@ -1218,12 +1244,19 @@ class Local(Backend):
         self._ready = False
 
 
-BACKEND = {"local": Local, "google": GoogleFree, "deepl": DeepL, "mymemory": MyMemory, "fake": Fake}
+def _ai_service(*args, **kw):
+    from .ai_service import AIService  # (it uses this module)
+    return AIService(*args, **kw)
+
+
+BACKEND = {"local": Local, "google": GoogleFree, "deepl": DeepL, "mymemory": MyMemory, "ai": _ai_service,
+           "fake": Fake}
 DESCRIPTIONS = {
     "local": "Local translator (on your PC: no limits, no blocks)",
     "google": "Free Google (unofficial, often blocked: Google may reject it)",
     "deepl": "DeepL (free with your key, 500,000 characters per month)",
     "mymemory": "MyMemory (without an account, 50,000 characters per day with your email)",
+    "ai": "AI service with your key (OpenAI, Claude, Gemini...: it charges your account)",
 }
 
 
@@ -1306,8 +1339,12 @@ EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def verify_translator(name, credential, opener=None):
-    """(ok, message) for the "Check" button: does the DeepL key or the MyMemory email really work?"""
+    """(ok, message) for the "Check" button: does the DeepL key or the MyMemory email really work? For the AI services
+    'credential' has service, address, key, model and language (see ai_service.choice)."""
     try:
+        if name == "ai":
+            from . import ai_service
+            return ai_service.check_service(credential, credential.get("language") or "it", opener=opener)
         if name == "deepl":
             used, limit = DeepL(credential, log=lambda _m: None, opener=opener).verify()
             if limit:
@@ -1335,6 +1372,8 @@ def verify_translator(name, credential, opener=None):
 
 
 def create_backend(name, log=print):
+    if name == "none":
+        return NoTranslator()
     if name not in BACKEND:
         raise ValueError("Unknown backend: %s (available: %s)" % (name, ", ".join(BACKEND)))
     if name == "google":
@@ -1346,6 +1385,9 @@ def create_backend(name, log=print):
         return d
     if name == "mymemory":
         return MyMemory(credentials()["email_mymemory"], log=log)
+    if name == "ai":
+        from . import ai_service
+        return ai_service.create(log)
     if name == "local":
         from . import ollama
         if ollama.state() != "ready":  # right away: before installing or changing anything in the game

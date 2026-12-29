@@ -1,10 +1,11 @@
-"""The "Steam games" window: the list of the games installed by Steam (steam.installed_games: names and folders from
-Steam's own files, no network) with a search field. Double click, Enter or "Choose" put the game's folder in the main
-window's field, as "Browse…" does. If Steam or its games are not there, the window says so.
+"""The "Installed games" window: the list of the games installed by Steam, Epic Games, GOG and the other stores
+(stores.installed_games: names and folders from the stores' own files and from the Windows registry, no network), each
+with its store, and a search field. Double click, Enter or "Choose" put the game's folder in the main window's field,
+as "Browse…" does. If there are none, the window says so.
 
-Keyboard: what you type searches; down arrow (or Enter) from the search goes to the list (or chooses the selected
-game); Enter in the list chooses; Ctrl+F goes back to the search; Esc empties the search, then closes the window.
-The list is read in the background: a disk that has to wake up does not freeze the window.
+Keyboard: what you type searches (also the store: "gog"); down arrow (or Enter) from the search goes to the list (or
+chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc empties the search, then
+closes the window. The list is read in the background: a disk that has to wake up does not freeze the window.
 """
 import os
 import threading
@@ -12,12 +13,12 @@ import tkinter as tk
 import unicodedata
 from tkinter import font as tkfont, ttk
 
-from . import steam, theme
+from . import stores, theme
 
-WIDTH, LINES = 56, 14  # of the list, in characters and lines: the window's size follows the font's (high-DPI screens)
-NO_STEAM = "I can't find Steam on this PC. Choose the game's folder with \"Browse…\" in the main window."
-NO_GAMES = ("There are no games installed by Steam on this PC. For the other games, choose the folder with \"Browse…\" "
-            "in the main window.")
+# of the list, in characters (name and store) and lines: the window's size follows the font's (high-DPI screens)
+WIDTH, STORE_WIDTH, LINES = 48, 15, 14
+NO_GAMES = ("I haven't found any games installed by Steam, Epic Games, GOG or the other stores on this PC. Choose the "
+            "game's folder with \"Browse…\" in the main window.")
 
 
 def _comparable(text):
@@ -27,9 +28,9 @@ def _comparable(text):
 
 
 def search(games, text):
-    """The games whose name contains all the words of the text."""
+    """The games whose name (or store) contains all the words of the text."""
     words = _comparable(text).split()
-    return [g for g in games if all(w in _comparable(g["name"]) for w in words)]
+    return [g for g in games if all(w in _comparable("%s %s" % (g["name"], g["store"])) for w in words)]
 
 
 class Window:
@@ -38,7 +39,7 @@ class Window:
     def __init__(self, app, choose):
         self.app = app
         self.choose = choose
-        self.games = None  # None until the list has been read; then those of steam.installed_games
+        self.games = None  # None until the list has been read; then those of stores.installed_games
         self.shown = []
         self.is_closed = False
         self._waiting = None
@@ -46,7 +47,7 @@ class Window:
 
         top = self.top = tk.Toplevel(app.root)
         top.withdraw()
-        top.title("Steam games")
+        top.title("Installed games")
         top.configure(background=app.colors["background"])
         top.transient(app.root)
         frame = ttk.Frame(top, padding=10)
@@ -65,21 +66,22 @@ class Window:
         # the lines as tall as the font (ttk's 20 pixels cut the letters when Windows enlarges the text)
         letters = tkfont.nametofont("TkDefaultFont", root=top)
         line = max(20, letters.metrics("linespace") + 6)
-        ttk.Style(app.root).configure("Steam.Treeview", rowheight=line)
-        width = letters.measure("n") * WIDTH
+        ttk.Style(app.root).configure("Games.Treeview", rowheight=line)
+        width, store = letters.measure("n") * WIDTH, letters.measure("n") * STORE_WIDTH
         items_frame = ttk.Frame(frame)
         items_frame.grid(row=1, column=0, sticky="nsew")
         items_frame.columnconfigure(0, weight=1)
         items_frame.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(items_frame, columns=("name",), show="", selectmode="browse", height=LINES,
-                                 style="Steam.Treeview")
+        self.tree = ttk.Treeview(items_frame, columns=("name", "store"), show="", selectmode="browse", height=LINES,
+                                 style="Games.Treeview")
         self.tree.column("name", width=width, stretch=True)
+        self.tree.column("store", width=store, stretch=False)
         scrollbar = ttk.Scrollbar(items_frame, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
-        # over the list, which is empty then: "Looking for the games", no Steam, no games, nothing found
-        self.message = ttk.Label(frame, anchor="center", justify="center", wraplength=width - 20)
+        # over the list, which is empty then: "Looking for the games", no games, nothing found
+        self.message = ttk.Label(frame, anchor="center", justify="center", wraplength=width + store - 20)
 
         buttons = ttk.Frame(frame)
         buttons.grid(row=2, column=0, sticky="ew", pady=(10, 0))
@@ -101,7 +103,7 @@ class Window:
         top.protocol("WM_DELETE_WINDOW", self.close)
 
         threading.Thread(target=self._look, daemon=True).start()
-        self._show("Looking for the games installed by Steam…")
+        self._show("Looking for the installed games…")
         top.update_idletasks()
         root = app.root
         x = root.winfo_rootx() + max(0, (root.winfo_width() - top.winfo_reqwidth()) // 2)
@@ -122,7 +124,7 @@ class Window:
     def _look(self):
         """(in the background)"""
         try:
-            self._read.append(steam.installed_games())
+            self._read.append(stores.installed_games())
         except Exception as e:  # noqa: BLE001 - said by the window (_wait), as for the errors in its commands
             self._read.append(e)
 
@@ -154,12 +156,10 @@ class Window:
         self.shown = search(self.games or [], self.search.get())
         self.tree.delete(*self.tree.get_children())
         for i, g in enumerate(self.shown):
-            self.tree.insert("", "end", iid=str(i), values=(g["name"],))
+            self.tree.insert("", "end", iid=str(i), values=(g["name"], g["store"]))
         if self.shown:
             self._select(self._current() if not self.search.get().strip() else 0)
             self._show()
-        elif self.games is None:
-            self._show(NO_STEAM)
         else:
             self._show("No game with this name." if self.games else NO_GAMES)
 

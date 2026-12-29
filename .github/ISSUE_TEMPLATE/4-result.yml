@@ -35,7 +35,7 @@ body:
     id: report
     attributes:
       label: Report
-      description: If something went wrong, drag here the zip made by **Create report** (without your DeepL key or email).
+      description: If something went wrong, drag here the zip made by **Create report** (without your keys or your email).
   - type: input
     id: engine
     attributes:

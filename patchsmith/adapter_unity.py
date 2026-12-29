@@ -1343,7 +1343,18 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
             raise UnityError("The file %s is invalid: I'm not using it. Please check the folder manually." % MANIFEST)
         if manifest.get("in_progress"):
             raise UnityError("A previous installation was interrupted: use 'Restore originals' and try again.")
-        return _update(folder, manifest, info, src_lang, a, log, local, profile_name)
+        old = to_renew(folder, manifest, info)
+        if old:
+            try:
+                _packages(info, log)  # downloaded and checked before removing the ones in the game
+            except components.ComponentError as e:  # (e.g. without internet: "Reapply" must work all the same)
+                log("  ! The newer BepInEx can't be downloaded now (%s): the one in the game stays" % e)
+                old = None
+        if not old:
+            return _update(folder, manifest, info, src_lang, a, log, local, profile_name)
+        log("  A newer BepInEx is needed here (%s -> %s): replacing it" % old)
+        uninstall(folder, profile_name, log)
+        info = analyze(folder)
 
     if info["conflicts"]:
         raise UnityError("There's already a mod loader in the game (%s): I'm not installing it to avoid breaking the "
@@ -1403,6 +1414,32 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
         log("  The first start of the game takes a few minutes longer: BepInEx prepares itself for this game (it "
             "downloads Unity's libraries once, so it needs the internet)")
     return src_lang
+
+
+def to_renew(folder, manifest, info):
+    """(installed version, today's version) of BepInEx if an earlier PatchSmith put another one in the game and that one
+    is of no use any more: some of its files are missing (today's package cannot put them back), or it never managed to
+    prepare itself (IL2CPP: no BepInEx/interop, for example because the game's Unity was too new for it). None if it
+    works, or if the folder also has files of others (other mods, a doorstop_config.ini changed by hand): then it is
+    not removed, because the new one could not take its place."""
+    name = package_names(info)[0]
+    old, new = (manifest.get("components") or {}).get(name), components.CATALOG[name]["version"]
+    if not old or old == new:
+        return None
+    files = manifest.get("file", {})
+    missing = [rel for rel in files if not os.path.exists(_path(folder, rel))]
+    interop = _path(folder, "BepInEx/interop")
+    prepared = info["backend"] != "il2cpp" or os.path.isdir(interop) and any(
+        n.lower().endswith(".dll") for n in os.listdir(interop))
+    if prepared and not missing or any(_sha256(_path(folder, rel)) != h for rel, h in files.items()
+                                       if rel not in missing):
+        return None
+    for root, _dirs, names in os.walk(_path(folder, "BepInEx")):
+        for n in names:
+            rel = os.path.relpath(os.path.join(root, n), folder).replace(os.sep, "/")
+            if rel not in files and not _created_by_them(rel.split("/", 1)[1]):
+                return None
+    return old, new
 
 
 def _update(folder, manifest, info, src_lang, a, log, local=None, profile_name=None):

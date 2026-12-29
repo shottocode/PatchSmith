@@ -23,11 +23,12 @@ import shutil
 import stat
 import unicodedata
 
-from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_unity_loc,
-               adapter_webjson)
-from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, interruption,
-               language, legacy, names as game_names, progress)
+from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_tyrano,
+               adapter_unity_loc, adapter_webjson, archive)
+from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
+               interruption, language, legacy, names as game_names, progress)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
+from .ai_service import Declined
 from .backend import BackendError, _weight, _unchanged, translation_problems, clean
 from .system import game_open
 from .text import _TOKEN, split_lines, is_readable_text, protect, reassemble_lines, restore_placeholders
@@ -282,6 +283,8 @@ def restore_file(path, log):
         if os.path.exists(backup):
             log("  ! %s: backup without information, leaving it in place (check it by hand)" % name)
         return False
+    if info.get("archive"):  # a packed game: the backup is only what is needed to undo the change (see archive.py)
+        return archive.restore(path, info, log)
     folder = os.path.dirname(path)
     if os.path.exists(backup):
         if _hash_file(backup) != info["original_hash"]:
@@ -340,6 +343,21 @@ def _remove_created(folder, name, info, log):
     log("  %s: Removed (it was added by PatchSmith)" % name)
 
 
+def remove_unfinished(folder):
+    """Removes what an operation stopped halfway (PatchSmith or the PC closed in the middle of a write) left in the
+    game's folder: the temporary files, which for a packed game are a whole copy of its archive, and the backup of an
+    archive that had not been changed yet. (Those of adapter_xna go away with its folders: see its uninstall.)"""
+    for root, _dirs, files in os.walk(folder):
+        for f in files:
+            path = os.path.join(root, f)
+            try:
+                if f.endswith(adapter_webjson.TMP_SUFFIX) and ".resources.dll" not in f.lower() or \
+                        archive.unused_backup(path):
+                    os.remove(path)
+            except OSError:  # (in use: the next time)
+                pass
+
+
 def find_info(folder):
     """All the game's files that have a .patchsmith-info (that is, changed by us)."""
     found = set()
@@ -390,6 +408,7 @@ def _core_contexts(split_parts, cores, contexts):
                     selected[code] = " ".join(lines_r)
             by_core[n] = {"key": context.get("key"), "references": selected,
                              "width": context.get("width") if len(lines) == 1 else None,
+                             "space": context.get("space") if len(lines) == 1 else None,
                              "do_not_use": context.get("do_not_use")}
             if context.get("sentence") and context.get("width"):  # a description: each line has its share of the room
                 by_core[n].update(sentence=True, width=max(1, context["width"] * len(n) // sum(map(len, lines))))
@@ -599,7 +618,9 @@ class Project:
         self._problems = self._read_problems()
         self._problems_file = shared_file.MergingFile(self.problems_path, self._problems)
         self._machine = None  # read when needed (_read_machine)
+        self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
+        self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
         self._common_words = None
         self._migrate_old_state()
         # invisible characters inserted by Google in translations of previous versions: remove them
@@ -683,6 +704,9 @@ class Project:
         return isinstance(v, str) and self._read_machine().get(text) == v
 
     def _game_path(self, rel):
+        packed = archive.split(rel)
+        if packed:  # a file inside the archive of a packed game: the one extracted from it (see _write_archives)
+            return archive.workspace(self.profile["game_folder"], packed[0]).file(packed[1])
         return os.path.join(self.profile["game_folder"], *rel.split("/"))
 
     # --- originals and updates ----------------------------------------------------------------
@@ -691,6 +715,7 @@ class Project:
         """True if the file mostly contains our translations (that is, it is the translated file, changed by hand)."""
         if not entry or entry.get("format") == "web-ui":
             return False
+        share = 0.3
         try:
             if entry.get("format") == "lines":
                 texts = [t for _, t in adapter_lines.read_file(path).units]
@@ -703,6 +728,16 @@ class Project:
                 texts = [t for _, t in self._rpgmaker_file(path, entry).texts()]
             elif entry.get("format") == "gamemaker-code":
                 texts = [t for _, t in gamemaker_code.read(path).texts()]
+            elif entry.get("format") == "tyrano":
+                texts = [t for _, t in adapter_tyrano.TyranoFile(path, self.profile.get("tyrano")).texts()]
+            elif entry.get("format") == "gettext":
+                with open(path, "rb") as f, open(path + BACKUP_SUFFIX, "rb") as g:
+                    found, original = gettext_files.read(f.read()), gettext_files.read(g.read())
+                if found.ours:
+                    return True
+                # it can be the developers' own translation, completed by an update: the usual words are the same
+                before, share = {e.key: e.strings for e in original.entries}, 0.8
+                texts = [t for e in found.entries if e.strings != before.get(e.key) for t in e.strings]
             else:
                 texts = [t for _, t in self._extract_json(adapter_webjson.JSONFile(path).data, entry)]
         except (OSError, ValueError, KeyError):
@@ -713,7 +748,7 @@ class Project:
         originals = {_text_fingerprint(k) for k in self.memory}
         ours = sum(1 for t in texts
                    if _text_fingerprint(t) in translated_items and _text_fingerprint(t) not in originals)
-        return len(texts) >= 3 and ours >= 0.3 * len(texts)
+        return len(texts) >= 3 and ours >= share * len(texts)
 
     def _original(self, path, update=True, entry=None):
         """Path of the file to extract the original texts from (None if the file no longer exists)."""
@@ -779,12 +814,15 @@ class Project:
         if entry.get("format") == "gamemaker-code":
             f = self._gamemaker_code(source)
             return f, f.texts()
+        if entry.get("format") == "tyrano":
+            f = adapter_tyrano.TyranoFile(source, self.profile.get("tyrano"))
+            return f, f.texts()
         f = adapter_webjson.JSONFile(source)
         return f, self._extract_json(f.data, entry)
 
     def _rpgmaker_file(self, path, entry):
         """The RPG Maker data file (or its backup, in 'path') with what is known of the game (profile["rpgmaker"])."""
-        return adapter_rpgmaker.RpgMakerFile(path, self.profile.get("rpgmaker"), entry["path"].rsplit("/", 1)[-1])
+        return adapter_rpgmaker.open_file(path, self.profile.get("rpgmaker"), entry["path"])
 
     def _gamemaker_code(self, path):
         """The texts of the code of a data.win (gamemaker_code.CodeTexts), kept until the file changes: it takes some
@@ -848,19 +886,59 @@ class Project:
     def _prepare_names(self, texts=()):
         """The game names not to translate for this translation (profile["do_not_translate"]: studio and title, see
         names.py). A one-word name that also appears in lowercase in the game's texts ('Control') is an ordinary word
-        and is translated: the texts to translate and those already in the translation memory are looked at."""
+        and is translated: the texts to translate and those already in the translation memory are looked at. The terms
+        of the user's glossary (read here) that stay as they are, are names too."""
+        try:
+            self._glossary = glossary.Glossary(glossary.read(glossary.path(self.profile, self.test)))
+        except (OSError, ValueError) as e:
+            self.log("  ! I can't read this game's glossary (%s): translating without it" % e)
+            self._glossary = glossary.Glossary()
         items = self.profile.get("do_not_translate") or []
-        if not items:
-            self._names = ()
-            return
-        if self._common_words is None:
-            self._common_words = game_names.common_words(self.memory)
-        self._names = tuple(game_names.to_protect(items, self._common_words | game_names.common_words(texts)))
+        names = ()
+        if items:
+            if self._common_words is None:
+                self._common_words = game_names.common_words(self.memory)
+            names = game_names.to_protect(items, self._common_words | game_names.common_words(texts))
+        self._names = tuple(dict.fromkeys(tuple(names) + self._glossary.kept))
 
     def _protected(self):
         """The game's codes and names to protect in the texts to translate (text.protect)."""
         codes = self.codes if hasattr(self, "profile") else []
         return tuple(sorted(set(codes) | set(getattr(self, "_names", ()))))
+
+    def _outside_glossary(self, text):
+        """The terms of the user's glossary that the saved translation of a text does not use, if it is a machine
+        translation not yet redone with these same terms."""
+        v = self.memory.get(text)
+        if not self._glossary or not self.is_machine(text):
+            return []
+        absent, version = self._glossary.broken(text, v)
+        problem = self._problems.get(text) or {}
+        return [] if absent and problem.get("glossary") == version and problem.get("value") == v else absent
+
+    def _note_glossary(self, texts):
+        """After a translation: the machine translations without a term of the glossary (the translator was asked twice)
+        are noted, with the version of the terms, so that they are redone only when the terms change; those that respect
+        it now leave the list."""
+        if not self.recovery:
+            return
+        has_changed, failed = False, set(self.last_failed)
+        for t in texts:
+            entry, v = self._problems.get(t) or {}, self.memory.get(t)
+            if not self._glossary and not entry.get("glossary"):
+                continue
+            absent, version = self._glossary.broken(t, v) if self.is_machine(t) else ([], "")
+            if absent and (t in self._succeeded or t in failed):
+                words = {} if entry.get("where") == "game" else {
+                    "reason": "it doesn't use your glossary (%s)" % ", ".join(
+                        "%s = %s" % (n, self._glossary.terms[n]) for n in absent), "where": "memory"}
+                self._mark_problem(t, value=v, glossary=version, **words)
+                has_changed = True
+            elif entry.get("glossary") and not absent:
+                del self._problems[t]
+                has_changed = True
+        if has_changed:
+            self._save_problems()
 
     def _to_redo(self, texts, dest, contexts=None):
         """The saved translations to redo, {text: reason}: they stay in the translation memory until a better one
@@ -873,15 +951,21 @@ class Project:
           characters the game's fonts lack): they are redone with the right instruction (see _with_fixes).
         In addition a text that is only a game name ('Cup Dog Games') and is translated in the translation memory, even
         without a trace of the machine translation (memories of previous versions). After MAX_ATTEMPTS passes a
-        translation is left as it is."""
+        translation is left as it is.
+        With a translator that accepts instructions, also those that do not use a term of the user's glossary: once for
+        each version of the terms (see _note_glossary)."""
         if not self.recovery:
             return {}
         machine = self._read_machine()
         pattern = protected_pattern(self._protected())
         names_pattern = protected_pattern(self._names)
+        instructions = getattr(getattr(self, "_current_backend", None), "uses_context", False)
         redo = {}
         for t in texts:
             v = self.memory.get(t)
+            if instructions and isinstance(v, str) and self._outside_glossary(t):
+                redo[t] = "it doesn't use your glossary"
+                continue
             if not isinstance(v, str) or (self._problems.get(t) or {}).get("attempts", 0) >= MAX_ATTEMPTS:
                 continue
             if names_pattern and names_pattern.fullmatch(t.strip()) and v.strip() != t.strip() and \
@@ -1001,7 +1085,7 @@ class Project:
         for entry in self.profile["file"]:
             f, units = self._load(entry)
             texts += [t for _, t in units or []]
-            if units and entry.get("format") == "rpgmaker":  # what each text is, except for the dialogues
+            if units and entry.get("format") in ("rpgmaker", "tyrano"):  # what each text is, except for the dialogues
                 for pos, t in units:
                     if f.key_of(pos):
                         contexts.setdefault(t, {"key": f.key_of(pos), "references": {}, "space": None})
@@ -1159,7 +1243,7 @@ class Project:
             if not self.test:
                 self._update_machine(succeeded)
             if shared is not None:
-                self._update_shared(shared, orig, dest, new_lines, before)
+                self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t)], before)
             failed, has_changed = set(self.last_failed), False
             for t in unique:
                 entry = self._problems.get(t)
@@ -1178,6 +1262,7 @@ class Project:
                     has_changed = True
             if has_changed:
                 self._save_problems()
+            self._note_glossary(unique)
             self._min_round = {}
         return new_lines, [t for t in unique if t not in new_lines]
 
@@ -1235,12 +1320,24 @@ class Project:
                     redo[t] = reason
         switches = {t: v for t, v in language.switches(unique, orig, dest).items()
                     if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
+        from_glossary = {t: v for t, v in ((t, self._glossary.exact(t)) for t in unique if self._glossary)
+                         if v is not None}
+        switches.update({t: v for t, v in from_glossary.items()  # (not over a translation fixed by hand)
+                         if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))})
         for t, v in switches.items():
             self.memory[t] = self._machine[t] = v
             redo.pop(t, None)
         if switches:
             self._save_memory()
+            if [t for t in switches if self._problems.pop(t, None) is not None]:
+                self._save_problems()
         own |= set(switches)  # (alone, in another game, it can be another word)
+        own |= {t for t in unique if self._in_glossary(t)}
+        from . import shared_translation
+        # a translation of this game made by someone else, if there is one; the user's glossary comes first
+        if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
+            redo.update({t: "it doesn't use your glossary" for t in unique
+                         if t not in redo and self._outside_glossary(t)})
         if shared is not None:
             pattern = protected_pattern(self._protected())
             problems_removed = False
@@ -1285,8 +1382,28 @@ class Project:
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own], before)
             self._update_problems(missing, redo, still)
+            self._note_glossary(unique)
             self._record_long()
             self._min_round = {}
+
+    def _in_glossary(self, text):
+        """True if the user's glossary has a say on this text: its translation is only of this game."""
+        return bool(self._glossary) and (self._glossary.exact(text) is not None or bool(self._glossary.found(text)))
+
+    def glossary_texts(self):
+        """The texts of the translation memory whose machine translation does not respect the user's glossary (for the
+        games whose texts are also found while playing, and are not in their files)."""
+        self._prepare_names()
+        if not self._glossary:
+            return []
+        kept = protected_pattern(self._glossary.kept)
+        output = []
+        for t, v in self.memory.items():
+            if isinstance(v, str) and self.is_machine(t):
+                whole = self._glossary.exact(t)
+                if v != whole if whole is not None else (self._outside_glossary(t) or lost_names(t, v, kept)):
+                    output.append(t)
+        return output
 
     def _still_to_redo(self, redo, before, dest, contexts):
         """{text: reasons} of the saved translations redone now that are still not good: equal to the previous one or
@@ -1468,7 +1585,7 @@ class Project:
         and now with the local one (backend.uses_context) are asked shorter, once."""
         if not self.recovery or getattr(self, "test", False):
             return {}
-        local = getattr(backend, "uses_context", False)
+        local = getattr(backend, "asks_shorter", getattr(backend, "uses_context", False))
         output = {}
         succeeded = getattr(self, "_succeeded", set())
         for t in getattr(self, "_current_texts", ()):
@@ -1506,7 +1623,7 @@ class Project:
         long_labels = self._long_labels(contexts, backend)
         if not long_labels:
             return
-        if not getattr(backend, "uses_context", False):
+        if not getattr(backend, "asks_shorter", getattr(backend, "uses_context", False)):
             for t, space in long_labels.items():
                 self._too_long[t] = (space, self.memory[t], False)
             self.log("  %d short labels are longer than the space they usually have (e.g. %r -> %r): you can see them "
@@ -1526,7 +1643,8 @@ class Project:
             for t in group:
                 c = (contexts or {}).get(t) or {}
                 requests.append({"key": c.get("key"), "references": c.get("references") or {},
-                                  "do_not_use": c.get("do_not_use"), "width": max(1, int(long_labels[t]))})
+                                  "do_not_use": c.get("do_not_use"), "width": max(1, int(long_labels[t])),
+                                  "glossary": self._glossary.found(t)})
             try:
                 responses = backend.translate_lines([protected[t][0] for t in group], orig, dest, contexts=requests)
             except BackendError as e:  # the others are asked next time
@@ -1542,6 +1660,7 @@ class Project:
                 references = list((((contexts or {}).get(t) or {}).get("references") or {}).values())
                 if new_value and new_value.strip() and not _unchanged(t, new_value) \
                         and _weight(new_value) < _weight(old_folder) \
+                        and not self._glossary.broken(t, new_value)[0] \
                         and not entry_problems(t, new_value, dest, pattern, references):
                     self.memory[t] = new_value
                     shortened.append(t)
@@ -1596,6 +1715,16 @@ class Project:
             self.log("  ! Translation not started: %s" % pause)
             self.translation_outcome, self.translation_reason = "TRANSLATOR_BLOCKED", pause
             return len(missing)
+        if hasattr(backend, "confirm"):  # it costs the user money: first the amount, then the question
+            try:
+                backend.confirm(self.profile.get("name"), missing)
+            except Declined as e:
+                if not (self.received or {}).get("covered"):
+                    raise
+                # the user said no to the cost, not to the shared translation: the other texts stay as they are
+                self.log("  ! Translation not started: %s" % e)
+                self.translation_outcome, self.translation_reason = "TRANSLATOR_BLOCKED", str(e)
+                return len(missing)
         groups = _groups(missing, min(TEXTS_PER_GROUP, getattr(backend, "max_texts", TEXTS_PER_GROUP)),
                          getattr(backend, "max_chars", None))
         if hasattr(backend, "estimate"):
@@ -1660,6 +1789,8 @@ class Project:
                 self.log("  Translated %d of %d (%d%%)..." % (start, len(missing), start * 100 // len(missing)))
             try:
                 interruption.check()
+                if start and hasattr(backend, "confirm"):  # (asks only if the lines asked twice were too many)
+                    backend.confirm(self.profile.get("name"), missing[start:])
                 failed += self._translate_group(backend, group, orig, dest, contexts)
             except interruption.Interrupted:
                 self.log("  Stopped: the translations done so far are saved (%d in memory) and next time it resumes "
@@ -1705,10 +1836,14 @@ class Project:
         protected = {n: protect(n, self._protected()) for n in cores}
         # a line made only of the game's codes and names ('Cup Dog Games') stays as it is, without asking for it
         unchanged = {n: n for n in cores if protected[n][1] and not _to_translate(_TOKEN.sub("", protected[n][0]))}
+        terms = getattr(self, "_glossary", None)  # a line that is a term of the user's glossary: its translation
+        unchanged.update({n: v for n, v in ((n, terms.exact(n)) for n in cores if terms) if v is not None})
         to_ask = [n for n in cores if n not in unchanged]
         extra = {}
-        if contexts and getattr(backend, "uses_context", False):
-            extra["contexts"] = _core_contexts(split_parts, to_ask, contexts)
+        if (contexts or terms) and getattr(backend, "uses_context", False):
+            extra["contexts"] = _core_contexts(split_parts, to_ask, contexts or {})
+            if terms:
+                extra["contexts"] = terms.contexts([protected[n][0] for n in to_ask], extra["contexts"])
         rounds = {}
         if getattr(backend, "varying_seeds", False) and getattr(self, "recovery", True):
             already = self._rounds(split_parts)
@@ -1845,6 +1980,9 @@ class Project:
         extra = {}
         if rounds and getattr(backend, "varying_seeds", False) and any(piece_round.values()):
             extra["rounds"] = [piece_round[p] for p in unique_pieces]
+        terms = getattr(self, "_glossary", None)
+        if terms and getattr(backend, "uses_context", False):
+            extra["contexts"] = terms.contexts(unique_pieces)
         translated_items = dict(zip(unique_pieces, backend.translate_lines(unique_pieces, orig, dest, **extra))) \
             if unique_pieces else {}
         output = {}
@@ -1868,14 +2006,17 @@ class Project:
         The rejected translations go into problemi.json with the reason (see _record_applied)."""
         self.last_apply = {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0, "is_open": False}
         self._refused, self._applied = {}, set()
-        if self.profile.get("engine") in ("gamemaker", "rpgmaker") and game_open(self.profile["game_folder"]):
+        if (self.profile.get("engine") in ("gamemaker", "rpgmaker", "tyrano") or archive.containers(self.profile)) and \
+                game_open(self.profile["game_folder"]):
             self.log("  ! The game is open: close it and try again (it rereads some texts only when restarted).")
             self.last_apply["is_open"] = True
             return False
         total_ok = total_missing = 0
         self._left_as_is = 0  # labels left like the original on purpose (as the game does in its translations)
         self._examples, self._rejected, self._writes = {}, 0, 0
+        in_archive = {}  # {archive: [texts translated in its files, files written]}
         for entry in self.profile["file"]:
+            written_before = self._writes
             try:
                 if entry.get("format", "json") == "web-ui":
                     ok, missing = self._apply_webui(entry)
@@ -1889,6 +2030,8 @@ class Project:
                     ok, missing = self._apply_rpgmaker(entry)
                 elif entry.get("format") == "gamemaker-code":
                     ok, missing = self._apply_gamemaker_code(entry)
+                elif entry.get("format") == "tyrano":
+                    ok, missing = self._apply_tyrano(entry)
                 else:
                     ok, missing = self._apply_json(entry)
             except (OSError, ValueError, UnicodeDecodeError) as e:
@@ -1896,6 +2039,12 @@ class Project:
                 ok, missing = 0, 1
             total_ok += ok
             total_missing += missing
+            if archive.split(entry["path"]):
+                count = in_archive.setdefault(archive.split(entry["path"])[0], [0, 0])
+                count[0] += ok
+                count[1] += self._writes - written_before
+        lost = self._write_archives(in_archive)
+        total_ok, total_missing = total_ok - lost, total_missing + lost
         self.log("Applied: %d texts translated%s, %d still untranslated." % (
             total_ok, ", %d left untranslated, as in the game's translations" % self._left_as_is
             if self._left_as_is else "", total_missing))
@@ -1903,6 +2052,25 @@ class Project:
                                    discarded=self._rejected, writes=self._writes)
         self._record_applied()
         return total_missing == 0
+
+    def _write_archives(self, in_archive):
+        """Packed games: puts the translated files, so far only in the temporary folder, into their archive. Returns
+        how many texts are not in the game because the archive could not be written."""
+        lost = 0
+        for container, (translated, files) in in_archive.items():
+            names = [archive.split(e["path"])[1] for e in self.profile["file"]
+                     if (archive.split(e["path"]) or ("",))[0] == container]
+            try:
+                refusal = archive.refusal(self.profile["game_folder"], container)
+                if refusal:  # (a protection that came with an update of the game, after the translation)
+                    raise ValueError(refusal)
+                if archive.workspace(self.profile["game_folder"], container).commit(names, self.log):
+                    self.log("  %s: written again, with the translated files" % container)
+            except (OSError, ValueError) as e:
+                self.log("  ! %s skipped: %s" % (container, e))
+                lost += translated
+                self._writes, self._applied = self._writes - files, set()  # (nothing leaves the list of the problems)
+        return lost
 
     def _refuse(self, text, reason, entry, do_not_use="", width=None):
         """A saved translation that cannot be written to the game (the original stays): noted for problemi.json.
@@ -2296,10 +2464,13 @@ class Project:
         characters are None if they are not known (no limit). Read once."""
         if not hasattr(self, "_rpgmaker_ruler"):
             settings = self.profile.get("rpgmaker") or adapter_rpgmaker.default_settings()
-            widths = adapter_rpgmaker.font_widths(self._game_path(settings["font"])) if settings.get("font") else None
+            font = settings.get("font")  # in the game's folder; the older versions also name one of Windows
+            font = font if not font or os.path.isabs(font) else self._game_path(font)
+            widths = adapter_rpgmaker.font_widths(font) if font else None
             chars, dest = set(widths) if widths else None, self.profile["target_language"]
             absent = [c for c in typical_letters(dest) if widths and c not in widths]
-            if lacks_letters(chars, dict({"": "".join(absent)}, **self.memory), dest):
+            if settings.get("version", "MV") in adapter_rpgmaker.BROWSER and \
+                    lacks_letters(chars, dict({"": "".join(absent)}, **self.memory), dest):
                 chars = None
                 self.log(DETAIL + "  Game font (%s): it lacks letters without a replacement, the game draws them with "
                                   "a Windows font" % os.path.basename(settings["font"]))
@@ -2310,10 +2481,11 @@ class Project:
         return self._rpgmaker_ruler
 
     def _apply_rpgmaker(self, entry):
-        """Data file of RPG Maker MV/MZ (adapter_rpgmaker): only the player's texts are rewritten; the messages are
-        wrapped again to the lines of the game, so they may take more or fewer commands. The letters the game's font
-        lacks are adapted; if one cannot be, all of them are written as they are, because the engine (a browser) draws
-        them with a Windows font. A description that does not fit in its window stays untranslated."""
+        """Data file of RPG Maker (adapter_rpgmaker, adapter_rgss): only the player's texts are rewritten; the messages
+        are wrapped again to the lines of the game, so they may take more or fewer commands. The letters the game's font
+        lacks are adapted; if one cannot be, in MV and MZ all of them are written as they are, because the engine (a
+        browser) draws them with a Windows font, in the older versions the text stays untranslated. So does a
+        description that does not fit in its window."""
         f, units = self._load(entry)
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
@@ -2335,13 +2507,19 @@ class Project:
                 done.add(pos)
                 continue
             is_ready = adapt_chars(translated, Filter(chars, added=text), dest) if chars else translated
-            is_ready = translated if is_ready is None else is_ready
+            if is_ready is None and f.settings.get("version", "MV") in adapter_rpgmaker.BROWSER:
+                is_ready = translated
+            if is_ready is None:
+                absent = undrawable(translated, Filter(chars, added=text), dest)
+                rejected.add(text)
+                self._refuse(text, "characters that the game's fonts can't draw: %s" % " ".join(absent), entry, absent)
+                continue
             arranged = f.arrange(pos, is_ready, ruler)
             if arranged is None:
                 rejected.add(text)
-                long.append(text)
-                self._refuse(text, "too long: it doesn't fit in the rows of the game's description window", entry,
-                               width=f.room(pos, ruler))
+                width = f.room(pos, ruler)  # (None: it is not its length)
+                long += [text] if width else []
+                self._refuse(text, f.refusal, entry, width=width)
                 continue
             adapted += is_ready != translated
             replacements[pos] = arranged
@@ -2365,6 +2543,33 @@ class Project:
         self.log(DETAIL + "  %s: %d texts translated, %d still untranslated%s" % (
             entry["path"], len(done), missing, ", %d adapted to the font characters" % adapted if adapted else ""))
         return len(done), missing
+
+    def _apply_tyrano(self, entry):
+        """Scenario file of TyranoScript (adapter_tyrano). The letters the game's font lacks are drawn by the engine (a
+        browser) with another one: nothing to adapt."""
+        f, units = self._load(entry)
+        if units is None:
+            self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
+            return 0, 0
+        replacements = {pos: self.memory[text] for pos, text in units
+                        if isinstance(self.memory.get(text), str) and self.memory[text].strip()}
+        originals = dict(units)
+        data_bytes, rejected = f.serialize({pos: t for pos, t in replacements.items() if t != originals[pos]},
+                                           self.profile["target_language"])
+        for pos, reason in rejected.items():
+            del replacements[pos]
+            self._refuse(originals[pos], reason, entry)
+        self._rejected += len(rejected)
+        missing = len(units) - len(replacements)
+        self._remaining(t for pos, t in units if pos not in replacements)
+        path = self._game_path(entry["path"])
+        self._prepare_write(path, data_bytes)
+        adapter_webjson.write_atomic(path, data_bytes)
+        self._writes += 1
+        self._applied.update(t for pos, t in units if pos in replacements)
+        self.log(DETAIL + "  %s: %d texts translated, %d still untranslated" % (
+            entry["path"], len(replacements), missing))
+        return len(replacements), missing
 
     def _apply_lines(self, entry):
         f, units = self._load(entry)
@@ -2577,8 +2782,11 @@ class Project:
                 continue
             for _, t in units:
                 unique[t] = t in self.memory
-            is_modified = os.path.exists(self._game_path(entry["path"]) + BACKUP_SUFFIX)
-            kinds = {"web-ui": "interface", "lines": "texts", "csv": "text table", "gamemaker-code": "texts"}
+            packed = archive.split(entry["path"])
+            is_modified = os.path.exists((os.path.join(self.profile["game_folder"], *packed[0].split("/")) if packed
+                                          else self._game_path(entry["path"])) + BACKUP_SUFFIX)
+            kinds = {"web-ui": "interface", "lines": "texts", "csv": "text table", "gamemaker-code": "texts",
+                     "tyrano": "texts"}
             kind = kinds.get(entry.get("format"), "data")
             self.log("  %s (%s): %d texts, %s" % (entry["path"], kind, len(units),
                                                  "translated (backup available)" if is_modified else "original"))

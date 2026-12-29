@@ -8,8 +8,11 @@ scripts), so nothing is guessed: only the fields and the event commands listed h
   the speaker's name of MZ (fifth parameter of 101), changes of name, nickname and profile (320, 324, 325).
 - Database: names, descriptions and battle messages of items, weapons, armor, skills, states, classes, enemies and
   actors; the map's name shown on entering; in System.json the currency, the menu words and the types.
-Never: scripts (355, 655), plugin commands (356, 357, 657), comments (108, 408), notes, names of switches, variables
-and events, files, plugins.
+- What the plugins show (rpgmaker_plugins): their parameters in js/plugins.js, the arguments of their commands (357, and
+  356 for a few), their own data files; only what is surely a text for the player.
+Never: scripts (355, 655), the other plugin commands (657 too), comments (108, 408), notes, names of switches, variables
+and events, files, the code of the plugins.
+The older versions (XP, VX, VX Ace) keep the same things in another format: adapter_rgss, built on this module.
 
 Messages: the editor makes one command per line and the engine does not wrap by itself. The lines are joined into
 sentences (join_lines), translated whole and wrapped again (wrap) to the longest line the game itself uses for that
@@ -35,6 +38,8 @@ from . import font_unity, interruption, names as game_names
 from .adapter_webjson import MARKER
 
 CORES = {"rpg_core.js": "MV", "rmmz_core.js": "MZ"}  # the file of the engine that tells the version
+BROWSER = tuple(CORES.values())  # the versions whose letters are drawn by a browser, also with a font of Windows
+RUBY_DATA = (".rxdata", ".rvdata", ".rvdata2")  # the data of XP, VX and VX Ace (adapter_rgss)
 MAX_DEPTH = 8  # folders below the chosen one where the game is looked for
 NESTED = ("www", "app", "resources", "package.nw")  # folders that hold the game's files, below its program
 _MAP = re.compile(r"map\d+\.json$", re.I)
@@ -57,13 +62,14 @@ MESSAGES = ("message", "face", "scroll")  # kinds made of several commands (one 
 GUARDED = ("name", "type", "choice", "speaker", "place", "actor", "nickname")
 # commands whose text is code or data for the plugins: never translated, and searched for names, like the comments (111
 # also compares an actor's name; 45 is a script in the route an event always follows)
-_CODE_COMMANDS = (45, 111, 122, 205, 355, 356, 357, 505, 655, 657)
+_CODE_COMMANDS = (45, 111, 122, 205, 209, 355, 356, 357, 505, 509, 655, 657)  # 209, 509: movement routes of XP
 MESSAGE_ROWS = 4  # the engine opens a new page beyond them
 HELP_ROWS = 2  # the rows of the description window: the others would not be seen
 ICON = 36  # pixels taken by an icon (\I[n]) in a line: 32 and the space around it
 # choices the plugins write between quotes as their own labels: the engine goes by position, they are translated
-_PLAIN_CHOICES = {"yes", "no", "ok", "okay", "cancel", "back", "はい", "いいえ", "キャンセル", "是", "否", "取消", "예",
-                  "아니오", "아니요", "취소", "oui", "non", "ja", "nein", "sí", "si", "sim", "não", "да", "нет"}
+_PLAIN_CHOICES = {"yes", "no", "ok", "okay", "cancel", "back", "buy", "sell", "save", "exit", "leave", "quit",
+                  "はい", "いいえ", "キャンセル", "是", "否", "取消", "예", "아니오", "아니요", "취소", "oui", "non",
+                  "ja", "nein", "sí", "si", "sim", "não", "да", "нет"}
 _ABBREVIATION = re.compile(r"(?:[A-Z]{1,3}|EXP|Exp|Lv|LV)\.?$")  # HP, MP, G...: the same in every language
 
 # \C[2]  \c[\v[1]]  \n<Name>  \FS[20]  \{  \.  \!  <tag>
@@ -254,7 +260,8 @@ def join_lines(lines, limit):
 class Ruler:
     """Measures a text as the game draws it, in units of the size of its font. widths: {character: width} of the font
     (see font_unity.ttf_advances); without it half a unit per letter and one per ideograph. Codes take no space, except
-    icons, names of the actors, variables and the currency; \\{ \\} and \\FS change the size of what follows."""
+    icons, names of the actors, variables and the currency; \\{ \\} and \\FS change the size of what follows. In XP, VX
+    and VX Ace only a backslash begins a code: "<Guard>" is drawn as it is written."""
 
     def __init__(self, settings=None, widths=None):
         settings = settings or {}
@@ -262,7 +269,9 @@ class Ruler:
         self.size = settings.get("font_size") or 28
         self.actors = settings.get("actors") or {}
         self.currency = settings.get("currency") or "G"
-        self.icon = ICON / self.size
+        self.tags = settings.get("version", "MV") in BROWSER
+        self.icon = (ICON if self.tags else 24) / self.size
+        self.step = (12, 96, 24) if self.tags else (8, 64, 16)  # of \\{ and \\}, and the engine's limits (VX Ace)
 
     def char(self, c):
         if c in self.widths:
@@ -274,12 +283,14 @@ class Ruler:
 
     def code(self, code, scale):
         """(width, new scale) of a code."""
-        if code in ("\\{", "\\}"):  # 12 pixels more or less, between the engine's limits
-            size = scale * self.size
-            size += 12 if code == "\\{" and size <= 96 else -12 if code == "\\}" and size >= 24 else 0
+        if code in ("\\{", "\\}"):  # some pixels more or less, between the engine's limits
+            (step, high, low), size = self.step, scale * self.size
+            size += step if code == "\\{" and size <= high else -step if code == "\\}" and size >= low else 0
             return 0.0, size / self.size
         if code == "\\\\":
             return self.char("\\") * scale, scale
+        if code[0] == "<" and not self.tags:
+            return self.plain(code) * scale, scale
         m = _NAMED_CODE.match(code)
         name, value = (m.group(1).upper(), m.group(2)) if m else ("", None)
         if name == "I" and value is not None:
@@ -415,6 +426,11 @@ def default_settings(version="MV", system=None):
 
 class RpgMakerFile:
     """A data file: its texts (texts), and the file rewritten with the translations (arrange, serialize)."""
+    database = DATABASE
+    first_line = False  # XP: the command 101 has the first line of the message itself
+    margin = 0.85  # how close to the edge of the window the game's lines must be, to use what is left (see arrange)
+    # why the project leaves in the original a translation that 'arrange' does not accept
+    refusal = "too long: it doesn't fit in the rows of the game's description window"
 
     def __init__(self, path, settings=None, name=None):
         """name: the name the file has in the game, if 'path' is its backup."""
@@ -454,6 +470,8 @@ class RpgMakerFile:
     def key_of(self, pos):
         """Where the text is, as a hint for the translator (e.g. 'items.name'); None for the dialogues."""
         kind = self.units[pos].kind
+        if kind in ("plugin", "command"):
+            return rpgmaker_plugins.hint(pos, kind)
         if kind in MESSAGES or kind == "choice":
             return None
         if kind == "speaker" or "parameters" in pos:
@@ -464,9 +482,9 @@ class RpgMakerFile:
     # --- which texts -------------------------------------------------------------------------------------------------
 
     def _units(self):
-        if self.name in DATABASE:
+        if self.name in self.database:
             for i, record in enumerate(self.data):
-                for field, kind in DATABASE[self.name] if isinstance(record, dict) else ():
+                for field, kind in self.database[self.name] if isinstance(record, dict) else ():
                     if not (field == "name" and _DIVIDER.match(str(record.get(field)))):
                         yield from self._simple((i, field), record.get(field), kind)
         elif self.name == "system.json":
@@ -545,12 +563,13 @@ class RpgMakerFile:
             if code == 101 and self.settings.get("version") == "MZ" and len(values) > 4:
                 yield from self._simple(here + (4,), values[4], "speaker")
             if code in (101, 105):
-                lines, start = [], i
+                lines, start = ([values], i - 1) if self.first_line and code == 101 else ([], i)
                 while i < len(commands) and _command(commands[i])[0] == code + 300:
                     lines.append(_command(commands[i])[1])
                     i += 1
                 if lines and all(len(v) > 0 and isinstance(v[0], str) for v in lines):
-                    kind = "scroll" if code == 105 else "face" if values and values[0] else "message"
+                    kind = "scroll" if code == 105 else "face" if values and values[0] and not self.first_line else \
+                        "message"
                     rows = "\n".join(v[0] for v in lines)
                     if _has_words(rows) and not _BROKEN.search(rows):
                         yield self._several(path + (start,), kind, rows.split("\n"))
@@ -560,6 +579,8 @@ class RpgMakerFile:
             elif code in (320, 324, 325) and len(values) > 1:
                 yield from self._simple(here + (1,), values[1],
                                         {320: "actor", 324: "nickname", 325: "help"}[code])
+            elif code in (356, 357) and self.settings.get("plugins"):
+                yield from rpgmaker_plugins.command_units(self.settings["plugins"], here, code, values)
 
     def _count(self, pos):
         """How many commands (lines of the editor) a message is made of."""
@@ -575,10 +596,12 @@ class RpgMakerFile:
         """The translation as it goes in the file: a list of lines for the messages, a string for the others; None if
         it does not fit where the game shows it (the description window has a fixed number of rows)."""
         unit = self.units[pos]
+        if unit.kind in ("plugin", "command"):
+            return rpgmaker_plugins.arrange(unit, translated, ruler)
         if unit.kind not in MESSAGES and unit.kind != "help":
-            if unit.kind == "battle" and self.settings.get("version") == "MV" and ideographic(unit.text) and \
+            if unit.kind == "battle" and self.settings.get("version") != "MZ" and ideographic(unit.text) and \
                     not ideographic(translated):
-                translated = " " + translated.lstrip()  # MV writes it right after the name: "Harold attacks!"
+                translated = " " + translated.lstrip()  # written right after the name (not in MZ): "Harold attacks!"
             return translated + unit.tail
         width = self._width(unit)
         if unit.groups is None:  # the game wraps by itself
@@ -592,7 +615,7 @@ class RpgMakerFile:
         limit = self._limit(unit)
         if unit.kind != "scroll" and len(rows) > limit >= len(unit.lines):
             window = (self.settings.get("window") or {}).get(unit.kind) or width
-            if width < window <= width / 0.85:  # the game stops a little before the edge of the engine's window
+            if width < window <= width / self.margin:  # the game stops a little before the edge of the engine's window
                 width = window
                 rows = self._rows(unit.groups, paragraphs, width, ruler)
             if len(rows) > limit:
@@ -665,7 +688,7 @@ class RpgMakerFile:
                 label = self._branch(pos)
                 if label:
                     values[label] = new
-        return values, messages
+        return rpgmaker_plugins.folded(self.data, values), messages
 
     def _branch(self, pos):
         """The path of the label of the choice's branch (command 402), if the editor wrote there the same text."""
@@ -708,6 +731,9 @@ class RpgMakerFile:
         if reread != self._expected(values, messages) or \
                 self._skeleton(reread) != self._skeleton(self.data):
             raise RpgMakerError("the rewritten file doesn't match the original")
+        return self._encoded(text)
+
+    def _encoded(self, text):
         return (b"\xef\xbb\xbf" if self.bom else b"") + text.encode("utf-8")
 
     def _quoted(self, value):
@@ -760,6 +786,8 @@ class RpgMakerFile:
                     kept = {101: values[:4], 102: [len(values[0]) if values and isinstance(values[0], list) else None]
                             + values[1:]}.get(code, values[:1])
                     output.append([code, v.get("indent"), kept])
+                elif code in (356, 357):
+                    output.append([code, v.get("indent"), rpgmaker_plugins.command_shape(code, values)])
                 else:
                     output.append(self._skeleton(v, key))
                 previous = code
@@ -770,7 +798,7 @@ class RpgMakerFile:
                 key in _TYPES + ("currencyUnit", "basic", "params", "commands")
                 or key in (self.data["terms"].get("messages") or ()))):
             return 0
-        if isinstance(value, str) and key in [f for f, _ in DATABASE.get(self.name, ())]:
+        if isinstance(value, str) and key in [f for f, _ in self.database.get(self.name, ())]:
             return 0
         return value
 
@@ -837,7 +865,7 @@ def _shortened(rows, limit, width, ruler):
 
 # --- what is learned from the whole game (once, when preparing the translation) --------------------------------------
 
-Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts")
+Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts plugins")
 
 
 def analyse(folder, root, version, old=None):
@@ -845,7 +873,7 @@ def analyse(folder, root, version, old=None):
     settings: widths of the messages, font, names to leave as they are... (kept in the game profile);
     files: [(path from 'folder', number of texts)] of the files with something to translate;
     unreadable: [(path, reason)]; kept: the names left in the original because the game looks them up;
-    fonts: what is known of the font, for the log.
+    fonts: what is known of the font, for the log; plugins: how many texts are shown by the plugins.
     old: the settings of the previous time: the way the lines are joined must not change, or the translations already
     made (saved by text) would no longer be found."""
     paths = data_files(root)
@@ -876,6 +904,18 @@ def analyse(folder, root, version, old=None):
                                                    for k, w in base["widths"].items()}
     settings["currency"] = system.get("currencyUnit") if _whole(system.get("currencyUnit")) else "G"
     settings["font"], widths, fonts = _font(folder, root, version, system)
+    data = [f for _, f in files]
+    kept = learn(files, settings, widths, old, system.get("gameTitle"),
+                 lambda names: code_names(names, data, root, plugins))
+    settings["plugins"], extra = rpgmaker_plugins.analyse(root, folder, plugins, data, settings["keep"])
+    output, shown = counted(folder, files + extra, settings)
+    return Analysis(settings, output, unreadable, kept, fonts, shown)
+
+
+def learn(files, settings, widths, old, title, search):
+    """Completes the settings with what the texts of the game say (the same for every version of the engine): actors,
+    length of the lines, names that stay in the original (keep) or that are not to be translated (names). files:
+    [(path, RpgMakerFile)]; search: the function that says which names the game looks up. Returns those names."""
     actors, common, candidates = {}, set(), set()
     for _full, f in files:
         if f.name == "actors.json":
@@ -895,17 +935,36 @@ def analyse(folder, root, version, old=None):
     # the actors' names stay as they are; a name made of ordinary words ("Knight", "Old Harold") is translated
     proper = [n.strip() for n in actors.values() if not ideographic(n) and _has_words(n) and not _DIVIDER.match(n)
               and not any(w.lower() in common for w in re.findall(r"[^\W\d_]+", n))]
-    kept = code_names(candidates, [f for _, f in files], root, plugins)
-    title = system.get("gameTitle")
+    kept = search(candidates)
     settings["names"] = list(dict.fromkeys(
         proper + ([title.strip()] if _whole(title) and _has_words(title) and not ideographic(title) else [])))
     settings["keep"] = sorted(kept | set(proper))
-    output = []
+    return sorted(kept - set(proper))
+
+
+def counted(folder, files, settings):
+    """([(path from 'folder', number of texts)] of the files with something to translate, texts of the plugins among
+    them), with the final settings."""
+    output, plugins = [], 0
     for full, f in files:
         f.read_units(settings)
         if f.units:
             output.append((_relative(full, folder), len(f.units)))
-    return Analysis(settings, output, unreadable, sorted(kept - set(proper)), fonts)
+            plugins += sum(u.kind in ("plugin", "command") for u in f.units.values())
+    return output, plugins
+
+
+def open_file(path, settings, name):
+    """The object that reads and rewrites the file 'name' (its path in the game): 'path' is that file or its backup."""
+    place, name = name, name.rsplit("/", 1)[-1]
+    if name.lower() == "plugins.js":
+        return rpgmaker_plugins.PluginsFile(path, settings)
+    if name.lower().endswith(RUBY_DATA):
+        from . import adapter_rgss
+        return adapter_rgss.open_file(path, settings, name)
+    if ((settings or {}).get("plugins") or {}).get("files", {}).get(place.lower()):
+        return rpgmaker_plugins.ExtraFile(path, settings, place)
+    return RpgMakerFile(path, settings, name)
 
 
 def _whole(value):
@@ -948,7 +1007,7 @@ def _sizes(files, settings, ruler):
                                       [ruler.text(x)[0] for x in broken[kind]], default), 2)
         join[kind] = int(round(_longest(list(map(length, items)), list(map(length, broken[kind])), 2 * default)))
     several = [n for n, times in rows.items() if times >= 3]
-    return widths, join, max(several + [HELP_ROWS])
+    return widths, join, max(several + [settings.get("help_rows") or HELP_ROWS])
 
 
 def _message_plugins(plugins):
@@ -980,7 +1039,7 @@ def _message_plugins(plugins):
 def _plugins(root):
     """The list of js/plugins.js ([{name, status, description, parameters}]); empty if it cannot be read."""
     try:
-        with open(os.path.join(root, "js", "plugins.js"), encoding="utf-8-sig", errors="replace") as f:
+        with open(original_path(os.path.join(root, "js", "plugins.js")), encoding="utf-8-sig", errors="replace") as f:
             text = f.read()
         data = json.JSONDecoder(strict=False).raw_decode(text, text.index("[", text.index("$plugins")))[0]
     except (OSError, ValueError):
@@ -1055,10 +1114,23 @@ def _strings(value):
             yield from _strings(v)
 
 
-def code_names(candidates, files, root, plugins):
+def _plugin_code(root, plugins_js=True):
+    """The code of the plugins, one file at a time; first the list with their parameters (plugins_js)."""
+    code = [original_path(os.path.join(root, "js", "plugins.js"))] if plugins_js else []
+    code += [os.path.join(d, n) for d, _, found_files in os.walk(os.path.join(root, "js", "plugins"))
+             for n in found_files if n.lower().endswith(".js")]
+    for path in code:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                yield f.read()
+        except OSError:
+            continue
+
+
+def code_names(candidates, files, root, plugins, code=None):
     """The names (of the database, choices, speakers) that also appear in the game's code: between quotes in the
     plugins, in their parameters and in the scripts of the events, or in the plugin commands and in the notes.
-    Something may look them up by name: they stay in the original."""
+    Something may look them up by name: they stay in the original. code: the sources, if they are not js/plugins."""
     found, commands = set(), []  # commands: the texts where a name may be without quotes
     lower = collections.defaultdict(set)
     for c in candidates:
@@ -1082,16 +1154,8 @@ def code_names(candidates, files, root, plugins):
         for p in _phrases(text) & lower.keys():
             found.update(lower[p])
 
-    folder = os.path.join(root, "js", "plugins")
-    code = [os.path.join(root, "js", "plugins.js")]
-    code += [os.path.join(d, n) for d, _, found_files in os.walk(folder) for n in found_files
-             if n.lower().endswith(".js")]
-    for path in code:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                quoted(f.read())
-        except OSError:
-            continue
+    for text in _plugin_code(root) if code is None else code:
+        quoted(text)
     for p in plugins:
         for text in _strings(p.get("parameters")):
             commands.append(text)
@@ -1117,9 +1181,10 @@ def code_names(candidates, files, root, plugins):
     return found
 
 
-def _code_texts(data):
+def _code_texts(data, whole=False):
     """[(code or "note", [texts])] of the data that is code for the engine or the plugins. The comments of the events
-    are notes too, with all their lines together: a tag may be closed some lines below."""
+    are notes too, with all their lines together: a tag may be closed some lines below. whole: the parameters of the
+    commands as they are, not only their texts."""
     if isinstance(data, list):
         comment = []
         for v in data:
@@ -1130,17 +1195,20 @@ def _code_texts(data):
             if comment:
                 yield "note", ["\n".join(comment)]
                 comment = []
-            yield from _code_texts(v)
+            yield from _code_texts(v, whole)
         if comment:
             yield "note", ["\n".join(comment)]
     elif isinstance(data, dict):
         code, values = _command(data)
         if code is not None:
             if code in _CODE_COMMANDS:
-                yield code, list(_strings(values))
+                yield code, values if whole else list(_strings(values))
             return
         for k, v in data.items():
             if k in ("note", "formula") and isinstance(v, str):
                 yield "note", [v]
             elif isinstance(v, (list, dict)):
-                yield from _code_texts(v)
+                yield from _code_texts(v, whole)
+
+
+from . import rpgmaker_plugins  # noqa: E402 (it uses what is above)

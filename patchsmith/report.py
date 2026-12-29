@@ -23,7 +23,7 @@ import tempfile
 import urllib.parse
 import zipfile
 
-from . import __version__, legacy
+from . import __version__, ai_service, legacy
 
 SECRET_KEYS = ("key", "email", "password", "token", "key")  # parts of the setting names to remove
 MAX_BYTES = 512 * 1024  # of each log the end is kept
@@ -67,7 +67,8 @@ def clean_settings(data):
 
 
 def _secrets():
-    """The values that must never get out: DeepL key, email (from the settings and from the environment variables)."""
+    """The values that must never get out: DeepL key, keys of the AI services, email (from the settings and from the
+    environment variables)."""
     from .project import data_folder
     values = set()
     try:
@@ -77,6 +78,7 @@ def _secrets():
         data = {}
     if isinstance(data, dict):
         values |= {v.strip() for k, v in data.items() if is_secret(k) and isinstance(v, str)}
+    values |= {v.strip() for v in ai_service.secrets(data)}
     values |= {os.environ.get(v, "").strip() for v in ("PATCHSMITH_DEEPL", "PATCHSMITH_EMAIL")}
     return sorted((v for v in values if len(v) >= 4), key=len, reverse=True)
 
@@ -312,7 +314,7 @@ def create(folder, dest_lang=None, outcome=None, logs=None, extra=None):
             add("game/" + rel, os.path.join(unity, *rel.split("/")))
         for d in dict.fromkeys((root, unity)):
             for manifest in ("patchsmith-unity.json", "patchsmith-unreal.json", "patchsmith-xna.json",
-                             "patchsmith-renpy.json"):
+                             "patchsmith-renpy.json", "patchsmith-godot.json", "patchsmith-gettext.json"):
                 add("game/" + manifest, os.path.join(d, manifest), tail=False)
         for zip_name, p in _unity(unity):
             add(zip_name, p)

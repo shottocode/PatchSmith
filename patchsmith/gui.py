@@ -13,8 +13,9 @@ source code, the button of the page to download it from).
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
-"Steam games…", next to "Browse…", opens the list of the games installed by Steam (gui_steam.py): the chosen one's
-folder goes in the field, as with "Browse…".
+"Installed games…", next to "Browse…", opens the list of the games installed by Steam, Epic Games, GOG and the other
+stores (gui_games.py): the chosen one's folder goes in the field, as with "Browse…".
+"Shared translation…" uses a translation of the game made by someone else, or puts this one in a file (gui_shared.py).
 """
 import datetime
 import glob
@@ -30,8 +31,8 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, auto as automatic, checks, github, outcome as outcomes, icon,
-               interruption, language, report, updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_shared, icon, interruption,
+               language, outcome as outcomes, report, updater, xunity_service)
 from . import ui_language as ui, legacy, music, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -44,7 +45,8 @@ SETTINGS_VERSION = 2
 # (--backend fake) and for the automatic tests (App.forced_backend).
 DEFAULT_BACKEND = "local"  # fallback: the real default is backend.default()
 TRANSLATORS = {"local": "Local translator (on your PC)", "google": "Free Google (unofficial)",
-              "deepl": "DeepL (with your free key)", "mymemory": "MyMemory (free)"}
+              "deepl": "DeepL (with your free key)", "mymemory": "MyMemory (free)",
+              "ai": "AI service (with your key)"}
 GOOGLE_WARNING = ("Free Google uses the address of Google's web translator, which isn't made for programs: Google can "
                   "reject requests after a few phrases (from some PCs, from the very first) and block them for "
                   "hours.\n\nWhen this happens, PatchSmith stops on its own, pauses Google and saves what it has "
@@ -168,7 +170,8 @@ class App:
         self._lock = threading.Lock()
         self._operation = None  # translate / reapply / restore / install / report / check / retranslate
         self._retry = None  # for "Try again": repeats the last operation on the game
-        self._translate_choices = {"force": False, "translate_anyway": False}  # of the last Analyze and translate
+        # of the last Analyze and translate
+        self._translate_choices = {"force": False, "translate_anyway": False, "shared": None}
         self._in_error = False
         self.last_outcome = None
         self.check_outcomes = []  # outcomes of the last after-play check (one per game), for "Details"
@@ -183,7 +186,7 @@ class App:
             icon.apply(root)
         except tk.TclError:  # damaged images: Tk's icon stays
             pass
-        root.minsize(720, 480)
+        root.minsize(770, 480)  # (the row of the buttons, in the language with the longest names)
         prefs = self._read_settings()
         # interface language (flag at the top right): the texts are translated when the window shows them
         self.ui_lang = ui.set_(prefs.get("interface") or ui.default_language())
@@ -210,16 +213,18 @@ class App:
 
         ttk.Label(frame, text="Game folder:").grid(row=0, column=0, sticky="w")
         self.folder = tk.StringVar(value=prefs.get("folder", ""))
-        # only from "Browse…" and "Steam games…": no paths typed by hand (wrong or half-typed); the text can be copied
+        # only from "Browse…" and "Installed games…": no paths typed by hand (wrong or half-typed); the text can be
+        # copied
         self.folder_entry = ttk.Entry(frame, textvariable=self.folder, state="readonly")
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=6)
         self.btn_browse = ttk.Button(frame, text="Browse…", style="Field.TButton", command=self._browse)
         self.btn_browse.grid(row=0, column=2, sticky="nsew", padx=(0, 6))
         # as wide as the column (that is, as "Create report"): the right edges are all aligned; as tall as the
         # folder field
-        self.btn_steam = ttk.Button(frame, text="Steam games…", style="Field.TButton", command=self._steam_games)
-        self.btn_steam.grid(row=0, column=3, sticky="nsew")
-        self._steam_window = None
+        self.btn_games = ttk.Button(frame, text="Installed games…", style="Field.TButton",
+                                    command=self._installed_games)
+        self.btn_games.grid(row=0, column=3, sticky="nsew")
+        self._games_window = None
         # flag: interface language (the languages are the files in patchsmith/ui_language/)
         self._flags = {c: ui.flag(c, root) for c in ui.languages()}
         # (a drop-down drawn here: Windows menus have a light border even in the dark theme)
@@ -294,6 +299,8 @@ class App:
         self.credential_entry = ttk.Entry(services, textvariable=self.credential, width=30)
         # tests the DeepL key or the MyMemory email right away, without waiting for "Analyze and translate"
         self.btn_verify = ttk.Button(services, text="Check", command=self._verify_credential)
+        self.ai = gui_ai.Fields(self, services, prefs)  # service, key and model of the AI services
+        ai_service.ASK = self.ai.ask
         self._warned_google = False
         self.translator_status = ttk.Label(services, text="", style="Status.TLabel")
         self.btn_reactivate = ttk.Button(services, text="Reactivate", command=self._reactivate)
@@ -321,6 +328,10 @@ class App:
         self.btn_translate.pack(side="left")
         self.btn_fix = ttk.Button(buttons, text="Fix translations…", command=self._fix)
         self.btn_fix.pack(side="left", padx=6)
+        self.btn_glossary = ttk.Button(buttons, text="Glossary…", command=self._glossary)
+        self.btn_glossary.pack(side="left")
+        self.btn_shared = ttk.Button(buttons, text="Shared translation…", command=self._shared)
+        self.btn_shared.pack(side="left", padx=6)
         self.btn_restore = ttk.Button(buttons, text="Restore originals", command=self._restore)
         self.btn_restore.pack(side="right")
         # enabled only while an operation is running: it stops at the first safe point (translations saved)
@@ -328,9 +339,9 @@ class App:
         self.btn_stop.pack(side="right", padx=6)
         self.btn_stop.state(["disabled"])
         # disabled while a work is running: never two works at once (nor translator changes halfway)
-        self.buttons = [self.btn_translate, self.btn_fix, self.btn_restore,
+        self.buttons = [self.btn_translate, self.btn_fix, self.btn_glossary, self.btn_shared, self.btn_restore,
                          self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
-                         self.btn_retranslate]
+                         self.btn_retranslate] + self.ai.widgets
 
         # progress bar: visible only while an operation is running. It bounces, except while translating: then it fills
         # up, and next to it there is how much is done and how much time is left (see _show_progress)
@@ -434,9 +445,12 @@ class App:
             self.btn_verify.pack(side="left", padx=(0, 8))
         if self._chosen == "local":
             self.model_choice.pack(side="left", padx=(0, 8))
+        self.ai.show(self._chosen == "ai", self.translator_choice.master.winfo_children()[0])
         self._update_service_status()
         if just_chosen:
             self._save_settings()
+        if just_chosen and self._chosen == "ai":
+            self.ai.explain()
         if just_chosen and self._chosen == "google" and not self._warned_google:
             self._warned_google = True
             theme.warn(self.root, self.colors, "Free Google: it may get blocked", GOOGLE_WARNING)
@@ -562,7 +576,7 @@ class App:
             if repeat:
                 self.root.after(60_000, lambda: self._update_service_status(repeat=True))
             return
-        short = Limiter(self._chosen, log=None).short_status()
+        short = self.ai.status() if self._chosen == "ai" else Limiter(self._chosen, log=None).short_status()
         if short:
             self.translator_status.configure(text=short)
             self.translator_status.pack(side="left")
@@ -596,6 +610,8 @@ class App:
                 "local_model": self._model_key(), "interface": getattr(self, "ui_lang", ui.current()),
                 "updates": self.updates_on, "updates_checked": self._updates_checked,
                 "latest_version": self._latest_version}
+        if getattr(self, "ai", None):
+            data.update(self.ai.settings())
         try:
             os.makedirs(os.path.dirname(_settings()), exist_ok=True)
             with open(_settings(), "w", encoding="utf-8") as f:
@@ -735,6 +751,7 @@ class App:
         # (the names of the translators and models reached the menus already translated: they are set again here)
         self.translator_choice.configure(values=list(TRANSLATORS.values()))
         self.translator.set(TRANSLATORS[self._chosen])
+        self.ai.change_language()
         self.model_choice.configure(values=list(LOCAL_MODELS.values()))
         self.local_model.set(LOCAL_MODELS[model])
         self.btn_language.configure(image=self._flags.get(self.ui_lang))
@@ -850,6 +867,8 @@ class App:
                     self._finish_verify(*value_)
                 elif kind == "update":
                     self._finish_updates(value_)
+                elif kind == "ai":
+                    self.ai.receive(*value_)
         except queue.Empty:
             pass
         finally:  # even if an end-of-operation dialog fails, the window keeps reading the queue
@@ -1027,12 +1046,16 @@ class App:
             self._close_log()
             self._finish_update(result)
             return
+        if operation == "export":
+            self._close_log()
+            gui_shared.exported(self, result)
+            return
         if operation == "report" and result:
             self.state.set("Report created: %s" % result)
             choice = theme.choose(self.root, self.colors, "Report generated",
                                  "I've created the report:\n%s\n\nIt contains the logs and settings that will help you "
-                                 "understand what happened, without the DeepL key or your email address. You can send "
-                                 "it to whoever is helping you with PatchSmith." % result,
+                                 "understand what happened, without your keys (DeepL, AI services) or your email "
+                                 "address. You can send it to whoever is helping you with PatchSmith." % result,
                                  [("OK", None), ("Open the folder", "open")])
             if choice == "open":
                 show_file(result)
@@ -1074,7 +1097,7 @@ class App:
                 if theme.ask(self.root, self.colors, "Activate the game's language?",
                                "\n\n".join(lines) + "\n\nShall I proceed? (I'm only asking you this once, specifically "
                                                     "for this game.)"):
-                    self._translate(force=x.get("force", False), consent=True)
+                    self._translate(force=x.get("force", False), consent=True, shared=self._choices(e).get("shared"))
                 return
             if not x.get("is_supported", True):
                 self.state.set("Official language activated." if x.get("is_set") else
@@ -1087,7 +1110,8 @@ class App:
                 "\n\n".join(lines) + "\n\nDo you still want an automatic translation? (Usually, this isn't necessary: "
                                      "the official one is better)",
             ):
-                self._translate(force=x.get("force", False), translate_anyway=True)
+                self._translate(force=x.get("force", False), translate_anyway=True,
+                                shared=self._choices(e).get("shared"))
             return
         if e.code == "NOT_SUPPORTED" and "experimental" in e.actions:
             self.state.set("%s: %s" % (description, outcomes.STATE[e.code]))
@@ -1105,7 +1129,8 @@ class App:
                 self.root, self.colors, title, question,
                 [("Yes", "experimental"), ("No", None), ("Create report", "create_report")], "question")
             if choice == "experimental":
-                self._translate(force=True, translate_anyway=x.get("translate_anyway", False))
+                self._translate(force=True, translate_anyway=x.get("translate_anyway", False),
+                                shared=self._choices(e).get("shared"))
             else:
                 self._action(choice, e)
             return
@@ -1125,6 +1150,9 @@ class App:
         except Exception:  # noqa: BLE001 - only an extra question
             enable = None
         if enable is None:
+            return
+        if self._backend() == "ai":  # it costs money: it is a choice of its own
+            self.ai.ask_live(e, folder, enable, _profile)
             return
         choice = theme.choose(
             self.root, self.colors, "Translation while playing",
@@ -1259,7 +1287,8 @@ class App:
             else:  # Analyze and translate again with the same choices (e.g. "Translate anyway"), also after an error
                 self._translate(**self._choices(e))
         elif action == "translate_anyway":
-            self._translate(force=self._choices(e)["force"], translate_anyway=True)
+            choices = self._choices(e)
+            self._translate(force=choices["force"], translate_anyway=True, shared=choices.get("shared"))
         elif action == "restore":  # asks for confirmation before putting the originals back
             self._restore()
         elif action == "translate":
@@ -1268,13 +1297,15 @@ class App:
             self._check([e.extra["profile"]], at_open=False, retranslate=True)
 
     def _choices(self, e):
-        """force and translate_anyway of the last Analyze and translate (from the outcome, or remembered: an outcome
-        born from an error does not have them); from_scratch if the outcome is from a "Start over" that did not start
-        (translator not ready: with the new one it starts over, it does not just translate)."""
+        """force, translate_anyway and shared of the last Analyze and translate (from the outcome, or remembered: an
+        outcome born from an error does not have them); from_scratch if the outcome is from a "Start over" that did not
+        start (translator not ready: with the new one it starts over, it does not just translate)."""
         choices = dict(self._translate_choices)
         choices.update({k: e.extra[k] for k in choices if k in e.extra})
         if e.extra.get("from_scratch"):
             choices["from_scratch"] = True
+        if e.extra.get("folder"):  # (the after-play check of another game)
+            choices["shared"] = None
         return choices
 
     # --- actions -------------------------------------------------------------------------------
@@ -1287,15 +1318,15 @@ class App:
     def _choose_folder(self, folder):
         self.folder.set(os.path.normpath(folder))
 
-    def _steam_games(self):
-        """"Steam games…": the window with the games installed by Steam; the chosen one's folder goes in the field as
-        with "Browse…". Returns the window."""
-        from . import gui_steam
-        if self._steam_window is None or self._steam_window.is_closed:
-            self._steam_window = gui_steam.Window(self, self._choose_folder)
+    def _installed_games(self):
+        """"Installed games…": the window with the games installed by the stores; the chosen one's folder goes in the
+        field as with "Browse…". Returns the window."""
+        from . import gui_games
+        if self._games_window is None or self._games_window.is_closed:
+            self._games_window = gui_games.Window(self, self._choose_folder)
         else:  # (still open behind a dialog that came in the meantime)
-            self._steam_window.top.lift()
-        return self._steam_window
+            self._games_window.top.lift()
+        return self._games_window
 
     def _preflight(self, operation, repeat, backend=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
@@ -1349,17 +1380,22 @@ class App:
                 return None
         return choices
 
-    def _translate(self, force=False, translate_anyway=False, consent=False, from_scratch=False, regenerate=False):
+    def _shared(self):
+        gui_shared.choose(self)
+
+    def _translate(self, force=False, translate_anyway=False, consent=False, from_scratch=False, regenerate=False,
+                   shared=None):
         """Analyze and translate. from_scratch ("Start over" in Fix translations): first the game's saved translations
         are set aside in a copy (automatic.start_over) and the game profile is rebuilt (regenerate). Once those are
         set aside, "Try again" (e.g. the game opened halfway through the work) continues the new translation with
-        regenerate: it does not set aside again the one just made."""
+        regenerate: it does not set aside again the one just made. shared: the file with a translation of the game made
+        by someone else, already accepted (gui_shared.use): it also works without a translator ready."""
         from .backend import BackendError
         src_lang, a, backend = self._language_code(self.src_lang.get()), self._target_lang(), self._backend()
         repeat = lambda: self._translate(force=force, translate_anyway=translate_anyway, consent=consent,  # noqa: E731
-                                       from_scratch=from_scratch, regenerate=regenerate)
+                                       from_scratch=from_scratch, regenerate=regenerate, shared=shared)
         # (the yes to the game's official language translates nothing: no translator checks)
-        choices = self._preflight("translate", repeat, None if consent else backend)
+        choices = self._preflight("translate", repeat, None if consent or shared and backend != "fake" else backend)
         if choices is None:
             return
         reuse = choices.get("reuse")
@@ -1376,13 +1412,13 @@ class App:
                                                      consent=consent, regenerate=True)
             path, completed, outcome = automatic.analyze_and_translate(
                 folder, src_lang, a, backend, self._log, force=force, regenerate=from_scratch or regenerate,
-                translate_anyway=translate_anyway, consent=consent, reuse=reuse)
+                translate_anyway=translate_anyway, consent=consent, reuse=reuse, shared=shared)
             e = outcome.get("outcome") or Outcome("OK" if completed else "PARTIAL", written=bool(path))
             e.extra.update(force=force, translate_anyway=translate_anyway)
             return e
 
         self._retry = repeat
-        self._translate_choices = {"force": force, "translate_anyway": translate_anyway}
+        self._translate_choices = {"force": force, "translate_anyway": translate_anyway, "shared": shared}
         self._start("Analysis and translation", _work, stoppable=True, operation="translate")
 
     def _reapply(self):
@@ -1786,6 +1822,14 @@ class App:
                 self._action(choice, None)
             return None
         return gui_corrections.Window(self, items, filter_)
+
+    def _glossary(self):
+        """"Glossary…": how the user wants the terms of the chosen folder's game translated."""
+        from . import gui_glossary
+        return None if self._busy() else gui_glossary.open_window(self)
+
+    def _glossary_saved(self, count):
+        self._log("Glossary saved (terms: %d): press 'Analyze and translate' to use it in the game." % count)
 
     def _open_translations_file(self):
         """"Open the file (advanced)": the translations file in the default program (or in Notepad)."""

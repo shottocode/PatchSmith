@@ -1,8 +1,10 @@
 """Official language in Unreal Engine games: which languages the game has and how to set the chosen one.
 
 Detection: the folders <Project>/Content/Localization/<Target>/<language>/ in the paks (only the game's texts: those
-of the engine and of plugins do not count), with the pak's mount point in front of the names. Paks v3-9 with the
-adapter_unreal reader; v10/v11 (UE 4.26+, UE5) from the directory index, if it is not encrypted.
+of the engine and of plugins do not count), with the pak's mount point in front of the names, and the languages that
+have their own version of the assets with the texts (<Project>/Content/L10N/<language>/, also in the IoStore
+containers). Paks v3-9 with the adapter_unreal reader; v10-v12 (UE 4.26+, UE5) from the directory index, if it is not
+encrypted.
 
 Setting: Unreal reads the language at startup from the command line, then from GameUserSettings.ini
 (%LOCALAPPDATA%/<Project>/Saved/Config/<Platform>/, sometimes in the game's folder), section
@@ -18,7 +20,7 @@ import os
 import re
 import struct
 
-from . import adapter_unreal
+from . import adapter_unreal, unreal_iostore, unreal_texts
 
 MAGIC_PAK = 0x5A6F12E1
 KEYS = ("language", "locale", "culture")
@@ -29,6 +31,9 @@ _GAME_LANGUAGE = re.compile(r"lang|cultur|locale|locali", re.I)
 # ...but not those about something else (KeyboardCulture is the keyboard, the filters are for profanity)
 _NOT_TEXT_LANGUAGE = re.compile(r"^(keyboard|input|ime)|filter", re.I)
 _LOCALIZATION = re.compile(r"^([^/]+)/Content/Localization/([^/]+)/([^/]+)/\2\.locres$")
+# assets made for a language: only those that surely hold texts (the others can be voices, or images with words)
+_LOCALIZED_TEXTS = re.compile(r"^([^/]+)/Content/L10N/([^/]+)/(?:.*/)?(?:\w*text\w*|\w*string_?tables?|localization|"
+                              r"subtitles?|dialogues?)/.*\.uasset$", re.I)
 
 
 class UnrealLanguageError(ValueError):
@@ -126,9 +131,18 @@ def game_languages(folder):
             if m and m.group(1) not in ("Engine",):
                 languages.add(m.group(3))
                 project = project or m.group(1)
+            m = _LOCALIZED_TEXTS.match(name) if "/L10N/" in name else None
+            if m:
+                languages.add(m.group(2))
+                project = project or m.group(1)
+    for path in unreal_texts._containers(folder):
+        try:
+            names = unreal_iostore.Container(path).names
+        except (unreal_iostore.IoStoreError, OSError):
+            continue
+        languages.update(m.group(2) for m in (_LOCALIZED_TEXTS.match(n) for n in names if "/L10N/" in n) if m)
     # loose files (some games do not put the localization in the paks)
-    for p in glob.glob(os.path.join(glob.escape(folder), "*", "Content", "Localization", "*", "*", "*.locres")):
-        rel = os.path.relpath(p, folder).replace(os.sep, "/")
+    for rel in loose_files(folder):
         m = _LOCALIZATION.match(rel)
         if m and m.group(1) != "Engine":
             languages.add(m.group(3))
@@ -137,6 +151,12 @@ def game_languages(folder):
     if project is None:
         project = _project_from_folders(folder)
     return (languages if read_items else None), project
+
+
+def loose_files(folder):
+    """The .locres files of the game outside the paks (paths relative to the folder)."""
+    return [os.path.relpath(p, folder).replace(os.sep, "/") for p in glob.glob(
+        os.path.join(glob.escape(folder), "*", "Content", "Localization", "*", "*", "*.locres"))]
 
 
 def _project_from_folders(folder):

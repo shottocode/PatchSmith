@@ -6,7 +6,7 @@ import sys
 
 from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
                detection, scan)
-from . import components, dotnet, legacy, project, ui_language as ui, xnb
+from . import ai_service, components, dotnet, legacy, project, shared_translation, ui_language as ui, xnb
 from .backend import BACKEND, BackendError, create_backend, default
 from .project import Project
 from .text import DETAIL, readable, slug
@@ -68,8 +68,11 @@ def cmd_scan(a):
     outcome = detection.detect(folder)
     detection.print_summary(outcome, lambda m: _log("  " + m))
     _log()
-    if "RPG Maker MV/MZ" in outcome["framework_web"]:  # the generic rules would also choose names of files and commands
-        _log("RPG Maker games have their own procedure:  python -I smith.py auto \"%s\"" % folder)
+    # (for RPG Maker the generic rules would also choose names of files and commands)
+    own = "RPG Maker" if "RPG Maker MV/MZ" in outcome["framework_web"] else "TyranoScript" if \
+        detection.tyrano(outcome) else "Packed web" if outcome["packed"] else None
+    if own:
+        _log("%s games have their own procedure:  python -I smith.py auto \"%s\"" % (own, folder))
         return 1
     candidates, others = scan.scan_folder(folder, _log)
     scan.print_summary(candidates, others, _log, detail=a.detail)
@@ -82,7 +85,8 @@ def cmd_scan(a):
         name = automatic.name_for_folder(folder)
     _, web = automatic.game_supported(outcome)
     profile = scan.create_profile(name, folder, candidates, a.src_lang, a.a, a.backend or default(),
-                                     outcome["web_roots"] if web else (), engine=outcome.get("main_engine"),
+                                     [p for p in outcome["web_roots"] if "!/" not in p] if web else (),
+                                     engine=outcome.get("main_engine"),
                                      log=_log)
     if not profile["file"]:
         _log("\nNo file above threshold: profile not created.")
@@ -148,6 +152,9 @@ def cmd_translate(a):
         return 0 if automatic.xna_full(path, _log, network=True, backend=a.backend or profile_backend) else 2
     if _renpy_profile(path):
         return 0 if automatic.renpy_full(path, _log, network=True, backend=a.backend or profile_backend) else 2
+    for engine, full in (("godot", automatic.godot_complete), ("gettext", automatic.gettext_full)):
+        if _engine_profile(path, engine):
+            return 0 if full(path, _log, network=True, backend=a.backend or profile_backend) else 2
     with open(path, encoding="utf-8") as f:
         backend_name = a.backend or legacy.load(f).get("backend", "google")
     p = Project(path, _log, test=(backend_name == "fake"))
@@ -165,6 +172,9 @@ def cmd_apply(a):
         return 0 if automatic.xna_full(path, _log, network=False, backend="fake" if a.test else "google") else 2
     if _renpy_profile(path):
         return 0 if automatic.renpy_full(path, _log, network=False, backend="fake" if a.test else None) else 2
+    for engine, full in (("godot", automatic.godot_complete), ("gettext", automatic.gettext_full)):
+        if _engine_profile(path, engine):
+            return 0 if full(path, _log, network=False, backend="fake" if a.test else None) else 2
     return 0 if Project(path, _log, test=a.test).apply() else 2
 
 
@@ -202,10 +212,23 @@ def cmd_status(a):
     Project(path, _log).show_status(a.examples)
 
 
+ACCEPT_COST = "with the AI service: don't ask before spending (the amount to send is written anyway)"
+
+
+def _ask_cost(info, accepted=False):
+    """Before sending texts to the AI service, which charges the user (see ai_service.confirm)."""
+    if accepted:
+        return True
+    if not sys.stdin or not sys.stdin.isatty():
+        raise BackendError("The AI service charges your account: to start it without a question, add --accept-cost.")
+    _log("\n" + ai_service.question(info))
+    return input(ui.translate("Shall I proceed? (yes/no)") + " ").strip().lower() in ("y", "yes", "s", "si", "s\u00ec")
+
+
 def cmd_auto(a):
     path, completed, outcome = automatic.analyze_and_translate(
         a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force, regenerate=a.regenerate,
-        translate_anyway=a.translate_anyway, consent=a.modify_executables)
+        translate_anyway=a.translate_anyway, consent=a.modify_executables, shared=a.shared)
     if not path and outcome.get("experimental_possible"):
         _log("To try anyway: add --force")
     if not path and outcome.get("needs_consent"):
@@ -217,6 +240,16 @@ def cmd_auto(a):
             _log("For a machine translation anyway: add --translate-anyway")
         return 0  # the official language has been handled: not an error
     return 0 if completed else 2
+
+
+def cmd_export(a):
+    """The game's saved translations in a file for whoever has the same game (see shared_translation)."""
+    path = automatic.find_profile(a.folder) if os.path.isdir(a.folder) else _profile(a.folder)
+    if not path:
+        _log("ERROR: %s" % shared_translation.NOTHING_TO_EXPORT)
+        return 1
+    shared_translation.export(path, os.path.abspath(a.file), _log)
+    return 0
 
 
 def cmd_check(a):
@@ -262,7 +295,7 @@ def cmd_services(a):
         _log("%s: Reactivated. Please note: if the service continues to reject requests, persistent attempts may "
              "prolong the block." % NAMES.get(a.reset, a.reset))
         return 0
-    for service in ("google", "deepl", "mymemory"):
+    for service in ("google", "deepl", "mymemory", "ai"):
         l = Limiter(service, _log)
         _log("%-9s %s" % (NAMES[service] + ":", l.pause() or "available"))
         block = l.current_block()
@@ -389,7 +422,18 @@ def main(argv=None):
     s.add_argument("--modify-executables", "--modifica-eseguibili", dest="modify_executables", action="store_true",
                    help="allows you to modify the game's executables when needed to activate its official language "
                         "(with a backup; the consent remains valid for that game)")
+    s.add_argument("--accept-cost", dest="accept_cost", action="store_true", help=ACCEPT_COST)
+    s.add_argument("--shared", metavar="FILE",
+                   help="uses a translation of this game made by someone else (a .patchsmith file) before translating "
+                        "the rest")
     s.set_defaults(fn=cmd_auto)
+
+    s = sub.add_parser("export", aliases=["esporta"],
+                       help="puts a game's translation in a file for whoever has the same game (without the game's own "
+                            "texts)")
+    s.add_argument("folder", metavar="folder", help="game folder or profile name")
+    s.add_argument("file", metavar="file", help="file to write (.patchsmith)")
+    s.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("check", aliases=["controlla"],
                        help="post-game check: crash, new phrase translator, files re-installed by the game; "
@@ -400,10 +444,11 @@ def main(argv=None):
                    help="says what it would do, without fixing or writing anything")
     s.add_argument("--backend", choices=sorted(BACKEND), type=_backend_name,
                    help="translator for phrases left untranslated while you were playing (default: the game's)")
+    s.add_argument("--accept-cost", dest="accept_cost", action="store_true", help=ACCEPT_COST)
     s.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("services", aliases=["servizi"], help="status of the online translators (pauses after a block)")
-    s.add_argument("--reset", "--azzera", dest="reset", choices=["google", "deepl", "mymemory"],
+    s.add_argument("--reset", "--azzera", dest="reset", choices=["google", "deepl", "mymemory", "ai"],
                    help="reactivate a paused translator")
     s.set_defaults(fn=cmd_services)
 
@@ -469,6 +514,7 @@ def main(argv=None):
                        help="translates the missing texts and writes them into the game (with backup)")
     s.add_argument("profile", metavar="profile", help="profile name or path")
     s.add_argument("--backend", choices=sorted(BACKEND), type=_backend_name, help="replaces the profile backend")
+    s.add_argument("--accept-cost", dest="accept_cost", action="store_true", help=ACCEPT_COST)
     s.set_defaults(fn=cmd_translate)
 
     s = sub.add_parser("apply", aliases=["applica"], help="rewrites the saved translations into the game (no network)")
@@ -489,8 +535,12 @@ def main(argv=None):
 
     _translate_help(ap)
     a = ap.parse_args(argv)
+    ai_service.ASK = lambda info: _ask_cost(info, getattr(a, "accept_cost", False))
     try:
         return a.fn(a) or 0
+    except ai_service.Declined as e:
+        _log(str(e))
+        return 1
     except (adapter_unity.UnityError, adapter_unreal.UnrealError, adapter_xna.XnaError, components.ComponentError,
             dotnet.DotnetError, xnb.XnbError, BackendError, adapter_renpy.RenpyError,
             RuntimeError, ValueError) as e:

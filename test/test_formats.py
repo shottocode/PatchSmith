@@ -748,7 +748,8 @@ def test_unreal(base):
     reason = result[1]["outcome"].reason
     check("Unreal without .locres: not supported, with the reason, no profile left behind",
               result[0] is None and result[1]["outcome"].code == "NOT_SUPPORTED" and ".locres" in reason
-              and "can't translate yet" in reason and sorted(os.listdir(automatic.profiles_folder()) if os.path.isdir(
+              and "no texts that Unreal can translate" in reason
+              and sorted(os.listdir(automatic.profiles_folder()) if os.path.isdir(
                   automatic.profiles_folder()) else []) == profiles_before)
     mixed = os.path.join(base, "Unreal with broken pak")
     fake_unreal.create_game(mixed)

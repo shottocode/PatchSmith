@@ -1,0 +1,263 @@
+"""Test of the window's parts for the AI services (gui_ai.py) and for the user's glossary (gui_glossary.py).
+
+Usage: python -I test/test_gui_translators.py <empty_temp_folder>
+- the fields: visible only with "AI service (with your key)", one key and one model for each service, the address only
+  for "Other"; saved in the settings, never written in clear; everything fits in the window at its minimum size, in
+  English and in Italian;
+- "List models" and "Check" in the background; the question before spending: "Cancel" stops, "Start" translates;
+- the translation while playing: the AI service only with a choice of its own;
+- "Glossary…": add, change, leave as it is, remove, close with the question; used by the next "Analyze and translate".
+PatchSmith's window opens for a few seconds; no network (fake services), no real game.
+"""
+import json
+import os
+import sys
+import time
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
+
+import tkinter as tk  # noqa: E402
+
+import fake_web_game  # noqa: E402
+from test_ai_service import KEY, Network, Response  # noqa: E402
+from patchsmith import (ai_service, auto as automatic, glossary, gui, ollama, outcome, project,  # noqa: E402
+                        theme, ui_language as ui, xunity_service)
+
+OUTCOMES = []
+WINDOWS = []  # (title, text, buttons)
+ANSWERS = []  # to the next questions (None: closed)
+
+
+def check(name, condition):
+    OUTCOMES.append((name, bool(condition)))
+    print(("OK    " if condition else "ERROR ") + "  " + name)
+
+
+def _choose(_g, _c, title, text, buttons, kind="info"):
+    WINDOWS.append((title, text, list(buttons)))
+    print("WINDOW:", title, "|", " ".join(text.split())[:140], "|", [b for b, _ in buttons])
+    return ANSWERS.pop(0) if ANSWERS else None
+
+
+def _inform(_g, _c, title, text):
+    WINDOWS.append((title, text, []))
+    print("NOTICE:", title, "|", " ".join(text.split())[:140])
+
+
+def until(root, condition, seconds=30):
+    start = time.time()
+    while not condition() and time.time() - start < seconds:
+        root.update()
+        time.sleep(0.02)
+    for _ in range(5):
+        root.update()
+        time.sleep(0.02)
+    return condition()
+
+
+def fits(root):
+    """Every visible widget is inside the window, at its minimum size."""
+    root.geometry("%dx%d" % root.minsize())
+    for _ in range(5):
+        root.update()
+        time.sleep(0.02)
+    outside, right = [], root.winfo_rootx() + root.winfo_width()
+
+    def visit(w):
+        if w.winfo_viewable() and w.winfo_class() in ("TButton", "TCombobox", "TEntry", "TLabel"):
+            # (a widget without the room it asks for is cut)
+            if w.winfo_rootx() + w.winfo_width() > right or w.winfo_width() < min(w.winfo_reqwidth(), 700) - 1 \
+                    and w.winfo_class() in ("TButton", "TCombobox"):
+                outside.append("%s %s" % (w, w.cget("text") if "text" in w.keys() else ""))
+        for child in w.winfo_children():
+            if child.winfo_toplevel() == root:
+                visit(child)
+    visit(root)
+    return outside
+
+
+def main(base):
+    base = os.path.abspath(base)
+    if os.path.exists(base) and os.listdir(base):
+        raise SystemExit("The test folder must be empty: %s" % base)
+    os.makedirs(base, exist_ok=True)
+    project.PROJECT_FOLDER = project.DATA_ROOT = os.path.join(base, "patchsmith")  # never the user's data
+    os.makedirs(project.DATA_ROOT)
+    ollama.folder = lambda: os.path.join(base, "ollama")  # no local translator
+    theme.choose, theme.ask = _choose, lambda *_a: False
+    theme.inform = theme.warn = theme.error = _inform
+    gui.SETTINGS = None
+    gui.App._initial_check = lambda self: None
+    network = Network()
+
+    def opener(req, timeout):
+        if req.data is None:
+            network.requests.append((req, None))
+            return Response(json.dumps({"data": [{"id": "small-1"}, {"id": "big-2"}]}).encode())
+        return network(req, timeout)
+    ai_service._opener = opener
+    game = os.path.join(base, "Fake Game")
+    fake_web_game.create(game)
+
+    root = tk.Tk()
+    app = gui.App(root)
+    try:
+        # --- 1. the fields
+        app.ui_lang = ui.set_("en")
+        app._change_ui("en")
+        check("fields of the AI services hidden with the other translators", not app.ai.frame.winfo_ismapped())
+        app.translator.set(gui.TRANSLATORS["ai"])
+        app._change_translator(just_chosen=True)
+        root.update()
+        check("shown with the AI service, with the explanation once", app.ai.frame.winfo_ismapped()
+              and "charge" in WINDOWS[-1][1])
+        check("the key is not readable on the screen", app.ai.key_entry.cget("show") == "•")
+
+        def service(code):
+            app.ai.service_name.set(ui.translate(ai_service.SERVICES[code]["label"]))
+            app.ai._change_service()
+            root.update()
+        app.ai.key.set(" %s " % KEY)
+        app.ai.model.set("small-1")
+        service("mistral")
+        check("another service: its own key and model", app.ai.key.get() == "" and app.ai.model.get() == "")
+        check("no address for the services of the list", not app.ai.address_entry.winfo_ismapped())
+        service("other")
+        check("'Other': the address can be written", app.ai.address_entry.winfo_ismapped())
+        for language in ("en", "it"):
+            app._change_ui(language)
+            check("everything fits at the minimum size (%s): %r" % (language, fits(root)), not fits(root))
+        app._change_ui("en")
+        service("openai")
+        app.ai.model.set("typed")
+        app._change_ui("it")
+        app._change_ui("en")
+        check("what is typed stays when the language of the window changes", app.ai.model.get() == "typed")
+        app.ai.model.set("small-1")
+        check("back to the first one: key and model still there", (app.ai.key.get(), app.ai.model.get()) == (
+            KEY, "small-1"))
+        app._save_settings()
+        with open(project.data_folder("settings.json"), encoding="utf-8") as f:
+            saved = json.load(f)
+        check("saved in the settings, and read by the translator", saved["backend"] == "ai"
+              and saved["ai_keys"] == {"openai": KEY} and ai_service.create(None).model == "small-1")
+
+        # --- 2. models and check
+        app.ai.list_models()
+        check("the button waits", app.ai.btn_models.instate(["disabled"]))
+        until(root, lambda: app.ai.btn_models.instate(["!disabled"]))
+        check("models from the service in the menu", list(app.ai.model_choice.cget("values")) == ["big-2", "small-1"]
+              and "2 models" in WINDOWS[-1][1])
+        app.ai.check()
+        until(root, lambda: app.ai.btn_check.instate(["!disabled"]))
+        check("Check: %s" % WINDOWS[-1][1], "Inizia gioco" in WINDOWS[-1][1])
+
+        # --- 3. Analyze and translate: the question before spending
+        app.folder.set(game)
+        app.src_lang.set(next(k for k, v in app._labels.items() if v.endswith("(en)")))
+        app.a.set(next(k for k, v in app._labels.items() if v.endswith("(it)")))
+
+        def translate(answer):
+            ANSWERS[:] = [answer]
+            before = len(network.requests)
+            del WINDOWS[:]
+            app._translate()
+            until(root, lambda: not app._busy(), 60)
+            return len(network.requests) - before
+        spent = translate(None)
+        question = next((w for w in WINDOWS if "AI service" in w[0]), ("", "", []))
+        check("the question, with the amount: %s" % " ".join(question[1].split())[:90],
+              "characters" in question[1] and "charges" in question[1])
+        check("'Cancel': nothing sent (%d requests)" % spent, not spent)
+        spent = translate(True)
+        path = automatic.find_profile(game)
+        profile = automatic._read_profile(path)
+        memory = project.Project(path, print).memory
+        check("'Start': translated (%d requests, %d texts)" % (spent, len(memory)), spent and len(memory) > 10
+              and profile["backend"] == "ai")
+
+        # --- 4. the translation while playing (as at the end of a Unity game)
+        calls = []
+        real_live, real_set = automatic.live_translation, automatic.set_live
+        automatic.live_translation = lambda _f: (dict(profile, engine="unity"), True)
+        automatic.set_live = lambda folder, enable, log=print, ai=None: calls.append((enable, ai))
+        try:
+            results = []
+            for answer in ("ai", "service", "none", None):
+                ANSWERS[:] = [answer]
+                e = types.SimpleNamespace(live="online", extra={})
+                app._ask_live(e)
+                results.append(e.live)
+        finally:
+            automatic.live_translation, automatic.set_live = real_live, real_set
+        check("while playing: AI service, without it, no one, closed (%r, %r)" % (results, calls),
+              results == ["ai", "online", "none", "online"] and calls == [(True, True), (False, False)]
+              and ai_service.grouped(xunity_service.MAX_AI_CHARS) in WINDOWS[-1][1])
+        check("the outcome says who translates the new phrases", outcome.LIVE["ai"])
+
+        # --- 5. the glossary
+        os.makedirs(os.path.join(base, "Empty"))
+        app.folder.set(os.path.join(base, "Empty"))
+        check("glossary without a translated game: explained", app._glossary() is None
+              and "Analyze and translate" in WINDOWS[-1][1])
+        app.folder.set(game)
+        window = app._glossary()
+        root.update()
+        check("nothing filled in by itself", window and not window.terms and not window.tree.get_children())
+        window.term.set("lantern")
+        check("without a translation: not added", not window.add() and window.note.get())
+        window.translation.set("  lampada  a olio ")
+        window.add()
+        window.term.set("Lantern Keeper")
+        window.leave()
+        window.term.set("mill")
+        window.translation.set("mulino")
+        window.add()
+        window.tree.selection_set([i for i, t in window._lines.items() if t == "mill"])
+        window._select()
+        check("a chosen term can be changed", window.translation.get() == "mulino")
+        window.remove()
+        check("added, left as it is, removed (%r)" % window.terms, window.terms == {
+            "lantern": "lampada a olio", "Lantern Keeper": "Lantern Keeper"})
+        window.term.set("x" * 200)
+        window.translation.set("y")
+        check("not a whole sentence", not window.add())
+        window.term.set("")
+        window.translation.set("")
+        ANSWERS[:] = [None]
+        check("close with changes: it asks, 'Cancel' goes back", not window.close() and not window.is_closed)
+        window.save()
+        check("saved next to the translations", window.is_closed
+              and glossary.read(glossary.path(profile)) == window.terms)
+        spent = translate(True)
+        sent = [t for c in network.contents()[-spent:] for t in c["texts"].values()] if spent else []
+        check("next translation: only the sentences with that term (%r)" % sent,
+              sent and all("antern" in t for t in sent))
+        window = app._glossary()
+        check("opened again: the terms are there", len(window.tree.get_children()) == 2)
+        check("closed without changes: no question", window.close())
+        leaks = []
+        for folder, _dirs, files in os.walk(base):
+            for name in files:
+                with open(os.path.join(folder, name), "rb") as f:
+                    if name != "settings.json" and KEY.encode() in f.read():
+                        leaks.append(name)
+        check("the key is only in the settings (%r)" % leaks, not leaks)
+    finally:
+        ui.set_("en")
+        root.destroy()
+
+    passed = sum(e for _, e in OUTCOMES)
+    print("\nRESULT: %d/%d checks passed" % (passed, len(OUTCOMES)))
+    return 0 if passed == len(OUTCOMES) else 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print(__doc__)
+        sys.exit(2)
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main(sys.argv[1]))

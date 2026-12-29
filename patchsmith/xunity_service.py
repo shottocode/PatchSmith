@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import shared_file, interruption, language, legacy
+from . import ai_service, shared_file, shared_translation, interruption, language, legacy
 from .backend import BackendError, _unchanged, translation_problems
 from .project import Project, _to_translate, data_folder, capitalize_like
 from .text import reassemble_lines, restore_placeholders
@@ -50,13 +50,14 @@ GAME_CHECK = 3.0  # seconds between one check of the game's process and the next
 MAX_WAIT = 60.0  # seconds: XUnity waits at most 150 s for an answer, the online translators sometimes longer
 MAX_STARTUP = 140.0  # seconds of waiting for translators that are starting, then the line is postponed
 MAX_CLOSING = 180.0  # seconds: on closing, a translation in progress (even with the online waits) finishes first
+MAX_AI_CHARS = 500_000  # characters (instructions included) sent at most to the AI service in one game session
 MAX_JOURNAL = 2_000_000  # bytes: then the journal becomes <name>.richieste.jsonl.1 and a new one is started
 # outcomes in the journal: translated (and saved in the translation memory); fallback answer (not in the translation
 # memory); original because rejected by all translators; original because the online translators ask to wait too
 # long; no translator reachable (500); game closing (503)
 JOURNAL_OUTCOMES = ("ok", "relaxed", "rejected", "deferred", "error", "interrupted")
 NAMES = {"local": "local translator", "google": "Google", "deepl": "DeepL", "mymemory": "MyMemory",
-        "fake": "test translator"}
+        "ai": "AI service", "fake": "test translator"}
 _XUNITY = re.compile(r"\{\{[^{}]*\}\}")  # XUnity's placeholders ({{A}}): they must all come back
 # problems (backend.translation_problems) saying that the answer is not a translation in the target language
 _UNTRANSLATED = {"empty", "wrong script", "letters from another language", "not translated", "model refusal"}
@@ -155,13 +156,25 @@ def _chosen_online(profile):
     return selected
 
 
+def ai_allowed(profile):
+    """True if the new sentences of this game can go to the AI service: it is the translator chosen for the game (the
+    one in the interface is not enough: it costs money) and the user said yes for the translation while playing, with
+    the service chosen now (profile["live_ai"]: its address; a yes for a program on this PC is not one for a service
+    that charges)."""
+    return profile.get("backend") == "ai" and bool(profile.get("live_ai")) and \
+        profile["live_ai"] == ai_service.address()
+
+
 def expected_translators(profile):
     """The translators the service would use now, in order: 'local' if it is installed, the chosen online translator
-    (DeepL only with the key) if it is not paused, 'google' if it is not paused. Empty list: none."""
+    (DeepL only with the key) if it is not paused, 'google' if it is not paused. Empty list: none. The AI service only
+    if the user allowed it for this game (ai_allowed): then it comes first, instead of the local one."""
     from . import ollama
     from .backend import credentials
     from .limiter import Limiter
     names = []
+    if ai_allowed(profile) and ai_service.usable():  # the one chosen for this game: the graphics card stays free
+        return ["ai"] + (["google"] if Limiter("google", log=None).pause() is None else [])
     try:
         if ollama.state() == "ready":
             names.append("local")
@@ -194,6 +207,8 @@ def create_translator(name, log=print):
     if hasattr(translator, "WAITS"):  # DeepL: even when it asks to wait (Retry-After) it retries soon, only
         translator.WAITS = (5,)  # once, then it moves on to the next translator
         translator.LONGEST_WAIT = 5.0
+    if name == "ai":  # the user already said yes for this game (ai_allowed), up to an amount for each session
+        translator.allowed, translator.session_limit = True, None if translator.free else MAX_AI_CHARS
     return translator
 
 
@@ -216,7 +231,7 @@ class _NoClose:
         self._backend = backend
 
     def __getattr__(self, name):
-        if name in ("close", "estimate", "requests", "pause"):
+        if name in ("close", "estimate", "requests", "pause", "confirm"):
             raise AttributeError(name)
         return getattr(self._backend, name)
 
@@ -386,6 +401,10 @@ class Service:
         if isinstance(already, str) and already:  # already translated: without waiting for the translators
             self.record(text, src_lang, a, "ok", "memory", response=already)
             return 200, already
+        already = self._received(text)
+        if already:
+            self.record(text, src_lang, a, "ok", "shared", response=already)
+            return 200, already
         if self._part_of_translation(text):
             self.record(text, src_lang, a, "ok", "already_translated", response=text)
             return 200, text
@@ -400,6 +419,18 @@ class Service:
                 self.record(text, src_lang, a, "ok", "memory", response=already)
                 return 200, already
             return self._translate(text, src_lang, a)
+
+    def _received(self, text):
+        """The translation of a text met now in a shared translation used for this game, or None: it works without any
+        translator, too."""
+        if not shared_translation.present(self.project):  # (without waiting for the translation in progress)
+            return None
+        try:
+            with self._lock:
+                return shared_translation.translation_while_playing(self.project, text)
+        except (OSError, ValueError, KeyError) as e:
+            self.log("  ! shared translation not read (%s: %s)" % (type(e).__name__, e))
+            return None
 
     def _part_of_translation(self, text):
         """True if the text is (a piece of) a translation already made: the game already shows the Italian (e.g. the
@@ -430,6 +461,11 @@ class Service:
             already = memory.get(t)
             if isinstance(already, str) and already:
                 self.record(t, src_lang, a, "ok", "memory", response=already)
+                translations[t] = already
+                continue
+            already = self._received(t)
+            if already:
+                self.record(t, src_lang, a, "ok", "shared", response=already)
                 translations[t] = already
             elif self._part_of_translation(t):
                 self.record(t, src_lang, a, "ok", "already_translated", response=t)

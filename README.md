@@ -1,10 +1,10 @@
-# PatchSmith (v0.4.0)
+# PatchSmith (v0.5.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.4.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.4.0/PatchSmith-0.4.0-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.5.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.5.0/PatchSmith-0.5.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -20,13 +20,15 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 ## Download and start
 
-1. Download [`PatchSmith-0.4.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.4.0/PatchSmith-0.4.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.5.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.5.0/PatchSmith-0.5.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
-3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed with **Steam games…**.
+3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
 5. Start the game.
 
-**Restore originals** puts back the original files, byte for byte; your translations stay saved, so **Analyze and translate** brings them back in a moment. **Fix translations…** lists every translated line, with the ones worth checking (left untranslated, too long, suspicious), and writes your corrections into the game. **Create report** makes a zip to send to whoever helps you (without your DeepL key or email).
+**Restore originals** puts back the original files, byte for byte; your translations stay saved, so **Analyze and translate** brings them back in a moment. **Fix translations…** lists every translated line, with the ones worth checking (left untranslated, too long, suspicious), and writes your corrections into the game. **Glossary…** is where you write how you want the terms of a game translated (for example "Slime" = "Melma" in Italian), or that they stay as they are. **Create report** makes a zip to send to whoever helps you (without your keys or your email).
+
+**Shared translation…** puts the translation of a game in one small file for whoever has the same game, or uses a file that someone gave you. The file has no game files and none of the game's original texts: PatchSmith recognizes them from a fingerprint, checks every translation before using it, and translates what the file doesn't have.
 
 **To update**, press **Update** when PatchSmith tells you that a newer version is out: it downloads the zip from this page, checks that it is the published one, closes and opens again updated. Your translations and settings stay, and if something goes wrong the version you have stays. (From 0.2.0 and 0.1.0, extract the new zip over the old folder: the result is the same.) To know about new versions, once a day PatchSmith asks GitHub for the number of the latest release, without sending anything about you or your games; nothing is downloaded until you press the button. **Don't check again** turns it off.
 
@@ -42,17 +44,21 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | Unity with Unity Localization (also IL2CPP) | **Supported**: translates the string tables inside their bundles, even with a checksummed or binary catalog. Tested on SWORN and Big Dig |
 | Unreal Engine 4 (unencrypted paks) | **Supported**: translated `.locres` files in a new patch pak; the game's paks are not touched. Tested on Dungeon Defenders: Awakened |
 | GameMaker with external localization files | **Supported**: line files, per-language JSON dictionaries, CSV tables. Tested on Dokimon, Forager, Another Door, Megaloot |
-| GameMaker with the texts in its code (`data.win`) | **Supported (new)** if the game is compiled for the virtual machine (VM): only the texts that surely appear on the screen are translated, with a backup of the file. The others stay in the original language, because the game may use them to work |
+| GameMaker with the texts in its code (`data.win`) | **Supported** if the game is compiled for the virtual machine (VM): only the texts that surely appear on the screen are translated, with a backup of the file. The others stay in the original language, because the game may use them to work |
 | XNA / FNA / MonoGame with localized .NET resources | **Supported**: adds translated satellite assemblies. Tested on Rogue Legacy |
-| Godot 4 | **Supported** (4.0-4.8, data pack in a `.pck` or inside the executable) without touching the game's files (`override.cfg` and a small script), with translation tables or, **new**, without them: the texts are read from the game's scenes and scripts. Tested on You Know The Drill, Digseum |
+| Godot 3 and 4 | **Supported** (4.0-4.8 and, **new**, 3.0-3.6), data pack in a `.pck` or inside the executable, without touching the game's files (`override.cfg` and a small script). With translation tables (**new**: also `.po` and `.mo` files) or without them: the texts are read from the game's scenes and scripts. Tested on You Know The Drill, Digseum (both Godot 4) |
 | Electron / NW.js / HTML5 | **Supported**: JSON data and menus. Tested on Sudoku Mansion |
+| Web games packed in one archive (`app.asar`, `package.nw`, or inside the NW.js program) | **Supported (new)**: like the other web games and RPG Maker MV/MZ, without unpacking them. If the game checks its archive or its program is signed, PatchSmith says so and changes nothing |
 | Web games with encrypted files (e.g. GemShell) | **Translated while you play**, when the game has a readable `preload.js`. The encrypted file is never opened. Tested on Now That's a Big Dragon |
-| RPG Maker MV and MZ | **Supported (new)**: dialogues, choices, menus, items and skills, in the game's data files. Scripts, plugin commands and the names that plugins look up stay as they are |
-| Ren'Py 6.18 or newer | **Supported (new)**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
-| Unity IL2CPP (64-bit) without Unity Localization | **Supported (new)**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). Not yet for Unity 6.5.1 and later: BepInEx 6 cannot read their IL2CPP metadata (version 107), PatchSmith says so without installing |
-| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported (new)**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
-| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker compiled with YYC without text files, Godot 3, older RPG Makers (XP, VX, VX Ace, 2000, 2003), KiriKiri, Wolf | Detected, not supported yet |
-| Web games packed in one archive (`app.asar`, `package.nw`), TyranoScript / TyranoBuilder | Detected, not supported yet: PatchSmith says why and changes nothing |
+| RPG Maker MV and MZ | **Supported**: dialogues, choices, menus, items and skills, in the game's data files; **new**: also the texts shown by the plugins. Scripts and the names that plugins look up stay as they are |
+| RPG Maker XP, VX and VX Ace | **Supported (new)**: dialogues, choices, menus, items and skills, in the game's data files. Scripts, except the engine's own words for the menus, stay as they are. Games packed in an encrypted archive (`.rgssad`, `.rgss2a`, `.rgss3a`) are not opened |
+| TyranoScript / TyranoBuilder / TyranoStudio | **Supported (new)**: sentences, names, choices and buttons of the scenario files (`.ks`). Texts written in the game's scripts stay as they are |
+| Ren'Py 6.18 or newer | **Supported**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
+| Games with gettext catalogues (`.mo`, `.po`) | **Supported (new)**: PatchSmith adds a catalogue for the new language and also puts it in the place of the original one, with a backup |
+| Unity IL2CPP (64-bit) without Unity Localization | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |
+| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
+| Unreal Engine without `.locres` files | **Supported (new)**: PatchSmith reads the texts from the game's data and adds the translation in a new patch pak. Those that Unreal itself cannot translate stay in the original language |
+| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker compiled with YYC without text files, RPG Maker 2000 and 2003, KiriKiri, Wolf | Detected, not supported yet |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |
 
 Machine translation has no context: expect machine-translation quality.
@@ -63,12 +69,13 @@ Machine translation has no context: expect machine-translation quality.
 |---|---|---|
 | **Local translator** (default, recommended) | A one-time install, on your confirmation: Ollama and a Google TranslateGemma model (4B: 3.3 GB, 12B: 8.1 GB). Best with a graphics card: tested with NVIDIA; AMD and Intel cards should work too, but have not been tested yet. It runs on your PC and works offline | **None** |
 | **DeepL** | Your free "DeepL API Free" key (deepl.com/pro-api); **Check** tests it right away | 500,000 characters a month |
+| **AI service** | Your key of OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Mistral, OpenRouter or another OpenAI-compatible service; no key for LM Studio on your PC. Choose the model with **List models**; **Check** tests it | **It is not free:** the service charges your account. PatchSmith tells you how much it is going to send and starts only after your yes |
 | **MyMemory** | Nothing; your email (optional) raises the limit | 5,000 characters a day, 50,000 with an email |
 | **Google free (unofficial)** | Nothing | Not stated: Google often blocks these requests. PatchSmith then pauses, keeps what it has translated and resumes from there with another translator |
 
 ## Safety
 
-- Every file PatchSmith changes is backed up first; **Restore originals** puts back identical files and removes everything it added (files you edited by hand are kept). Where it can, PatchSmith only *adds* files and leaves the game's own files untouched.
+- Every file PatchSmith changes is backed up first (of a web game's packed archive, only the part that will change); **Restore originals** puts back identical files and removes everything it added (files you edited by hand are kept). Where it can, PatchSmith only *adds* files and leaves the game's own files untouched.
 - Before starting it checks that the game is closed, that the folder is writable, that there is enough disk space and that the translator is ready.
 - After you play, it looks at what happened (crashes, files restored by a game update, letters the game's fonts cannot draw) and fixes what it can fix safely.
 - Letters the game's fonts lack are replaced with the closest ones, and labels that would not fit are asked shorter from the local translator.
@@ -86,14 +93,14 @@ The zip of each release is built by GitHub Actions ([.github/workflows/release.y
 
 ## Contact
 
-- **Problems or suggestions:** open an [issue](https://github.com/shottocode/PatchSmith/issues), in English or Italian. Attach the **Create report** zip: it does not contain your DeepL key or email.
+- **Problems or suggestions:** open an [issue](https://github.com/shottocode/PatchSmith/issues), in English or Italian. Attach the **Create report** zip: it does not contain your keys (DeepL, AI services) or your email.
 - **Questions and ideas:** [Discussions](https://github.com/shottocode/PatchSmith/discussions).
 - **Security problems:** privately, with [Report a vulnerability](https://github.com/shottocode/PatchSmith/security/advisories/new).
 - **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md). The code and the saved data are in English.
 
 ## Legal notes
 
-- Do not publish the game's files or PatchSmith's translation memory (`memory/*.json`): next to each translation it holds the game's original text, so sharing it needs the permission of whoever owns the game.
+- Do not publish the game's files or PatchSmith's translation memory (`memory/*.json`): next to each translation it holds the game's original text, so sharing it needs the permission of whoever owns the game. The files made with **Shared translation…** do not hold those texts.
 - Do not use it on online games or games with anti-cheat.
 - The free Google endpoint is not an official service.
 - The TranslateGemma models belong to Google and are used under the Gemma Terms of Use (ai.google.dev/gemma/terms), accepted when you download them.

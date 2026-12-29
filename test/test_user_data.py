@@ -35,12 +35,13 @@ sys.path.insert(0, sys.argv[1])
 from patchsmith import (adapter_unity, auto as automatic, backend, components,
                         configurator, gui, limiter,
                         official_language, ollama, project,
-                        detection)
+                        detection, shared_translation)
 profile = {"name": "gioco", "target_language": "it"}
 print(json.dumps({
     "data": {
         "profiles": automatic.profiles_folder(),
         "memory": project.memory_path(profile),
+        "received": shared_translation.paths(profile)[0],
         "shared": project.shared_path("en", "it"),
         "unity_memory": adapter_unity._memory_folder("gioco"),
         "settings": gui._settings(),

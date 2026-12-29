@@ -11,9 +11,9 @@ EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader"
                     "steam_settings", "steamsettings", "smartsteamemu", "steamemu", "ali213"}
 MAX_JSON_SIZE = 64 * 1024 * 1024
 OTHER_FORMATS = {
-    ".csv": "CSV", ".tsv": "CSV", ".po": "gettext PO", ".pot": "gettext PO", ".xml": "XML",
+    ".csv": "CSV", ".tsv": "CSV", ".po": "gettext", ".pot": "gettext", ".xml": "XML",
     ".yaml": "YAML", ".yml": "YAML", ".txt": "text", ".rpy": "Ren'Py", ".locres": "Unreal locres",
-    ".ks": "KiriKiri/Tyrano", ".csv.import": None, ".translation": "Godot", ".mo": "gettext MO",
+    ".ks": "KiriKiri/Tyrano", ".csv.import": None, ".translation": "Godot", ".mo": "gettext",
 }
 CHARS_THRESHOLD = 500
 STRINGS_THRESHOLD = 10
@@ -174,8 +174,6 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
     """
     file, excluded = [], []
     for index in web_roots:
-        if "!/" in index:  # inside an .asar archive: not supported yet
-            continue
         file.append({"path": index, "format": "web-ui"})
     for c in candidates:
         if not above_threshold(c):
@@ -234,7 +232,7 @@ def print_summary(candidates, others, log=print, detail=None):
             log("  ... and %d more files (%d included in the profile)" % (
                 len(candidates) - 15, sum(1 for c in candidates[15:] if above_threshold(c))))
     for fmt, items in sorted(others.items()):
-        log("Other text files (%s, not yet supported): %d, for example, %s" % (fmt, len(items), items[0]))
+        log("Other text files (%s, not read here): %d, for example, %s" % (fmt, len(items), items[0]))
     if detail:
         for c in candidates:
             if c["path"] != detail:

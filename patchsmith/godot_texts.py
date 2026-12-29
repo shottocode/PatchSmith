@@ -1,4 +1,4 @@
-"""The texts of Godot 4 games without translation tables: they are written in the scripts and in the scenes.
+"""The texts of Godot games without translation tables: they are written in the scripts and in the scenes.
 
 Godot looks up every text it is about to show in the tables of the current language, also when the game has none
 (Label, Button, RichTextLabel... call tr() on their own text). So the game's files are only read, here, to know its
@@ -12,13 +12,15 @@ the engine asks for one of them:
   translates it too.
 Since only what is shown is looked up, a word taken by mistake from the code (the name of an animation) changes
 nothing in the game.
+This is Godot 4; for what is different in Godot 3 see godot3, that has its own script.
 """
 import json
 import os
 import re
 import struct
 
-from .adapter_godot import SEEN, GodotError, _DAMAGED, _Reader, _uncompressed, _zstd
+from . import godot3
+from .adapter_godot import SEEN, Encrypted, GodotError, _DAMAGED, _Reader, _uncompressed, _zstd
 
 MAX_SEEN = 3000
 
@@ -42,9 +44,9 @@ class Name(str):
 class _Values(_Reader):
     """Reads any value of a resource; what is not a text, a number or a list becomes None."""
 
-    def __init__(self, data, o, names, real):
+    def __init__(self, data, o, names, real, fmt=3):
         super().__init__(data, o)
-        self.names, self.real, self.depth = names, real, 0
+        self.names, self.real, self.fmt, self.depth = names, real, fmt, 0
 
     def name_of(self):
         return self.name(self.names)
@@ -81,7 +83,7 @@ class _Values(_Reader):
             return Name(self.read_string())
         elif kind == 22:  # NodePath: names and subnames
             count, sub = struct.unpack("<HH", self.take(4))
-            for _ in range(count + (sub & 0x7FFF)):
+            for _ in range(count + (sub & 0x7FFF) + (self.fmt < 3)):  # (3.0 writes one more)
                 self.name_of()
         elif kind == 24:  # another resource
             what = self.u32()
@@ -124,7 +126,7 @@ class _Values(_Reader):
 
 
 def resources(data):
-    """[(type, [(property, value)])] of all the resources written in a binary file of Godot 4."""
+    """[(type, [(property, value)])] of all the resources written in a binary file of Godot."""
     if data[:4] == b"RSCC":
         data, start = _uncompressed(data), 0
     elif data[:4] == b"RSRC":
@@ -135,7 +137,8 @@ def resources(data):
     if r.u32():
         raise GodotError("big-endian resource: not supported")
     real64 = r.u32()
-    r.take(4 * 3)
+    r.take(4 * 2)
+    fmt = r.u32()
     r.read_string()
     r.u64()
     flags = r.u32()
@@ -152,7 +155,7 @@ def resources(data):
     internal = [(r.read_string(), r.u64()) for _ in range(r.u32())]
     output = []
     for _path, position in internal:
-        v = _Values(data, position, names, 8 if real64 or flags & 4 else 4)
+        v = _Values(data, position, names, 8 if real64 or flags & 4 else 4, fmt)
         kind = v.read_string()
         output.append((kind, [(v.name_of(), v.variant()) for _ in range(v.u32())]))
     return output
@@ -259,14 +262,16 @@ def _constant(r):
     raise GodotError("unexpected constant %d" % kind)
 
 
-def tokens_of_binary(data):
-    """The tokens of a compiled script (.gdc). The signs that are not needed are "op" with an empty value."""
+def tokens_of_binary(data, minor=0):
+    """The tokens of a compiled script (.gdc). The signs that are not needed are "op" with an empty value. minor: for
+    the scripts of Godot 3, its version (3.x)."""
     if data[:4] != b"GDSC":
         raise GodotError("it's not a script")
-    version, size = struct.unpack("<2I", data[4:12])
-    body = _zstd(data[12:]) if size else data[12:]
     try:
-        return _binary_tokens(body, version)
+        version, size = struct.unpack("<2I", data[4:12])
+        if version < 100:
+            return godot3.binary_tokens(data, minor)
+        return _binary_tokens(_zstd(data[12:]) if size else data[12:], version)
     except (struct.error, IndexError, UnicodeDecodeError):
         raise GodotError(_DAMAGED) from None
 
@@ -323,7 +328,13 @@ _HIDDEN_CALL_WORDS = set("""print prints printt printraw print_debug print_rich 
     change_scene_to_file is_class compile search begins_with ends_with trim_prefix trim_suffix get_slice split
     Callable StringName NodePath Color create_item_shape get_environment has_environment instantiate
     @export_range @export_group @export_subgroup @export_category @export_enum @export_file @export_dir @export_flags
-    @export_node_path @icon @warning_ignore @rpc""".split())
+    @export_node_path @icon @warning_ignore @rpc
+    export yield funcref instance change_scene plus_file call_group load_interactive interpolate_property
+    interpolate_method interpolate_callback interpolate_deferred_callback follow_property follow_method
+    targeting_property set_shader_param get_shader_param get_color get_constant get_font get_icon get_stylebox
+    has_font has_icon add_color_override add_constant_override add_font_override add_icon_override
+    add_stylebox_override add_user_signal rpc rpc_id rpc_unreliable rset rset_id get_signal_connection_list
+    base64_to_variant get_environment set_window_title""".split())
 # (whatever is inside these is hidden too: print("Found %s" % describe("the key")))
 _HIDDEN_ALL = {"print", "prints", "printt", "printraw", "print_debug", "print_rich", "printerr", "push_error",
                "push_warning", "assert"}
@@ -457,10 +468,12 @@ def _first(tokens, start, i):
 
 
 # what puts a text on the screen: properties and functions of the engine's controls
-_SHOWING = {"text", "tooltip_text", "placeholder_text", "dialog_text", "title"}
+_SHOWING = {"text", "tooltip_text", "placeholder_text", "dialog_text", "title", "bbcode_text", "hint_tooltip",
+            "window_title"}
 _SHOWING_CALLS = {"set_text", "add_text", "append_text", "parse_bbcode", "add_item", "add_icon_item", "add_check_item",
                   "add_radio_check_item", "add_submenu_item", "add_separator", "set_item_text", "add_tab",
-                  "set_tab_title", "set_title", "set_tooltip_text", "set_placeholder", "tr", "atr"}
+                  "set_tab_title", "set_title", "set_tooltip_text", "set_placeholder", "tr", "atr", "set_bbcode",
+                  "append_bbcode", "set_tooltip"}
 _NOT_VARIABLES = {"if", "else", "and", "or", "not", "in", "is", "as", "true", "false", "null", "self", "await", "super"}
 
 
@@ -611,6 +624,8 @@ def _file_texts(name, data, names=frozenset()):
 def texts_of(pck, log=None):
     """The texts of the game, as templates, each one once; those of the add-ons only if they are in scenes. Files that
     can't be read are left out (GodotError if none can: encrypted scripts)."""
+    if any(n.lower().endswith(".gde") for n in pck.file):  # (Godot 3; in Godot 4 the file itself says it)
+        raise Encrypted("the game's scripts are encrypted")
     texts, names, problem, read = {}, set(), None, 0
     # the scripts first: they say which properties of the scenes hold a text
     for name in sorted(pck.file, key=lambda n: (not n.lower().endswith((".gd", ".gdc")), n)):
@@ -622,7 +637,7 @@ def texts_of(pck, log=None):
         try:
             data = pck.read_file(name)
             if low.endswith((".gd", ".gdc")):
-                tokens = tokens_of_binary(data) if low.endswith(".gdc") else \
+                tokens = tokens_of_binary(data, pck.minor) if low.endswith(".gdc") else \
                     tokens_of_source(data.decode("utf-8", "replace"))
                 texts[name] = [t for t in script_texts(tokens) if shown(t)]
                 names |= shown_names(tokens)

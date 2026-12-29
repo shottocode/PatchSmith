@@ -22,7 +22,7 @@ import os
 import random
 import re
 
-from . import adapter_gamemaker, adapter_unity, shared_file, language, legacy
+from . import adapter_gamemaker, adapter_unity, shared_file, shared_translation, language, legacy
 from .backend import _numbers, _numbers_in_words, _unchanged, numbers_difference
 from .project import Project, memory_path, entry_problems, protected_pattern
 from .text import protect
@@ -30,7 +30,8 @@ from .text import protect
 # (key, label) of the window's filters, in menu order
 FILTERS = (("all", "All"), ("remaining", "Left untranslated"), ("long", "Too long"),
           ("game", "Not written to the game"), ("placeholders", "Using numbers or placeholders"),
-          ("language", "In another language"), ("suspicious", "Suspicious"), ("by_hand", "Fixed by hand"))
+          ("language", "In another language"), ("suspicious", "Suspicious"), ("by_hand", "Fixed by hand"),
+          ("shared", "From a shared translation"))
 FILTER_NAMES = dict(FILTERS)
 # the reasons from the Project checks (entry_problems) -> filter and words for the player
 _REASONS = {"not translated": ("remaining", "identical to the original"),
@@ -85,8 +86,8 @@ class Entry:
 
     def reasons(self):
         """The problems on one line, for the "Problem" column."""
-        text = "; ".join(dict.fromkeys(m for k, m in self.problems.items() if m and k != "by_hand"))
-        return text or ("fixed by hand" if self.by_hand else "")
+        text = "; ".join(dict.fromkeys(m for k, m in self.problems.items() if m and k not in ("by_hand", "shared")))
+        return text or self.problems.get("by_hand") or self.problems.get("shared") or ""
 
 
 class Items:
@@ -187,6 +188,8 @@ def load(profile_path, test=False, log=None):
     for x in entries.values():
         _problems_of(x, problems.get(x.text) or {}, dest, pattern, protected, references.get(x.text) or (),
                      machine, provisional, flagged_cache)
+    for t in shared_translation.still_there(profile, p.memory, test):
+        entry(t).problems["shared"] = "from a shared translation"
     items = Items(os.path.abspath(profile_path), profile, list(entries.values()), test, orig, protected,
                     bool(machine))
     if machine:
@@ -359,10 +362,17 @@ def mark_to_write(profile, lines):
 
 
 def to_write(profile):
-    """{text: {'before', 'value'}} of the XUnity cache lines to change (see to_write_path)."""
-    return {t: d for t, d in _read_to_write(to_write_path(profile)).items()
-            if isinstance(t, str) and isinstance(d, dict) and isinstance(d.get("value"), str) and d["value"].strip()
-            and (d.get("before") is None or isinstance(d.get("before"), str))}
+    """{text: {'before', 'value'}} of the XUnity cache lines to change (see to_write_path). The value is the one of the
+    translation memory, if the text has been translated again since then (e.g. with the user's glossary)."""
+    waiting = {t: d for t, d in _read_to_write(to_write_path(profile)).items()
+               if isinstance(t, str) and isinstance(d, dict) and isinstance(d.get("value"), str) and d["value"].strip()
+               and (d.get("before") is None or isinstance(d.get("before"), str))}
+    try:
+        memory = shared_file.read_json(memory_path(profile)) if waiting else {}
+    except (OSError, ValueError):
+        memory = {}
+    return {t: dict(d, value=memory[t]) if isinstance(memory.get(t), str) and memory[t].strip() else d
+            for t, d in waiting.items()}
 
 
 def written_texts(profile, texts):
@@ -401,12 +411,14 @@ def save(profile_path, changes, seen=None, test=False, log=print):
 def texts_to_retranslate(items):
     """(texts, fixes made by hand that remain) for "Re-translate everything": the machine translations (also those
     without a note from previous versions: see Items.known_machine and unannotated) and the texts without a
-    translation or left untranslated. For Unity, the cache lines that are not in the translation memory only if left
-    untranslated or provisional (the others might be fixes made in the file)."""
+    translation or left untranslated; not the ones of a shared translation. For Unity, the cache lines that are not in
+    the translation memory only if left untranslated or provisional (the others might be fixes made in the file)."""
     texts, by_hand = [], 0
     for x in items.entries:
         if x.by_hand:
             by_hand += 1
+            continue
+        if "shared" in x.problems:  # (someone may have fixed them by hand; the chosen lines are re-translated anyway)
             continue
         suspicious = x.problems.get("suspicious") or ""  # (Italian in the problems saved by earlier versions)
         is_provisional = "translated while you were playing" in suspicious or "tradotta mentre giocavi" in suspicious

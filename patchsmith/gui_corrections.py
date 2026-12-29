@@ -15,7 +15,7 @@ fast.
 import tkinter as tk
 from tkinter import ttk
 
-from . import corrections, ui_language as ui, theme
+from . import corrections, gui_shared, ui_language as ui, theme
 
 PAGE = 300  # list lines shown together
 CELL_WIDTH = 160  # characters shown in a cell (the whole text is below, in the chosen line)
@@ -76,6 +76,9 @@ class Window:
         self.filter_choice.pack(side="left", padx=(4, 0))
         self.filter_choice.current(self.filter_keys.index(filter_) if filter_ in self.filter_keys else 0)
         self.filter_choice.bind("<<ComboboxSelected>>", lambda _e: self.update_list())
+        self.btn_remove = ttk.Button(bar, text="Remove the shared translation…", command=self.remove_shared)
+        if any("shared" in x.problems for x in items.entries):
+            self.btn_remove.pack(side="right")
 
         items_frame = ttk.Frame(frame)
         items_frame.grid(row=2, column=0, sticky="nsew")
@@ -577,6 +580,8 @@ class Window:
             text += ("\n\nWith %s the translation usually comes back the same: for a different one you need the local "
                      "translator."
                       % label)
+        if name == "ai":
+            text += "\n\nThe AI service charges your account: before sending anything PatchSmith asks you."
         choice = self._choose("Re-translate the selected lines", text, buttons + [("Cancel", None)])
         if choice is None or not self._save_first():
             return False
@@ -652,6 +657,20 @@ class Window:
             return False
         self._close_window()
         self.app._translate(from_scratch=True)
+        return True
+
+    def remove_shared(self):
+        """The translations that came from a shared translation go away (gui_shared.remove)."""
+        choice = self._choose(
+            "Remove the shared translation?",
+            "The %d texts translated by the shared translation go back to how they were before: the previous "
+            "translation, or the original language until the next \"Analyze and translate\". Your corrections "
+            "stay.\n\nThe game must be closed." % sum(1 for x in self.items.entries if "shared" in x.problems),
+            [("Cancel", None), ("Remove", "yes")])
+        if choice != "yes" or not self._save_first():
+            return False
+        self._close_window()
+        gui_shared.remove(self.app)
         return True
 
     def open_file(self):

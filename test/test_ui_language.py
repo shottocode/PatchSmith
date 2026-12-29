@@ -66,16 +66,17 @@ def test_translation():
         ui._state["models"] = None
     # the "not supported" window: the reason goes after a colon with a lowercase initial, and the paragraph after it
     # must not end up inside it (with Oodle's and the consoles' reasons, of two sentences, both stayed in English)
-    from patchsmith import adapter_unreal, auto as automatic, detection, outcome
+    from patchsmith import adapter_unreal, archive, auto as automatic, outcome
     from patchsmith import adapter_unity
     too_new = "its IL2CPP metadata is version 107 (Unity 6000.5.5f1), BepInEx 6 reads versions 23-106 for now"
     reasons = [adapter_unreal.REASON_OODLE % "D:\\PatchSmith\\components\\oodle", automatic.REASON_CONSOLE % "Xbox",
                automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell",
                adapter_unity.REASON_BEPINEX6 % (too_new, adapter_unity.RESTORE_BEPINEX6),
-               adapter_unity.REASON_BEPINEX6 % (too_new, ""), detection.PACKED % "app.asar", automatic.REASON_TYRANO,
+               adapter_unity.REASON_BEPINEX6 % (too_new, ""), automatic.REASON_TYRANO,
+               archive.REASON_UNREADABLE % "app.asar", archive.REASON_CHECKED % "app.asar",
+               archive.REASON_SIGNED % "Game.exe", archive.REASON_ENCRYPTED % "package.nw",
                automatic.REASON_GODOT_ENCRYPTED, automatic.REASON_GODOT_NO_TEXTS, automatic.REASON_GODOT_OVERRIDE,
-               automatic.REASON_GODOT_UNREADABLE % ("it was made with Godot 3, and for now PatchSmith only reads "
-                                                    "Godot 4")]
+               automatic.REASON_GODOT_UNREADABLE % "it was made with Godot 2, and PatchSmith only reads Godot 3 and 4"]
     untranslated = []
     for reason in reasons:
         text = t(outcome.window(outcome.Outcome("NOT_SUPPORTED", reason, actions=["create_report"]))["text"])

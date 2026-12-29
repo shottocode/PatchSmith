@@ -122,7 +122,7 @@ def main(base):
     check("the two languages have the same structure", pages["en"].tags == pages["it"].tags)
     tested = {lang: games(p.rows[1:]) for lang, p in pages.items()}
     check("the two languages have the same engines and tested games",
-          list(tested["en"].values()) == list(tested["it"].values()) and len(tested["en"]) == 9)
+          list(tested["en"].values()) == list(tested["it"].values()) and len(tested["en"]) == 13)
     for lang, readme in (("en", "README.md"), ("it", "LEGGIMI.md")):
         with open(os.path.join(ROOT, readme), encoding="utf-8") as f:
             text = f.read()

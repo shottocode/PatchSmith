@@ -41,10 +41,11 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from . import (__version__, adapter_godot, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, components,
-               godot_texts, shared_file, interruption)
+from . import (__version__, adapter_gettext, adapter_godot, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna,
+               archive, components, godot_texts, shared_file, interruption)
 from . import language, legacy, system
 from .adapter_webjson import write_atomic
+from .ai_service import Declined
 from .backend import BackendError, create_backend
 from .outcome import Outcome
 from .project import INFO_SUFFIXES, _has_tag, _hash_file, read_info, memory_path
@@ -511,7 +512,7 @@ def _reconfigure(c):
     if note == "no_translator":  # PatchSmith's translator is in the game, but right now it has no translators
         return False, ("the PatchSmith translator is ready in the game, but now it doesn't have a translator "
                        "available (the local one isn't installed, and the online ones are paused)"), "install_local"
-    if local and kind not in ("local", "online"):
+    if local and kind not in ("local", "online", "ai"):
         return False, "I couldn't set up PatchSmith's translator in the game (%s)" % text
     return True, text
 
@@ -540,17 +541,25 @@ def _verify_unity(c):
     bepinex_log_path = os.path.join(folder, *adapter_unity.BEPINEX_LOG.split("/"))
     t_log = _mtime(bepinex_log_path)
     log_text = _read(bepinex_log_path) if t_log and t_log > ref else ""
-    il2cpp = adapter_unity.analyze(folder)["backend"] == "il2cpp"
+    info = adapter_unity.analyze(folder)
+    il2cpp = info["backend"] == "il2cpp"
 
     # 0) BepInEx 6 (IL2CPP) could not prepare itself for the game: the game runs, without the translation
     if re.search(r"Unable to execute IL2CPP chainloader|Failed to generate Il2Cpp interop assemblies", log_text):
         why = (" (it can't read this game's version of Unity yet)" if "Unsupported metadata version" in log_text
                else "")
-        problems.append(Problem(
-            "BEPINEX_NOT_STARTED", "error", "In the last session BepInEx, the program that loads the translation, "
-                                            "couldn't start in this game%s: the game stays in its language. Press "
-                                            '"Restore originals" to remove it and create a report.' % why,
-            signal="bepinex-il2cpp:%d" % int(t_log), action="restore"))
+        if adapter_unity.to_renew(folder, manifest, info) and not adapter_unity.il2cpp_problem(info):
+            problems.append(Problem(
+                "BEPINEX_NOT_STARTED", "error", "In the last session BepInEx, the program that loads the translation, "
+                                                "couldn't start in this game. PatchSmith now has a newer one: press "
+                                                '"Analyze and translate" to replace it (the translations stay).',
+                signal="bepinex-il2cpp:%d" % int(t_log), action="translate"))
+        else:
+            problems.append(Problem(
+                "BEPINEX_NOT_STARTED", "error", "In the last session BepInEx, the program that loads the translation, "
+                                                "couldn't start in this game%s: the game stays in its language. Press "
+                                                '"Restore originals" to remove it and create a report.' % why,
+                signal="bepinex-il2cpp:%d" % int(t_log), action="restore"))
         log_text = ""  # not a crash: the game started without it
 
     # 1) crashes after PatchSmith's last write (only those of this copy of the game)
@@ -743,7 +752,8 @@ def _verify_config(c, manifest):
     except ValueError:
         unity6 = False
     entrypoint = adapter_unity.current_entrypoint(folder)
-    if (unity6 or c.state.get("forced_entrypoint")) and entrypoint != "MonoBehaviour":
+    if (unity6 or c.state.get("forced_entrypoint")) and entrypoint != "MonoBehaviour" and \
+            adapter_unity.analyze(folder)["backend"] != "il2cpp":  # (see adapter_unity.bepinex_entrypoint)
         mismatches.append(("Preloader.Entrypoint", "Type", entrypoint, "MonoBehaviour"))
     if not adapter_unity.unity_log_enabled(folder):  # (older installations: _update turns it on)
         mismatches.append(("Logging.Disk", "WriteUnityLog", (adapter_unity.read_ini(os.path.join(
@@ -896,7 +906,10 @@ def _redo_sentences(c, provisional, lost):
             # anyway; the others are left to the next "Analyze and translate", with the button to fix it
             absent, texts = e, []
         else:
-            failed = project.translate_texts(texts, translator, src_lang, a)
+            try:
+                failed = project.translate_texts(texts, translator, src_lang, a)
+            except Declined as e:  # the AI service costs money and the user said no: as without a translator
+                absent, texts = e, []
     translations = {t: project.memory[t] for t in list(lost) + texts
                   if isinstance(project.memory.get(t), str) and project.memory[t]}
     entries = adapter_unity.xunity_cache_entries(c.folder, a)
@@ -1019,7 +1032,9 @@ def _verify_file(c):
         if isinstance(entry, dict):
             # Unity Localization: also the catalog from which PatchSmith removed the CRC (if the game puts it back,
             # the translated bundle would no longer load)
-            rel_paths += [r for r in (entry.get("path"), entry.get("catalog")) if r and r not in rel_paths]
+            # (a packed web game: the archive of the file)
+            rel_paths += [r for r in (archive.outer(entry.get("path")), entry.get("catalog"))
+                          if r and r not in rel_paths]
             if entry.get("catalog"):
                 catalogs.add(entry["catalog"])
     for rel in rel_paths:
@@ -1137,7 +1152,11 @@ def _verify_unreal(c):
                                               "maybe it uses signed archives or a newer format. Create a report to "
                                               "send to whoever is helping you with PatchSmith.",
                 signal="pak:%d" % int(t), action="create_report"))
-        origin = (c.profile.get("source_language") or "en").split("-")[0]
+        # (the culture of the translated texts: with the language chosen as "Automatic" the profile does not say it, and
+        # up to version 0.4.0 it is only in the names of the files: <target>/en/<target>.locres)
+        cultures = manifest.get("cultures") or sorted(
+            n.split("/")[-2] for n in manifest.get("sources") or () if "/" in n)
+        origin = (cultures or [c.profile.get("source_language") or "en"])[0].split("-")[0]
         languages = set(re.findall(r"Overriding language with [^(]*\(([^)]+)\)", text))
         other_ones = sorted(x for x in languages if x.split("-")[0].lower() not in (origin, language.AUTO))
         if other_ones:
@@ -1147,7 +1166,7 @@ def _verify_unreal(c):
                     other_ones[0], language.label(origin), language.label(origin)),
                 signal="language:%s:%d" % (other_ones[0], int(t))))
     try:
-        current_count = {n: _sha1(pak.read_file(n)) for pak, n, _, _ in adapter_unreal.find_locres(c.folder)}
+        current_count = adapter_unreal.current_sources(c.folder, manifest)
     except Exception:  # noqa: BLE001 - unreadable archives: "Analyze and translate" reports it
         current_count = None
     if current_count and manifest.get("sources") and current_count != manifest.get("sources"):
@@ -1261,12 +1280,14 @@ def _add_seen_godot(c):
     return bool(done), text
 
 
-def _verify_renpy(c):
+def _verify_added(c, module):
+    """The files added by an adapter that lists them, with the game's files that it read, in its manifest (Ren'Py,
+    gettext): some are gone, or the game was updated."""
     problems = []
-    manifest = adapter_renpy.read_manifest(c.folder)
+    manifest = module.read_manifest(c.folder)
     if not manifest:
         return []
-    dropped = adapter_renpy.missing_files(c.folder, manifest)
+    dropped = module.missing_files(c.folder, manifest)
     if dropped:
         problems.append(Problem(
             "TRANSLATION_REMOVED", "warning", "The files with the translations (%s) are no longer in the game: "
@@ -1274,12 +1295,17 @@ def _verify_renpy(c):
                                           % ", ".join(dropped[:2]),
             remedy=lambda: _reapply(c), safe=True, signal="removed:" + "|".join(sorted(dropped)), key="reapply",
             action="reapply"))
-    changed_files = adapter_renpy.changed_sources(c.folder, manifest)
+    changed_files = module.changed_sources(c.folder, manifest)
     if changed_files:
         problems.append(Problem(
             "UPDATED", "warning", 'The game has been updated (%s): press "Analyze and translate" to translate the '
                                     "new texts too." % ", ".join(changed_files[:2]),
             signal="sources:" + "|".join(changed_files), action="translate"))
+    return problems
+
+
+def _verify_renpy(c):
+    problems = _verify_added(c, adapter_renpy)
     for name in RENPY_ERRORS:
         path = os.path.join(c.folder, name)
         t = _mtime(path)
@@ -1413,6 +1439,8 @@ def _installed(c):
         return adapter_xna.manifest_present(c.folder)
     if c.engine == "renpy":
         return adapter_renpy.manifest_present(c.folder)
+    if c.engine == "gettext":
+        return adapter_gettext.manifest_present(c.folder)
     if c.engine == "godot":
         return adapter_godot.manifest_present(_godot_folder(c))
     if c.engine == "web-live":  # the script in preload.js (or its backup, if the game put the original back)
@@ -1426,7 +1454,7 @@ def _entry_info(c, entry):
     rel = entry.get("path") if isinstance(entry, dict) else None
     if not rel:
         return None
-    info = read_info(os.path.join(c.folder, *rel.split("/")))
+    info = read_info(os.path.join(c.folder, *archive.outer(rel).split("/")))
     return info if info and not info.get("configurator") else None
 
 
@@ -1444,13 +1472,14 @@ def reference(c):
         timestamps.append(_mtime(os.path.join(c.folder, adapter_xna.MANIFEST)) or 0)
     elif c.engine == "renpy":
         timestamps.append(_mtime(os.path.join(c.folder, adapter_renpy.MANIFEST)) or 0)
+    elif c.engine == "gettext":
+        timestamps.append(_mtime(os.path.join(c.folder, adapter_gettext.MANIFEST)) or 0)
     elif c.engine == "godot":
         timestamps.append(_mtime(os.path.join(_godot_folder(c), adapter_godot.MANIFEST)) or 0)
-    for entry in c.profile.get("file") or []:
-        rel = entry.get("path") if isinstance(entry, dict) else None
-        if rel:
-            for suffix in INFO_SUFFIXES:  # (also the name used by versions up to 0.12)
-                timestamps.append(_mtime(os.path.join(c.folder, *rel.split("/")) + suffix) or 0)
+    paths = {archive.outer(e["path"]) for e in c.profile.get("file") or [] if isinstance(e, dict) and e.get("path")}
+    for rel in paths:
+        for suffix in INFO_SUFFIXES:  # (also the name used by versions up to 0.12)
+            timestamps.append(_mtime(os.path.join(c.folder, *rel.split("/")) + suffix) or 0)
     return max(timestamps)
 
 
@@ -1508,8 +1537,8 @@ def signals(profile_path, profile=None):
         for name in names + [(manifest.get("package") or {}).get("name")]:
             if name:
                 date(name, os.path.join(folder, name))
-    elif c.engine in ("unreal", "xna"):
-        module = adapter_unreal if c.engine == "unreal" else adapter_xna
+    elif c.engine in ("unreal", "xna", "gettext"):
+        module = {"unreal": adapter_unreal, "xna": adapter_xna}.get(c.engine, adapter_gettext)
         date("manifest", os.path.join(c.folder, module.MANIFEST))
         manifest = module.read_manifest(c.folder) or {}
         for rel in list(manifest.get("file") or {}) + list(manifest.get("sources") or {}):
@@ -1519,11 +1548,12 @@ def signals(profile_path, profile=None):
                 date("log:" + os.path.splitext(os.path.basename(log_file))[0], log_file)
     else:
         for entry in profile.get("file") or []:
-            info = _entry_info(c, entry)
+            rel = archive.outer(entry.get("path")) if isinstance(entry, dict) else None
+            info = _entry_info(c, entry) if rel not in output else None
             if not info:
                 continue
-            p = os.path.join(c.folder, *entry["path"].split("/"))
-            date(entry["path"], p)
+            p = os.path.join(c.folder, *rel.split("/"))
+            date(rel, p)
             for name in info.get("created", []):
                 date("created:" + name, os.path.join(os.path.dirname(p), name))
         if c.engine == "unity-localization":  # the Unity log: the letters the fonts lack (MISSING_FONT_CHARS)
@@ -1608,7 +1638,7 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
     elif c.engine == "web-live":
         problems = _verify_web_live(c)
     else:
-        problems = _verify_file(c) if c.engine not in ("unreal", "xna", "renpy", "godot") else []
+        problems = _verify_file(c) if c.engine not in ("unreal", "xna", "renpy", "godot", "gettext") else []
         if c.engine == "unity-localization":  # (Unity's Player.log: without BepInEx it is the only log)
             problems += _verify_font(c, _player_logs(c))
         if c.engine == "unreal":
@@ -1617,6 +1647,8 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
             problems += _verify_xna(c)
         elif c.engine == "renpy":
             problems += _verify_renpy(c)
+        elif c.engine == "gettext":
+            problems += _verify_added(c, adapter_gettext)
         elif c.engine == "godot":
             problems += _verify_godot(c)
         crash = _verify_crash_events(c, events)

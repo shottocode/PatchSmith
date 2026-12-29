@@ -1,6 +1,7 @@
-"""Games whose texts PatchSmith cannot reach: encrypted files (GemShell), web games packed in one archive (app.asar,
-package.nw, NW.js executable), TyranoScript stories (.ks), games made for a console; and Steam emulator folders. It
-says so, does not touch them and never calls them translated, even with other readable files next to the texts.
+"""Games whose texts PatchSmith cannot reach: encrypted files (GemShell), web games packed in one archive that is
+protected or damaged, encrypted TyranoScript stories (.ks), games made for a console; and Steam emulator folders. It
+says so, does not touch them and never calls them translated, even with other readable files next to the texts. (The
+packed games that it translates are in test_web_archive.py, those made with TyranoScript in test_tyrano.py.)
 
 Usage: python -I test/test_encrypted.py <test_folder_that_does_not_exist>
 """
@@ -86,9 +87,9 @@ TYRANO = {"package.json": WEB["package.json"], "main.js": WEB["main.js"], "tyran
 LAUNCHER = {"launcher/tips.json": TEXTS}
 
 
-def fuses(count):
+def fuses(count, switches=b"101100"):
     """What Electron's executable contains from version 12: 6 switches from version 15, fewer before."""
-    return b"MZ" + bytes(64) + b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX" + bytes([1, count]) + b"101100"[:count] + bytes(64)
+    return b"MZ" + bytes(64) + b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX" + bytes([1, count]) + switches[:count] + bytes(64)
 
 
 def translate(folder, files, **options):
@@ -105,35 +106,32 @@ def translate(folder, files, **options):
 
 
 def test_packed(base):
-    def refused(name, files, archive, other_files):
+    def refused(name, files, archive_name, words, other_files):
         e, window, changed = translate(os.path.join(base, name, "Game " + name), files)
-        expected = "the game's files are packed in one archive (%s), which PatchSmith cannot open yet." % archive
-        if e.code != "NOT_SUPPORTED" or expected not in window or changed or e.written \
+        if e.code != "NOT_SUPPORTED" or archive_name not in window or words not in window or changed or e.written \
                 or ("experimental" in e.actions) != other_files:
             print("     ", name, e.code, e.actions, changed, window)
             return False
         return True
 
-    check("packed web games: not supported with the name of the archive in the final window, nothing touched "
-          "(app.asar, package.nw, NW.js executable with the game appended)",
-          refused("asar", {**ELECTRON, "resources/app.asar": asar(WEB)}, "app.asar", False)
-          and refused("nw", {**NWJS, "package.nw": zipped(WEB)}, "package.nw", False)
-          and refused("nw-exe", {**NWJS, "Game.exe": b"MZ" + bytes(200) + zipped(WEB)}, "Game.exe", False))
-    check("...also with a launcher or a manual next to it: the launcher only on request, never 'translated'",
-          refused("asar-launcher", {**ELECTRON, **LAUNCHER, "resources/app.asar": asar(WEB)}, "app.asar", True)
-          and refused("asar-manual", {**ELECTRON, "manual/index.html": WEB["index.html"],
-                                      "resources/app.asar": asar(WEB)}, "app.asar", False)
-          and refused("nw-launcher", {**NWJS, **LAUNCHER, "package.nw": zipped(WEB)}, "package.nw", True)
-          and refused("nw-exe-launcher", {**NWJS, **LAUNCHER, "Game.exe": b"MZ" + bytes(200) + zipped(WEB)},
-                      "Game.exe", True))
-    check("...and with an archive that cannot be read", refused(
-        "asar-broken", {**ELECTRON, **LAUNCHER, "resources/app.asar": os.urandom(4096)}, "app.asar", True))
-    check("Electron 15 and later start app.asar even with the resources/app folder: packed", refused(
-        "asar-and-app", {**ELECTRON, **inside("resources/app", WEB), "Game.exe": fuses(6),
-                         "resources/app.asar": asar(WEB)}, "app.asar", True))
+    unreadable, locked = os.urandom(4096), {**ELECTRON, "Game.exe": fuses(6, b"101110")}
+    check("archive that cannot be read: not supported with its name in the final window, nothing touched; the "
+          "launcher next to it only on request, never 'translated'",
+          refused("asar-broken", {**ELECTRON, "resources/app.asar": unreadable}, "app.asar", "cannot be read", False)
+          and refused("asar-launcher", {**ELECTRON, **LAUNCHER, "resources/app.asar": unreadable}, "app.asar",
+                      "cannot be read", True))
+    check("archive that the game checks when it starts: a protection, not touched", refused(
+        "asar-checked", {**locked, **LAUNCHER, "resources/app.asar": asar(WEB)}, "app.asar", "protection", True))
+    check("program with the game appended, whose signature cannot be excluded: not touched", refused(
+        "nw-exe", {**NWJS, **LAUNCHER, "Game.exe": b"MZ" + bytes(200) + zipped(WEB)}, "Game.exe", "signature", True))
 
     games = {
         "loose": {**ELECTRON, **inside("resources/app", WEB)},
+        "asar": {**ELECTRON, "resources/app.asar": asar(WEB)},
+        # Electron 15 and later start app.asar even with the resources/app folder
+        "asar-and-app": {**ELECTRON, **inside("resources/app", WEB), "Game.exe": fuses(6),
+                         "resources/app.asar": asar(WEB)},
+        "asar-manual": {**ELECTRON, "manual/index.html": WEB["index.html"], "resources/app.asar": asar(WEB)},
         "nw-loose": {**NWJS, **WEB},
         "nw-loose-first": {**NWJS, **WEB, "package.nw": zipped(WEB)},  # NW.js looks for package.json first
         "old-electron": {**ELECTRON, **inside("resources/app", WEB), "Game.exe": fuses(2),  # app before app.asar
@@ -145,10 +143,13 @@ def test_packed(base):
     wrong = []
     for name, files in games.items():
         e, window, changed = translate(os.path.join(base, name, "Game " + name), files)
-        if e.code != "OK" or "Translation installed" not in window or not any("texts.json" in n for n in changed):
+        where = "app.asar" if name in ("asar", "asar-and-app", "asar-manual") else "texts.json"
+        if e.code != "OK" or "Translation installed" not in window or not any(n.endswith(where) for n in changed) \
+                or any("manual" in n for n in changed) or where == "texts.json" and any("app.asar" in n or "package.nw"
+                                                                                       in n for n in changed):
             wrong.append((name, e.code, e.reason, changed))
-    check("web games with readable files translated as before, also next to an archive that is not used or holds no "
-          "page (%s)" % wrong, not wrong)
+    check("web games: the texts changed are those the game reads, in the archive or in the files next to an archive "
+          "that is not used or holds no page (%s)" % wrong, not wrong)
 
     other = os.path.join(base, "unity-tool", "Game")
     for name, data in {"Game.exe": b"MZ", "UnityPlayer.dll": b"MZ", "Game_Data/Managed/Assembly-CSharp.dll": b"MZ",
@@ -160,10 +161,10 @@ def test_packed(base):
 
 
 def test_experimental(base):
-    """The files next to an archive translated on request: partial, and it is said what stays in the original."""
+    """The files next to a damaged archive translated on request: partial, and it is said what stays in the original."""
     folder = os.path.join(base, "asar-launcher", "Game asar-launcher")
     e, window, changed = translate(folder, None, force=True)
-    check("launcher of a packed game translated on request: partial, with what stays in the original",
+    check("launcher of a game with a damaged archive translated on request: partial, with what stays in the original",
           e.code == "PARTIAL" and e.written and changed == {os.path.join("launcher", "tips.json")}
           and "app.asar" in e.reason and "stay in the original language" in window
           and "partially" in window and "The game texts are translated" not in window)
@@ -179,30 +180,23 @@ def test_experimental(base):
 
 
 def test_tyrano(base):
+    secret = bytes(range(128, 256)) * 8
+    locked = {n: secret if n.endswith(".ks") else data for n, data in TYRANO.items()}
     wrong = []
-    for name, files in {"electron": {**ELECTRON, **inside("resources/app", TYRANO)}, "nw": {**NWJS, **TYRANO},
-                        "page": TYRANO}.items():
+    for name, files in {"electron": {**ELECTRON, **inside("resources/app", locked)}, "nw": {**NWJS, **locked},
+                        "page": locked, "asar": {**ELECTRON, "resources/app.asar": asar(locked)}}.items():
         e, window, changed = translate(os.path.join(base, "tyrano-" + name, "Game " + name), files)
         if e.code != "NOT_SUPPORTED" or "(.ks)" not in window or changed or e.written or "experimental" in e.actions:
             wrong.append((name, e.code, e.reason, changed))
-    check("TyranoScript (Electron, NW.js, web page): not supported because the story is in .ks files, nothing touched "
-          "(%s)" % wrong, not wrong)
-    e, window, changed = translate(os.path.join(base, "tyrano-asar", "Game"),
-                                   {**ELECTRON, "resources/app.asar": asar(TYRANO)})
-    check("TyranoScript packed in app.asar: not supported because of the archive",
-          e.code == "NOT_SUPPORTED" and "(app.asar)" in window and not changed)
-    folder = os.path.join(base, "tyrano-extra", "Game")
-    files = {**ELECTRON, **inside("resources/app", TYRANO), "resources/app/data/others/items.json": TEXTS}
-    e, window, changed = translate(folder, files)
-    check("TyranoScript with a JSON file of texts: the file only on request",
-          e.code == "NOT_SUPPORTED" and "experimental" in e.actions and not changed)
-    e, window, changed = translate(folder, None, force=True)
-    check("...and then partial: the story stays in the original", e.code == "PARTIAL" and e.written
-          and "the story stays in the original language" in window and not any(n.endswith(".ks") for n in changed))
+    check("TyranoScript with encrypted scenes (Electron, NW.js, web page, app.asar): not supported because of the .ks "
+          "files, nothing touched (%s)" % wrong, not wrong)
+    e, window, changed = translate(os.path.join(base, "tyrano-readable", "Game"),
+                                   {**ELECTRON, **inside("resources/app", TYRANO)})
+    check("TyranoScript with readable scenes: translated (%s)" % e.code, e.code == "OK" and e.written and
+          any(n.endswith("first.ks") for n in changed))
     lines = []
-    detection.print_summary(detection.detect(folder), lines.append)
-    check("TyranoScript: the 'detect' command does not call it supported",
-          any(".ks" in r for r in lines) and not any("Supported now" in r for r in lines))
+    detection.print_summary(detection.detect(os.path.join(base, "tyrano-readable", "Game")), lines.append)
+    check("TyranoScript: the 'detect' command calls it supported", any(".ks" in r and "Supported" in r for r in lines))
 
 
 def main(base):
