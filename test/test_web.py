@@ -4,7 +4,8 @@ Usage: python -I test/test_web.py <test_folder_that_does_not_exist>
 - the version and the download link are the current ones; links, anchors and pictures exist;
 - the two languages have the same structure, point to each other and have a title and a description of the right length;
 - the engines' tested games are the ones of the README, so the page does not promise anything else;
-- nothing is loaded from other sites (fonts, scripts, statistics): whoever opens the page only contacts GitHub.
+- nothing is loaded from other sites (fonts, scripts, statistics): whoever opens the page only contacts GitHub;
+- every scene of the comparison has its two pictures and its button; the pictures of the READMEs exist.
 Writes only in the test folder; no network.
 """
 import html.parser
@@ -23,6 +24,7 @@ from patchsmith import __version__  # noqa: E402
 
 OUTCOMES = []
 REPOSITORY = "https://github.com/shottocode/PatchSmith"
+TRAILER = "https://youtu.be/jhWttFpXKeY"
 DOWNLOAD = "%s/releases/download/v%s/PatchSmith-%s-windows.zip" % (REPOSITORY, __version__, __version__)
 
 
@@ -91,9 +93,9 @@ def test_page(output, lang, name):
     anchors = [u for u in page.links if u.startswith("#") and u[1:] not in page.ids]
     check("%s: files and anchors exist (missing: %s)" % (name, missing + anchors), not missing and not anchors)
     elsewhere = [u for u in page.loaded if re.match(r"(?:https?:)?//", u)]
-    others = [u for u in page.links if u.startswith("http") and not u.startswith(REPOSITORY)]
-    check("%s: nothing loaded from other sites, links only to the project (%s)" % (name, elsewhere + others),
-          not elsewhere and not others)
+    others = [u for u in page.links if u.startswith("http") and not u.startswith(REPOSITORY) and u != TRAILER]
+    check("%s: nothing loaded from other sites, links only to the project and its trailer (%s)"
+          % (name, elsewhere + others), not elsewhere and not others)
     picture = page.meta["og:image"][len(build.ADDRESS):]
     check("%s: title (%d), description (%d), language and picture for search engines and social networks"
           % (name, len(page.title), len(page.meta["description"])),
@@ -103,6 +105,12 @@ def test_page(output, lang, name):
           page.meta.get("google-site-verification"))
     check("%s: every picture has its text and its size" % name,
           all("alt" in i and i.get("width") and i.get("height") for i in page.images))
+    scenes = re.findall(r'<div class="scene(?: on)?">\s*<img src="([^"]+)-en\.webp"[^>]*>\s*'
+                        r'<img class="after" src="([^"]+)-it\.webp"', page.text)
+    dots = re.search(r'<div class="scenes" hidden>(.*?)</div>', page.text).group(1)
+    check("%s: comparison: %d scenes, each with the original, the translation and its button" % (name, len(scenes)),
+          len(scenes) == 3 and all(a == b for a, b in scenes) and page.text.count('class="scene on"') == 1
+          and len(re.findall(r'<button type="button" aria-label="[^"]+"', dots)) == len(scenes))
     expected = dict({k: build.address(v) for k, v in build.PAGES.items()}, canonical=build.address(name))
     expected["x-default"] = build.address(build.PAGES["en"])
     check("%s: it points to the other language" % name, page.alternates == expected)
@@ -129,6 +137,9 @@ def main(base):
         unknown = [g for names in tested[lang].values() for g in names if g not in text]
         check("%s: the tested games are the ones of %s (others: %s)" % (lang, readme, unknown), not unknown)
         check("%s links the page" % readme, build.address(build.PAGES[lang]) in text)
+        pictures = re.findall(r"!\[[^\]]+\]\(([^)]+)\)", text)
+        check("%s: its pictures exist (%s)" % (readme, ", ".join(pictures)),
+              pictures and all(os.path.isfile(os.path.join(ROOT, p)) for p in pictures))
     with open(os.path.join(output, "style.css"), encoding="utf-8") as f:
         style = f.read()
     check("the style loads nothing", "url(" not in style and "@import" not in style)

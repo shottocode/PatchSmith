@@ -1,5 +1,5 @@
 /* The page is a smith's forge: coal, embers, sparks, like the video and the cover on itch.io. The menu is the one of
-   Lantern Keeper, the demo game of the pictures. Amber means "translated" or "press here", nothing else. No fonts from
+   Lantern Keeper, the demo game of the window's picture. Amber means "translated" or "press here", nothing else. No fonts from
    other sites, no pictures loaded from here. */
 :root {
   color-scheme: dark;
@@ -99,13 +99,16 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
   .hero { grid-template-columns: 1.15fr 1fr; align-items: end; }
 }
 
-/* the comparison: the original on the left of the line, the translation on the right. On opening the line translates the
-   whole screen once, then goes back to where both languages can be read (same number in the pages' slider) */
-@property --x { syntax: "<percentage>"; inherits: true; initial-value: 20%; }
-@keyframes translate-all { from { --x: 100%; } 55%, 68% { --x: 0%; } to { --x: 20%; } }
+/* the comparison: the original on the left of the line, the translation on the right. The line translates the whole
+   screen and stops at its edge, where it can be taken (same number in the pages' slider); then compare.js shows the next
+   scene. Without the script there is only the first one */
+@property --x { syntax: "<percentage>"; inherits: true; initial-value: 3%; }
+@keyframes translate-all { from, 26% { --x: 97%; animation-timing-function: ease-in; } 50% { --x: 3%; } to { --x: 3%; } }
 .compare { margin: clamp(1.75rem, 4vw, 3rem) 0 0; }
-.screen { animation: translate-all 3s ease-in-out; position: relative; overflow: hidden; border-radius: 8px; border: 1px solid var(--menu); box-shadow: 0 24px 70px #0009; }
-.screen img { width: 100%; aspect-ratio: 16 / 9; }
+.screen { animation: translate-all 5s; position: relative; aspect-ratio: 16 / 9; background: #2f2530; overflow: hidden; border-radius: 8px; border: 1px solid var(--menu); box-shadow: 0 24px 70px #0009; }
+.scene { position: absolute; inset: 0; visibility: hidden; }
+.scene.on { visibility: visible; }
+.scene img { width: 100%; height: 100%; }
 .screen .after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--x)); }
 .line { position: absolute; inset-block: 0; left: var(--x); width: 3px; margin-left: -1.5px; background: var(--amber); box-shadow: 0 0 34px 9px #ffaa3c80; pointer-events: none; }
 .line::after { content: "\2194\FE0E"; position: absolute; top: clamp(.4rem, 1.2vw, .9rem); left: 50%; translate: -50%; display: grid; place-items: center;
@@ -113,8 +116,13 @@ header a:not(.name):hover { color: var(--text); text-decoration: underline; }
 .screen input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
 .screen:focus-within { outline: 3px solid var(--amber); outline-offset: 3px; }
 .compare figcaption { position: relative; } /* above the shadow of the screen */
-.sides { display: flex; justify-content: space-between; gap: 1rem; margin-top: .8rem; font: .95rem var(--game); color: var(--soft); }
+.sides { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: .8rem; font: .95rem var(--game); color: var(--soft); }
 .sides b { color: var(--amber); font-weight: 400; }
+.scenes:not([hidden]) { display: flex; }
+.scenes button { width: 2rem; height: 1.6rem; padding: 0; border: 0; background: none; cursor: pointer; }
+.scenes button::before { content: ""; display: block; width: .65rem; height: .65rem; margin: auto; background: var(--menu); }
+.scenes button:hover::before { background: var(--amber); }
+.scenes button[aria-current]::before { background: var(--text); }
 .compare figcaption p { margin-top: .35rem; font-size: .95rem; color: var(--soft); }
 @media (max-width: 30rem) { .screen { margin-inline: -1.25rem; border-inline: 0; border-radius: 0; } }
 

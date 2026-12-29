@@ -69,14 +69,24 @@
     </div>
     <figure class="compare">
       <div class="screen">
-        <img src="img/lantern-en.webp" width="1920" height="1080" alt="Title screen of Lantern Keeper in English: the menu starts with “Start a new game”">
-        <img class="after" src="img/lantern-it.webp" width="1920" height="1080" alt="The same screen in Italian: the menu starts with “Inizia una nuova partita”">
+        <div class="scene on">
+          <img src="img/dokimon-1-en.webp" width="1536" height="864" alt="Title screen of Dokimon Quest in English: Start Game, Options, Exit">
+          <img class="after" src="img/dokimon-1-it.webp" width="1536" height="864" alt="The same screen in Italian: Inizia il gioco, Opzioni, Esci">
+        </div>
+        <div class="scene">
+          <img src="img/dokimon-2-en.webp" width="1536" height="864" alt="The settings in English: “Change the difficulty of battles”">
+          <img class="after" src="img/dokimon-2-it.webp" width="1536" height="864" alt="The same settings in Italian: “Cambia la difficoltà delle battaglie”">
+        </div>
+        <div class="scene">
+          <img src="img/dokimon-3-en.webp" width="1536" height="864" alt="The choice of the character in English: “Choose your Character”">
+          <img class="after" src="img/dokimon-3-it.webp" width="1536" height="864" alt="The same choice in Italian: “Scegli personaggio”">
+        </div>
         <div class="line"></div>
-        <input type="range" min="0" max="100" value="20" aria-label="Position of the line: original on the left, translation on the right">
+        <input type="range" min="0" max="100" value="3" aria-label="Position of the line: original on the left, translation on the right">
       </div>
       <figcaption>
-        <div class="sides"><span>Original</span><b>After PatchSmith</b></div>
-        <p>Drag the line. Lantern Keeper is a small demo game made to try PatchSmith, here translated into Italian.</p>
+        <div class="sides"><span>Original</span><div class="scenes" hidden><button type="button" aria-label="Title screen" aria-current="true"></button><button type="button" aria-label="Settings"></button><button type="button" aria-label="Characters"></button></div><b>After PatchSmith</b></div>
+        <p>Drag the line. Dokimon Quest by Yanako RPGs has no Italian version: PatchSmith translated it on a PC, then five lines were corrected by hand. <a href="https://youtu.be/jhWttFpXKeY">Watch the trailer</a> (50 seconds, on YouTube).</p>
       </figcaption>
     </figure>
   </div>

@@ -8,7 +8,9 @@
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
-![Lantern Keeper, a small demo game made for this page: the original in English and the same game after PatchSmith, in Italian](docs/img/before-after.png)
+![Dokimon Quest before and after PatchSmith: the title screen, the settings and the choice of the character go from English to Italian](docs/img/dokimon.gif)
+
+*[Dokimon Quest](https://store.steampowered.com/app/2019300/) by Yanako RPGs has no Italian version. PatchSmith translated it on a PC with the local translator, then five lines were corrected by hand. **[Watch the trailer](https://youtu.be/jhWttFpXKeY)** (50 seconds).*
 
 What it does:
 - recognizes the game's engine;
@@ -34,7 +36,7 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `PatchSmith.pyw`, or `python -I smith.py gui`; `python -I smith.py -h` lists the command-line commands (for example `python -I smith.py auto "D:\Games\MyGame"`).
 
-![PatchSmith after translating the demo game](docs/img/window-en.png)
+![PatchSmith after translating Lantern Keeper, a small demo game](docs/img/window-en.png)
 
 ## Supported games
 
