@@ -1,27 +1,36 @@
 """The "Glossary" window: how the user wants some terms of a game translated ("Slime" -> "Melma"), or left as they are.
 
-A list of terms, with the fields to add, change or remove one. Nothing is filled in by the program. The terms go next to
-the game's translations (see glossary.py) and are used from the next "Analyze and translate".
+A list of terms, with the fields to add, change or remove one. Nothing is filled in by the program: the "To check" tab
+only shows the terms that the translations call in different ways (terms.py), with the words used, and the user chooses.
+The terms go next to the game's translations (see glossary.py); after saving, the translations that do not respect them
+can be redone at once, or they are at the next "Analyze and translate".
 """
 import os
+import threading
 import tkinter as tk
 from tkinter import ttk
 
-from . import glossary, theme, ui_language as ui
+from . import glossary, language, shared_file, terms, theme, ui_language as ui
 
 EXPLANATION = ("Write here how you want some terms of the game translated: names of characters and places, items, "
                "skills. A text that is only the term always gets this translation; inside the sentences the local "
                "translator and the AI services follow it, Google, DeepL and MyMemory don't. A term with a capital "
                "letter is looked for only with the capital letter.")
-AFTERWARDS = ("The translations already done that don't respect it are redone at the next \"Analyze and translate\" "
-              "(those you fixed by hand are not touched).")
+AFTERWARDS = ("The translations already done that don't respect it are redone when you save, if you want, or at the "
+              "next \"Analyze and translate\" (those you fixed by hand are not touched).")
+TO_CHECK = "To check"
+SEARCHING = "Looking for the terms translated in different ways…"
+NOTHING_FOUND = "No term of this game is translated in different ways."
+CHOOSE_ONE = "Choose a term to see how it was translated: then press the right word, or write another one below."
+MAX_WORDS = 5  # buttons with the words used for a term
+EXAMPLE = 160  # characters of a sentence shown as an example
 
 
 class Window:
     """app: gui.App. profile: the game's profile (already translated once)."""
 
-    def __init__(self, app, profile, test=False):
-        self.app, self.c = app, app.colors
+    def __init__(self, app, profile, test=False, profile_path=None):
+        self.app, self.c, self.profile_path = app, app.colors, profile_path
         self.file = glossary.path(profile, test)
         self.base = glossary.read(self.file)  # ValueError or OSError: the main window explains it
         self.terms = dict(self.base)
@@ -37,8 +46,10 @@ class Window:
         frame.rowconfigure(1, weight=1)
         ttk.Label(frame, text=EXPLANATION, wraplength=640, justify="left").grid(row=0, column=0, sticky="w")
 
-        items = ttk.Frame(frame)
-        items.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
+        self.tabs = ttk.Notebook(frame)
+        self.tabs.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
+        items = ttk.Frame(self.tabs)
+        self.tabs.add(items, text=ui.translate("Your terms"))
         items.columnconfigure(0, weight=1)
         items.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(items, columns=("term", "translation"), show="headings", selectmode="extended",
@@ -54,6 +65,7 @@ class Window:
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._select())
         self.tree.bind("<Delete>", lambda _e: self.remove())
         self.tree.bind("<Escape>", lambda _e: self.close())
+        self._build_checks()
 
         editor = ttk.Frame(frame)
         editor.grid(row=2, column=0, sticky="ew", pady=(10, 0))
@@ -102,6 +114,7 @@ class Window:
         theme._title_bar(top, self.c.get("name") == "dark")
         self._resume()
         self.term_entry.focus_set()
+        self._search(profile, test)
 
     # --- list -------------------------------------------------------------------------------------------------------
 
@@ -129,6 +142,113 @@ class Window:
             self.translation.set(self.terms[chosen[0]])
             self.note.set("")
 
+    # --- terms translated in different ways (terms.py) ---------------------------------------------------------------
+
+    def _build_checks(self):
+        """The "To check" tab: the terms, and for the chosen one the words used, with a sentence for each."""
+        tab = ttk.Frame(self.tabs)
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(0, weight=1)
+        self.tabs.add(tab, text=ui.translate(TO_CHECK))
+        self.checks = ttk.Treeview(tab, columns=("term", "used", "texts"), show="headings", selectmode="browse",
+                                   height=6)
+        for column, title, width in (("term", "Original", 170), ("used", "Translated as", 390), ("texts", "Texts", 60)):
+            self.checks.heading(column, text=title, anchor="w")
+            self.checks.column(column, width=width, minwidth=50, anchor="w", stretch=column == "used")
+        scrollbar = ttk.Scrollbar(tab, command=self.checks.yview)
+        self.checks.configure(yscrollcommand=scrollbar.set)
+        self.checks.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.checks.bind("<<TreeviewSelect>>", lambda _e: self._check())
+        self.checks.bind("<Return>", lambda _e: self.translation_entry.focus_set())
+        self.checks.bind("<Escape>", lambda _e: self.close())
+        self.words = ttk.Frame(tab)
+        self.words.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.examples = tk.Text(tab, height=5, width=20, wrap="word", state="disabled", takefocus=0)
+        theme.color_text(self.examples, self.c)
+        self.examples.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.found, self._checked, self._waiting = None, {}, None  # found: [terms.Term], None while looking for them
+        self._explain(SEARCHING)
+
+    def _search(self, profile, test):
+        """Looks for the terms in the background: a second for a game with twenty thousand texts."""
+        from .project import memory_path
+        self._read = []
+
+        def work():
+            try:
+                self.translations = shared_file.read_json(memory_path(profile, test))
+                source = profile.get("source_language") or language.AUTO
+                if source == language.AUTO:
+                    source = language.detect(list(self.translations)[:5000])[0]
+                self._read.append(terms.find(self.translations, source, profile["target_language"]))
+            except Exception:  # noqa: BLE001 - (no translations yet, or a damaged file: "Fix translations" says so)
+                self._read.append([])
+        threading.Thread(target=work, daemon=True).start()
+        self._waiting = self.top.after(100, self._wait)
+
+    def _wait(self):
+        self._waiting = None
+        if not self._read:
+            self._waiting = self.top.after(100, self._wait)
+            return
+        self.found = self._read[0]
+        self._show_checks()
+
+    def _show_checks(self, position=0):
+        """The terms still without a choice; position: the row to select (the next one, after a choice)."""
+        if self.found is None:
+            return
+        chosen = {t.casefold() for t in self.terms}
+        self._checked = {str(i): t for i, t in enumerate(t for t in self.found if t.name.casefold() not in chosen)}
+        self.checks.delete(*self.checks.get_children())
+        for iid, t in self._checked.items():
+            self.checks.insert("", "end", iid=iid, values=(
+                t.name, ", ".join("%s (%d)" % (w, len(texts)) for w, texts in t.used), len(t.texts)))
+        self.tabs.tab(1, text=ui.translate(TO_CHECK) + (" (%d)" % len(self._checked) if self._checked else ""))
+        self._explain(CHOOSE_ONE if self._checked else NOTHING_FOUND if not self.found else "")
+        if position and self._checked:
+            iid = str(min(position, len(self._checked)) - 1)
+            self.checks.selection_set(iid)
+            self.checks.focus(iid)
+            self.checks.see(iid)
+
+    def _explain(self, message):
+        """A message in place of the words and of the examples."""
+        for w in self.words.winfo_children():
+            w.destroy()
+        self._write_examples(ui.translate(message))
+
+    def _write_examples(self, text):
+        self.examples.configure(state="normal")
+        self.examples.delete("1.0", "end")
+        self.examples.insert("1.0", text)
+        self.examples.configure(state="disabled")
+
+    def _check(self):
+        """The chosen term: a button for each word used, that goes into the field below, and a sentence with it."""
+        term = self._checked.get(next(iter(self.checks.selection()), None))
+        if term is None:
+            return
+        self._explain("")
+        self.term.set(term.name)
+        self.translation.set("")
+        self.note.set("")
+        for word, _texts in term.used[:MAX_WORDS]:
+            ttk.Button(self.words, text=ui.VERBATIM + word, command=lambda w=word: self._use(w)).pack(
+                side="left", padx=(0, 6))
+        lines = []
+        for _word, texts in term.used[:MAX_WORDS]:  # the shortest sentence with something more than the term
+            text = min(texts, key=lambda t: (len(t) < len(term.name) + 4, len(t)))
+            lines.append(" \u2192 ".join(" ".join(x.split())[:EXAMPLE] for x in (text, self.translations[text])))
+        self._write_examples("\n".join(lines))
+
+    def _use(self, word):
+        """A word used for the term: in the field, where it can still be corrected (singular, capital letter)."""
+        self.translation.set(word)
+        self.translation_entry.focus_set()
+        self.translation_entry.icursor("end")
+
     # --- changes (saved with "Save") --------------------------------------------------------------------------------
 
     def add(self):
@@ -145,12 +265,14 @@ class Window:
         if not any(c.isalpha() for c in term):
             self.note.set("A term must contain at least one letter.")
             return False
+        checking = next((int(iid) + 1 for iid, t in self._checked.items() if t.name.casefold() == term.casefold()), 0)
         self.terms[term] = translated
         self._show(term)
         self.term.set("")
         self.translation.set("")
         self.note.set("")
         self.term_entry.focus_set()
+        self._show_checks(checking if self.tabs.index("current") == 1 else 0)  # (then the next one to check)
         return True
 
     def leave(self):
@@ -169,6 +291,7 @@ class Window:
         self.term.set("")
         self.translation.set("")
         self.note.set("")
+        self._show_checks()
         return True
 
     # --- closing ---------------------------------------------------------------------------------------------------
@@ -185,6 +308,8 @@ class Window:
 
     def _close_window(self):
         self.is_closed = True
+        if self._waiting is not None:
+            self.top.after_cancel(self._waiting)
         try:
             self.top.grab_release()
         except tk.TclError:
@@ -211,7 +336,7 @@ class Window:
                 return False
         self._close_window()
         if changed:
-            self.app._glossary_saved(len(self.terms))
+            self.app._glossary_saved(len(self.terms), self.profile_path)
         return True
 
     def close(self):
@@ -243,7 +368,7 @@ def open_window(app):
                                                        "and translate\" first, then come back here.")
         return None
     try:
-        return Window(app, profile, test=app._backend() == "fake")
+        return Window(app, profile, test=app._backend() == "fake", profile_path=path)
     except (OSError, ValueError, RuntimeError) as e:
         theme.error(app.root, app.colors, "Glossary", "The glossary of this game can't be read (%s): the file is %s."
                     % (type(e).__name__, glossary.path(profile, app._backend() == "fake")))

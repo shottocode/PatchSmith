@@ -137,9 +137,16 @@ Nelle finestre di fine operazione, con testi rimasti in originale, traduzioni ch
 - Un testo che è solo il termine riceve subito la tua traduzione, con qualsiasi traduttore, con le maiuscole del testo.
 - Un termine che resta com'è, è protetto anche nelle frasi, con qualsiasi traduttore, come i nomi del gioco.
 - Dentro le frasi gli altri termini arrivano al traduttore locale e ai servizi IA come istruzione. Se la risposta non ha il termine (plurali, articoli e accenti non contano) la riga viene chiesta ancora una volta; poi la traduzione si tiene, e "Correggi traduzioni" la mostra con il motivo. Google, DeepL e MyMemory non prendono istruzioni: con loro le frasi non cambiano.
-- Quando cambi un termine, il prossimo **Analizza e traduci** rifà solo le traduzioni automatiche che non lo rispettano, una volta per ogni versione del termine. Quello che hai corretto a mano non si tocca mai. Per i giochi Unity sono comprese le frasi incontrate mentre giochi.
+- Quando salvi una modifica, PatchSmith dice quante traduzioni automatiche non rispettano il glossario e può rifare subito solo quelle (**Ritraduci adesso**); altrimenti lo fa la prossima **Analizza e traduci**, una volta per ogni versione del termine. Quello che hai corretto a mano non si tocca mai. Per i giochi Unity sono comprese le frasi incontrate mentre giochi.
 - Un termine con la maiuscola ("Hope") viene cercato solo con la maiuscola; uno in minuscolo in qualsiasi modo. Solo parole intere, tranne in cinese, giapponese e coreano.
 - Le traduzioni che dipendono dal tuo glossario non vanno nella memoria comune dei giochi.
+
+**Da controllare** è la scheda con i termini che le traduzioni di questo gioco chiamano in modi diversi, per esempio "relic" tradotto "reliquia" in 20 testi e "oggetto" in 10. Scegline uno per vedere una frase per ogni parola usata; premi una parola (o scrivine un'altra), correggila se serve, e **Aggiungi o cambia** la mette tra i tuoi termini. Nel glossario non entra nulla senza di te: nelle nostre prove un glossario compilato dal programma ripeteva dappertutto anche le parole sbagliate.
+
+- `terms.py` confronta gli originali con le traduzioni già salvate, senza chiedere nulla a nessun traduttore. I termini sono i nomi e le etichette del gioco che compaiono anche dentro altri testi, le parole con la maiuscola dentro una frase e, in inglese, i sostantivi che tornano spesso. Quale parola di una traduzione sta per un termine si impara da tutti i testi del gioco insieme (allineamento statistico delle parole, modello IBM 1). Plurali e desinenze contano come la stessa parola.
+- Un termine è in elenco se compare in almeno quattro testi diversi e nessuna parola ne copre più dell'85%. I primi sono quelli con più testi da cambiare; se ne mostrano al massimo 60. Ci mette circa un secondo per un gioco con 20.000 testi brevi, in sottofondo.
+- È un elenco da guardare, non un elenco di errori: "light" può essere giustamente "luce" in un punto e "leggero" in un altro. Se una parola ha due significati, lasciala fuori dal glossario.
+- Non c'è quando l'originale o la traduzione è in una lingua scritta senza spazi (giapponese, cinese, thai).
 
 ### Dare una traduzione a qualcun altro
 
@@ -1066,8 +1073,9 @@ Le singole prove:
   - traduzioni che il gioco non sa mostrare (un carattere che il font non ha): quella automatica rifatta subito con l'istruzione, quella corretta a mano annotata e detta nell'esito, anche dopo "Riapplica";
   - traduzioni salvate rifatte che non vanno ancora (rifatte uguali, o con la scrittura nel gioco): semi nuovi a ogni avvio, annotate come sospette e lasciate dopo 6 tentativi; un errore imprevisto nei nuovi giri non ferma la scrittura nel gioco; la memoria comune non prende una traduzione nuova in un'altra lingua; "riferimento copiato" solo per le frasi.
 - `python -I test/test_ai_service.py <cartella-vuota>`: i servizi IA, con un servizio finto su questo PC e risposte finte (nessuna chiamata vera). I due protocolli, risposte scritte in modi strani, opzioni che un modello non conosce, controlli e secondo tentativo, contenuti rifiutati, errori in parole semplici, attese, indirizzi, la domanda prima di spendere, la chiave che sta solo nelle impostazioni, un gioco intero, la riga di comando.
-- `python -I test/test_glossary.py <cartella-vuota>`: il glossario dell'utente: termini trovati in un testo, controllo tollerante, quali traduzioni si rifanno e quali no, il traduttore locale con un server simulato.
-- `python -I test/test_gui_translators.py <cartella-vuota>`: i campi dei servizi IA, la domanda prima di spendere, la scelta per la traduzione mentre giochi e la finestra "Glossario" (la finestra di PatchSmith si apre per qualche secondo).
+- `python -I test/test_glossary.py <cartella-vuota>`: il glossario dell'utente: termini trovati in un testo, controllo tollerante, quali traduzioni si rifanno e quali no (anche subito, dopo il salvataggio), il traduttore locale con un server simulato.
+- `python -I test/test_terms.py <cartella-vuota>`: i termini tradotti in modi diversi: quali sono in elenco e quali no (sempre la stessa traduzione, plurali, verbi, copie numerate di un oggetto, termini già nel glossario), nomi di più parole, francese e russo, lingue senza spazi, 20.000 testi.
+- `python -I test/test_gui_translators.py <cartella-vuota>`: i campi dei servizi IA, la domanda prima di spendere, la scelta per la traduzione mentre giochi e la finestra "Glossario" con la scheda "Da controllare" (la finestra di PatchSmith si apre per qualche secondo).
 - `python -I test/test_gamemaker_json.py <cartella-vuota>`: file di localizzazione JSON (stile Forager) e tasto Ferma. Copre:
   - riconoscimento delle lingue e delle convenzioni (`*` = a capo, simbolo `U`), senza falsi positivi;
   - a capo bilanciati, frasi spezzate da `**` tradotte intere (ma non titoli ed elenchi), righe vuote `* *`, segnaposto `{con spazi}`;

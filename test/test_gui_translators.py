@@ -6,7 +6,9 @@ Usage: python -I test/test_gui_translators.py <empty_temp_folder>
   English and in Italian;
 - "List models" and "Check" in the background; the question before spending: "Cancel" stops, "Start" translates;
 - the translation while playing: the AI service only with a choice of its own;
-- "Glossary…": add, change, leave as it is, remove, close with the question; used by the next "Analyze and translate".
+- "Glossary…": add, change, leave as it is, remove, close with the question; used by the next "Analyze and
+  translate";
+- its "To check" tab: a term translated in two ways, the word chosen with a click, and only its sentences redone at once.
 PatchSmith's window opens for a few seconds; no network (fake services), no real game.
 """
 import json
@@ -18,11 +20,13 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask for a newer version
+os.environ["PATCHSMITH_INTERFACE"] = "en"  # (also when it is run by itself on a PC in another language)
 
 import tkinter as tk  # noqa: E402
 
 import fake_web_game  # noqa: E402
 from test_ai_service import KEY, Network, Response  # noqa: E402
+from test_terms import sentences  # noqa: E402
 from patchsmith import (ai_service, auto as automatic, glossary, gui, ollama, outcome, project,  # noqa: E402
                         theme, ui_language as ui, xunity_service)
 
@@ -239,6 +243,57 @@ def main(base):
         window = app._glossary()
         check("opened again: the terms are there", len(window.tree.get_children()) == 2)
         check("closed without changes: no question", window.close())
+
+        # --- 6. the terms translated in different ways
+        until(root, lambda: window._waiting is None or window.is_closed)
+        window = app._glossary()
+        until(root, lambda: window.found is not None)
+        check("nothing to check in this game: said", not window.checks.get_children()
+              and window.tabs.tab(1, "text") == "To check" and "No term" in window.examples.get("1.0", "end"))
+        window.close()
+        extra = sentences("relic", ["reliquia", "artefatto"])
+        p = project.Project(path, print)
+        p.memory.update(extra)
+        p._save_memory()
+        p._update_machine(list(extra))
+        fixed = next(t for t, v in extra.items() if "artefatto" in v)
+        p.fix({fixed: "Tradotta a mano con artefatto"})
+        window = app._glossary()
+        until(root, lambda: window.found is not None)
+        rows = [window.checks.item(i, "values") for i in window.checks.get_children()]
+        check("a term with two translations: in the tab, not in the glossary (%r)" % rows,
+              [r[0] for r in rows] == ["relic"] and "reliquia (5)" in rows[0][1] and "artefatto (5)" in rows[0][1]
+              and window.tabs.tab(1, "text") == "To check (1)" and "relic" not in window.terms)
+        window.tabs.select(1)
+        window.checks.selection_set("0")
+        root.update()
+        buttons = window.words.winfo_children()
+        examples = window.examples.get("1.0", "end")
+        check("the words used, with a sentence for each (%r)" % examples, sorted(b.cget("text") for b in buttons) == [
+            "artefatto", "reliquia"] and "reliquia" in examples and "artefatto" in examples)
+        next(b for b in buttons if b.cget("text") == "reliquia").invoke()
+        check("a click writes the word, nothing is added yet", window.term.get() == "relic"
+              and window.translation.get() == "reliquia" and "relic" not in window.terms)
+        window.add()
+        check("added: it leaves the tab", window.terms.get("relic") == "reliquia"
+              and not window.checks.get_children() and window.tabs.tab(1, "text") == "To check")
+        window.tree.selection_set([i for i, t in window._lines.items() if t == "relic"])
+        window.remove()
+        check("removed: it is to be checked again", len(window.checks.get_children()) == 1)
+        window.term.set("relic")
+        window.translation.set("reliquia")
+        del WINDOWS[:]
+        ANSWERS[:] = ["now", True]
+        before = len(network.requests)
+        window.save()
+        until(root, lambda: not app._busy(), 60)
+        sent = [t for c in network.contents()[before - len(network.requests):] for t in c["texts"].values()]
+        check("saved: it asks, with how many (%r)" % WINDOWS[0][1][:60], WINDOWS[0][0] == "Re-translate now?"
+              and WINDOWS[0][1].startswith("Translations that don't respect your glossary: 4."))
+        check("only its sentences are redone, not the one fixed by hand (%r)" % sent, sent and set(sent) == {
+            t for t, v in extra.items() if "artefatto" in v and t != fixed})
+        ANSWERS[:] = [None]
+        check("'Later': nothing starts", not app._glossary_saved(1, path) and not app._busy())
         leaks = []
         for folder, _dirs, files in os.walk(base):
             for name in files:

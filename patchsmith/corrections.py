@@ -466,17 +466,20 @@ def _new_round():
     return random.randint(1, 99_999)
 
 
-def retranslate(profile_path, texts, translator, log=print, test=False):
-    """Re-translates the texts chosen in the window (texts None: everything, see texts_to_retranslate). The chosen
+def retranslate(profile_path, texts, translator, log=print, test=False, for_glossary=False):
+    """Re-translates the texts chosen in the window (texts None: everything, see texts_to_retranslate; for_glossary:
+    the machine translations that do not respect the user's glossary, see Project.glossary_texts). The chosen
     texts are redone with new requests every time (also those fixed by hand: you chose them; see _new_round);
     "everything" with the normal requests (useful with the other model: Quality gives other answers). For Unity the
     changed lines go among those to write into the XUnity cache: the chosen ones always, with "everything" only those
     that still have PatchSmith's translation.
     Returns {retranslated, remaining_count, texts, interrupted (the reason, if the translator stopped)}."""
-    selected = texts is not None
-    if not selected:
-        texts, _ = texts_to_retranslate(load(profile_path, test, log))
+    selected = texts is not None and not for_glossary
     p = Project(profile_path, log, test=test)
+    if for_glossary:
+        texts = p.glossary_texts(getattr(translator, "uses_context", False))
+    elif not selected:
+        texts, _ = texts_to_retranslate(load(profile_path, test, log))
     dest = p.profile["target_language"]
     game = p.game_texts() if p.profile.get("file") else []
     orig = p.source_language([t for _, _, t, _ in game] or None)

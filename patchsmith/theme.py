@@ -94,6 +94,15 @@ def apply(root, choice="auto"):
                     lightcolor=c["border"], darkcolor=c["border"], relief="flat")
     style.map("Treeview.Heading", background=[("active", c["button_hover"])])
 
+    # tabs (the "Glossary" window)
+    style.configure("TNotebook", background=c["background"], bordercolor=c["border"], lightcolor=c["border"],
+                    darkcolor=c["border"], tabmargins=(0, 2, 0, 0))
+    style.configure("TNotebook.Tab", background=c["background"], foreground=c["muted"], bordercolor=c["border"],
+                    lightcolor=c["border"], padding=(12, 4))
+    style.map("TNotebook.Tab", background=[("selected", c["button"]), ("active", c["button_hover"])],
+              foreground=[("selected", c["text"])], lightcolor=[("selected", c["border"])],
+              expand=[("selected", (0, 0, 0, 0))], padding=[("selected", (12, 4))])
+
     # button next to a field ("Browse…"): no margin above and below, as tall as the field
     style.configure("Field.TButton", padding=(10, 0))
     # the small language flag: as big as the flag (the clam theme gives buttons at least 11 characters)

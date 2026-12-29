@@ -2626,11 +2626,13 @@ def reapply(folder, log=print, test=False, outcome=None):
     return done
 
 
-def retranslate(folder, texts=None, backend="local", log=print, test=False, outcome=None, model=None):
+def retranslate(folder, texts=None, backend="local", log=print, test=False, outcome=None, model=None,
+                for_glossary=False):
     """"Fix translations": re-translates the chosen texts now (texts=None: all the machine translations and the texts
     left untranslated; fixes made by hand stay), see corrections.retranslate, and then rewrites them into the game like
     "Reapply" (with the game closed: with the game open the new translations stay saved and the outcome says to press
-    "Reapply"). model: the local translator model to use (e.g. '12b'). True if everything is fine; the outcome in
+    "Reapply"). model: the local translator model to use (e.g. '12b'). for_glossary: only the machine translations that
+    do not respect the user's glossary. True if everything is fine; the outcome in
     outcome["outcome"], with extra["retranslation"] = {retranslated, remaining_count, texts, interrupted}."""
     from . import corrections
     path = find_profile(folder)
@@ -2640,7 +2642,7 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
                                         "first.")
         return False
     translator = corrections.create_translator("fake" if test else backend, model, log)
-    result = corrections.retranslate(path, texts, translator, log, test=test)
+    result = corrections.retranslate(path, texts, translator, log, test=test, for_glossary=for_glossary)
     interruption.check()
     registered = _read_profile(path).get("game_folder") or folder
     try:

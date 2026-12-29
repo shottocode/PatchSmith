@@ -139,9 +139,16 @@ In the end-of-operation dialogs, with texts left untranslated, translations the 
 - A text that is only the term gets your translation at once, with any translator, with the capitals of the text.
 - A term that stays as it is, is protected in the sentences too, with any translator, like the game's names.
 - Inside the sentences the other terms go to the local translator and to the AI services as an instruction. If the answer does not have the term (plurals, articles and accents do not count) the line is asked once more; then the translation is kept, and "Fix translations" shows it with the reason. Google, DeepL and MyMemory do not take instructions: with them the sentences do not change.
-- When you change a term, the next **Analyze and translate** redoes only the machine translations that do not respect it, once for each version of the term. What you fixed by hand is never touched. For Unity games this includes the sentences met while playing.
+- When you save a change, PatchSmith says how many machine translations do not respect the glossary and can redo only those at once (**Re-translate now**); otherwise the next **Analyze and translate** does, once for each version of the term. What you fixed by hand is never touched. For Unity games this includes the sentences met while playing.
 - A term with a capital letter ("Hope") is looked for only with the capital letter; one in lowercase in any way. Whole words only, except in Chinese, Japanese and Korean.
 - The translations that depend on your glossary do not go into the memory shared among the games.
+
+**To check** is the tab with the terms that the translations of this game call in different ways, for example "relic" translated "reliquia" in 20 texts and "oggetto" in 10. Choose one to see a sentence for each word used; press a word (or write another one), correct it if needed, and **Add or change** puts it in your terms. Nothing enters the glossary without you: in our tests a glossary filled in by the program also repeated the wrong words everywhere.
+
+- `terms.py` compares the originals with the translations already saved, without asking any translator. The terms are the names and labels of the game that also appear inside other texts, the words with a capital letter inside a sentence and, in English, the nouns that come back often. Which word of a translation stands for a term is learned from all the texts of the game together (statistical word alignment, IBM model 1). Plurals and endings count as the same word.
+- A term is listed if it is in at least four different texts and no word covers more than 85% of them. The first ones are those with more texts to change; at most 60 are shown. It takes about a second for a game with 20,000 short texts, in the background.
+- It is a list to look at, not a list of mistakes: "light" can rightly be "luce" in one place and "leggero" in another. If a word has two meanings, leave it out of the glossary.
+- Not available when the original or the translation is in a language written without spaces (Japanese, Chinese, Thai).
 
 ### Giving a translation to someone else
 
@@ -1067,8 +1074,9 @@ The individual tests:
   - translations the game cannot display (a character the font lacks): the automatic one redone right away with the instruction, the one fixed by hand noted and stated in the outcome, also after "Reapply";
   - redone saved translations that still fail (redone identical, or with writing into the game): new seeds at every run, noted as suspicious and left after 6 attempts; an unexpected error in the new rounds does not stop the writing into the game; the shared memory does not take a new translation in another language; "copied reference" only for sentences.
 - `python -I test/test_ai_service.py <empty-folder>`: the AI services, with a fake service on this PC and fake answers (no real calls). Both protocols, answers written in odd ways, options a model does not know, checks and second attempt, refused contents, errors in plain words, waits, addresses, the question before spending, the key that is only in the settings, a whole game, the command line.
-- `python -I test/test_glossary.py <empty-folder>`: the user's glossary: terms found in a text, tolerant check, which translations are redone and which are not, the local translator with a simulated server.
-- `python -I test/test_gui_translators.py <empty-folder>`: the fields of the AI services, the question before spending, the choice for the translation while playing and the "Glossary" window (PatchSmith's window opens for a few seconds).
+- `python -I test/test_glossary.py <empty-folder>`: the user's glossary: terms found in a text, tolerant check, which translations are redone and which are not (also at once, after saving), the local translator with a simulated server.
+- `python -I test/test_terms.py <empty-folder>`: the terms translated in different ways: which ones are listed and which are not (always the same translation, plurals, verbs, numbered copies of an object, terms already in the glossary), names of more words, French and Russian, languages without spaces, 20,000 texts.
+- `python -I test/test_gui_translators.py <empty-folder>`: the fields of the AI services, the question before spending, the choice for the translation while playing and the "Glossary" window with its "To check" tab (PatchSmith's window opens for a few seconds).
 - `python -I test/test_gamemaker_json.py <empty-folder>`: JSON localization files (Forager style) and the Stop button. Covers:
   - recognition of languages and conventions (`*` = line break, `U` symbol), without false positives;
   - balanced line breaks, sentences split by `**` translated whole (but not titles and lists), empty `* *` lines, `{with spaces}` placeholders;

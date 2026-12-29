@@ -1,10 +1,10 @@
-# PatchSmith (v0.5.2)
+# PatchSmith (v0.6.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.5.2 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.5.2/PatchSmith-0.5.2-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.6.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.6.0/PatchSmith-0.6.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -20,13 +20,13 @@ Windows only. The interface is in Italian and English (the flag button switches 
 
 ## Download and start
 
-1. Download [`PatchSmith-0.5.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.5.2/PatchSmith-0.5.2-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.6.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.6.0/PatchSmith-0.6.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
 5. Start the game.
 
-**Restore originals** puts back the original files, byte for byte; your translations stay saved, so **Analyze and translate** brings them back in a moment. **Fix translations…** lists every translated line, with the ones worth checking (left untranslated, too long, suspicious), and writes your corrections into the game. **Glossary…** is where you write how you want the terms of a game translated (for example "Slime" = "Melma" in Italian), or that they stay as they are. **Create report** makes a zip to send to whoever helps you (without your keys or your email).
+**Restore originals** puts back the original files, byte for byte; your translations stay saved, so **Analyze and translate** brings them back in a moment. **Fix translations…** lists every translated line, with the ones worth checking (left untranslated, too long, suspicious), and writes your corrections into the game. **Glossary…** is where you write how you want the terms of a game translated (for example "Slime" = "Melma" in Italian), or that they stay as they are; its **To check** tab lists the terms that were translated in different ways, so you can choose the right word and re-translate only those sentences. **Create report** makes a zip to send to whoever helps you (without your keys or your email).
 
 **Shared translation…** puts the translation of a game in one small file for whoever has the same game, or uses a file that someone gave you. The file has no game files and none of the game's original texts: PatchSmith recognizes them from a fingerprint, checks every translation before using it, and translates what the file doesn't have.
 

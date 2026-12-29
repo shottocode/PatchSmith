@@ -2,6 +2,12 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.6.0
+
+**New**
+- **Glossary…** has a new tab, **To check**: the terms of the game that the translations call in different ways ("relic" that is now "reliquia", now "oggetto"), with the words used and a sentence for each. Click the right word, or write another one, and it goes into your glossary. PatchSmith never fills it in by itself.
+- When you save the glossary, PatchSmith can re-translate at once only the translations that don't respect it, and write them into the game. What you fixed by hand is not touched.
+
 ## 0.5.2
 
 **New**

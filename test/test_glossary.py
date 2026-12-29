@@ -6,6 +6,7 @@ Usage: python -I test/test_glossary.py <empty_temp_folder>
 - a text equal to a term: its translation, without asking for it, with any translator; terms left as they are protected;
 - inside the sentences: in the request of the translators that accept instructions, not in that of the others;
 - when a term changes: only the machine translations that don't respect it are redone, once; those fixed by hand never;
+- the saved translations that don't respect it can be redone at once (corrections.retranslate): those and no others;
 - the shared translation memory stays without the user's choices; the glossary follows the game copied elsewhere;
 - the local translator: the terms in its prompt, one more attempt, then the first translation stays.
 No network, no Ollama, no real game.
@@ -172,6 +173,29 @@ def main(base):
     asked = len(plain.asked)
     Project(path, silent).translate_texts(["The slime is asleep near the gate"], plain, "en", "it")
     check("its sentences are not redone: it can't follow the glossary", len(plain.asked) == asked)
+
+    # --- 5b. "Re-translate now", after saving the glossary
+    path, data = profile_of(base, "now")
+    texts = ["The slime is asleep near the gate", "Two slimes block the road", "The road is closed today", "Slime",
+             "Ask Hope about the key"]
+    Project(path, silent).translate_texts(texts, Translator(True), "en", "it")
+    Project(path, silent).fix({texts[0]: by_hand})
+    glossary.save(glossary.path(data), {"slime": "melma", "Hope": "Hope"}, {})
+    plain, now = Translator(False), Translator(True)
+    check("what would change, with each kind of translator",
+          sorted(Project(path, silent).glossary_texts(False)) == sorted(texts[3:])
+          and sorted(Project(path, silent).glossary_texts()) == sorted([texts[1]] + texts[3:]))
+    result = corrections.retranslate(path, None, plain, silent, for_glossary=True)
+    p = Project(path, silent)
+    check("without instructions: the exact text and the names (%r)" % plain.asked, result["texts"] == 2
+          and plain.asked == ["Ask [[0]] about the key"] and p.memory["Slime"] == "Melma"
+          and p.memory[texts[1]] == SENTENCES[texts[1]][0])
+    result = corrections.retranslate(path, None, now, silent, for_glossary=True)
+    p = Project(path, silent)
+    check("with instructions: the sentences too, and only those (%r)" % now.asked, result["retranslated"] == 1
+          and now.asked == [texts[1]] and p.memory[texts[1]] == SENTENCES[texts[1]][1])
+    check("the translation fixed by hand and the others stay", p.memory[texts[0]] == by_hand
+          and p.memory[texts[2]] == SENTENCES[texts[2]][0] and not p.glossary_texts())
 
     # --- 6. the choices of a game stay in that game
     path, data = profile_of(base, "other")

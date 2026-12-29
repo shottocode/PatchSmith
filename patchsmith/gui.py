@@ -55,6 +55,7 @@ GOOGLE_WARNING = ("Free Google uses the address of Google's web translator, whic
                   "translates the missing phrases.\n\nFor translating an entire game, it's best to use a local "
                   "translator (on your PC, with no limits) or DeepL with your free key.")
 LOCAL_MODELS = {"4b": "Fast (4B)", "12b": "Quality (12B, slower)"}
+FOLLOW_GLOSSARY = ("local", "ai")  # the translators that use the terms of the glossary inside the sentences too
 # the preliminary checks (automatic.preflight_checks): title and type of the dialog
 PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": ("Language to check", "warning"),
                         "READ_ONLY": ("Protected game folder", "error"),
@@ -1828,8 +1829,21 @@ class App:
         from . import gui_glossary
         return None if self._busy() else gui_glossary.open_window(self)
 
-    def _glossary_saved(self, count):
+    def _glossary_saved(self, count, profile_path=None):
+        """The glossary has changed: the machine translations that do not respect it can be redone at once."""
         self._log("Glossary saved (terms: %d): press 'Analyze and translate' to use it in the game." % count)
+        backend = self._backend()
+        try:
+            texts = project.Project(profile_path, lambda *_: None, test=backend == "fake").glossary_texts(
+                backend in FOLLOW_GLOSSARY) if profile_path else []
+        except (OSError, ValueError, RuntimeError):
+            texts = []
+        if texts and theme.choose(
+                self.root, self.colors, "Re-translate now?", "Translations that don't respect your glossary: %d. "
+                "PatchSmith can re-translate only these now, and write them into the game.\n\nOtherwise they are "
+                "redone at the next \"Analyze and translate\"." % len(texts),
+                [("Re-translate now", "now"), ("Later", None)], "question") == "now":
+            self._retranslate_fixes(for_glossary=True)
 
     def _open_translations_file(self):
         """"Open the file (advanced)": the translations file in the default program (or in Notepad)."""
@@ -1862,20 +1876,21 @@ class App:
         self.state.set("Corrections saved: writing them into the game…")
         self._reapply()
 
-    def _retranslate_fixes(self, texts=None, model=None):
-        """From "Fix translations": re-translates the chosen texts (texts=None: "Re-translate everything") with the
-        chosen translator or with the local translator and the given model, then writes them to the game
-        (automatic.retranslate)."""
+    def _retranslate_fixes(self, texts=None, model=None, for_glossary=False):
+        """From "Fix translations": re-translates the chosen texts (texts=None: "Re-translate everything";
+        for_glossary: those that do not respect the glossary) with the chosen translator or with the local translator
+        and the given model, then writes them to the game (automatic.retranslate)."""
         backend = self._backend()
         if model and backend != "fake":  # a chosen model is the local translator's
             backend = "local"
         test = backend == "fake"
-        if self._preflight("reapply", lambda: self._retranslate_fixes(texts, model)) is None:
+        if self._preflight("reapply", lambda: self._retranslate_fixes(texts, model, for_glossary)) is None:
             return
 
         def _work(folder):
             outcome = {}
-            done = automatic.retranslate(folder, texts, backend, self._log, test=test, outcome=outcome, model=model)
+            done = automatic.retranslate(folder, texts, backend, self._log, test=test, outcome=outcome, model=model,
+                                         for_glossary=for_glossary)
             return outcome.get("outcome") or Outcome("OK" if done else "PARTIAL")
 
         self._retry = self._reapply  # (the new translations are already saved: "Try again" writes them to the game)

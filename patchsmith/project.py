@@ -1404,9 +1404,10 @@ class Project:
         """True if the user's glossary has a say on this text: its translation is only of this game."""
         return bool(self._glossary) and (self._glossary.exact(text) is not None or bool(self._glossary.found(text)))
 
-    def glossary_texts(self):
+    def glossary_texts(self, instructions=True):
         """The texts of the translation memory whose machine translation does not respect the user's glossary (for the
-        games whose texts are also found while playing, and are not in their files)."""
+        games whose texts are also found while playing, and are not in their files). instructions: False for a
+        translator that does not follow the terms inside the sentences: only the texts that would change with it."""
         self._prepare_names()
         if not self._glossary:
             return []
@@ -1415,7 +1416,8 @@ class Project:
         for t, v in self.memory.items():
             if isinstance(v, str) and self.is_machine(t):
                 whole = self._glossary.exact(t)
-                if v != whole if whole is not None else (self._outside_glossary(t) or lost_names(t, v, kept)):
+                if v != whole if whole is not None else (
+                        instructions and self._outside_glossary(t) or lost_names(t, v, kept)):
                     output.append(t)
         return output
 

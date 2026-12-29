@@ -7,9 +7,10 @@ The third column says which games PatchSmith translated, and which of them lost 
 update (checks.translated_games: read only, it comes a moment after the list). The translated games whose folder was
 chosen with "Browse…" are listed too.
 
-Keyboard: what you type searches (also the store and the state: "gog", "translated"); down arrow (or Enter) from the search goes to the list (or
-chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc empties the search, then
-closes the window. The list is read in the background: a disk that has to wake up does not freeze the window.
+Keyboard: what you type searches (also the store and the state: "gog", "translated"); down arrow (or Enter) from the
+search goes to the list (or chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc
+empties the search, then closes the window. The list is read in the background: a disk that has to wake up does not
+freeze the window.
 """
 import os
 import threading
