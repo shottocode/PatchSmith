@@ -50,6 +50,14 @@ SERVICE_PLUGIN = "BepInEx/plugins/Patchsmith/Patchsmith.Servizio.dll"
 # written by the plugin at every game start: whether and how it started the translator (for the after-play checks)
 SERVICE_STATE = "BepInEx/patchsmith-servizio-stato.txt"
 SERVICE_SOURCE = os.path.join(PROJECT_FOLDER, "components", "plugin", "PatchsmithServizio.cs")
+# Unity's text components draw the characters one by one, from left to right. For these languages (Arabic and Hebrew go
+# from right to left, the Arabic letters join, the Hindi i goes before its consonant) a second plugin prepares the
+# texts when XUnity gives them to the component: XUnity's cache and the translation memory keep them as they are read
+WRITING_LANGS = ("ar", "he", "hi")
+WRITING_PLUGIN = "BepInEx/plugins/Patchsmith/Patchsmith.Writing.dll"
+WRITING_SOURCES = [os.path.join(PROJECT_FOLDER, "components", "plugin", n)
+                   for n in ("PatchsmithWriting.cs", "PatchsmithShaping.cs")]
+WRITING_READY_WORDS = "Patchsmith writing: ready"  # (in BepInEx's log, at every start of the game)
 BEPINEX_LOG = "BepInEx/LogOutput.log"
 # Presence of another mod loader: better not to install a second one.
 CONFLICTS = ["BepInEx", "MelonLoader", "winhttp.dll", "version.dll", "doorstop_config.ini", ".doorstop_version"]
@@ -610,9 +618,18 @@ _IL2CPP_REFERENCES = (
 
 
 def _compile_plugin(folder, info):
-    """Compiles the plugin that starts the service against THIS game's libraries (so it works with every Unity
-    version); for IL2CPP against BepInEx 6 (-define:IL2CPP, see PatchsmithServizio.cs). Writes under a temporary name
-    and then renames."""
+    """The plugin that starts the service (PatchsmithServizio.cs)."""
+    _compile(folder, info, SERVICE_PLUGIN, [SERVICE_SOURCE])
+
+
+def _compile_writing(folder, info):
+    """The plugin that writes the languages of WRITING_LANGS as they are read (PatchsmithWriting.cs)."""
+    _compile(folder, info, WRITING_PLUGIN, WRITING_SOURCES, ["BepInEx/core/0Harmony.dll"])
+
+
+def _compile(folder, info, plugin, sources, others=()):
+    """Compiles a plugin against THIS game's libraries (so it works with every Unity version); for IL2CPP against
+    BepInEx 6 (-define:IL2CPP). others: more libraries of BepInEx. Writes under a temporary name and then renames."""
     csc = _csc()
     if not csc:
         raise UnityError("the Windows C# compiler (.NET Framework 4) is missing")
@@ -627,11 +644,12 @@ def _compile_plugin(folder, info):
                                                           "UnityEngine.dll", "UnityEngine.CoreModule.dll")
                       if os.path.exists(os.path.join(managed, n))]
         references.append(_path(folder, "BepInEx/core/BepInEx.dll"))
-    dest = _path(folder, SERVICE_PLUGIN)
+    references += [_path(folder, rel) for rel in others]
+    dest = _path(folder, plugin)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     temp_file = dest + TMP_SUFFIX
     command = [csc, "-nologo", "-noconfig", "-nostdlib", "-target:library", "-optimize", "-out:" + temp_file] + \
-        options + ["-r:" + r for r in references] + [SERVICE_SOURCE]
+        options + ["-r:" + r for r in references] + list(sources)
     outcome = subprocess.run(command, capture_output=True, timeout=180,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if outcome.returncode != 0 or not os.path.exists(temp_file):
@@ -734,6 +752,44 @@ def disable_service(folder):
     except OSError:
         pass
     return dropped
+
+
+def needs_writing(a):
+    """True if the texts of this language need PatchSmith's plugin to be written as they are read (WRITING_LANGS)."""
+    return language.comparison_key(a) in WRITING_LANGS
+
+
+def writing_problem(info):
+    """Why the plugin of needs_writing cannot be in this game (None if it can): it needs BepInEx."""
+    if info["backend"] == "il2cpp":
+        return "32-bit Unity IL2CPP game" if info["architecture"] != "x64" else il2cpp_problem(info)
+    return None
+
+
+def writing_note(a):
+    """How the texts look without that plugin."""
+    if language.comparison_key(a) == "hi":
+        return "In this game some vowels will not be in their place: Unity doesn't know how to write Hindi by itself."
+    return ("In this game the texts will be written backwards, from left to right: Unity doesn't know how to write %s "
+            "by itself." % language.label(a))
+
+
+def _configure_writing(folder, info, a, log):
+    """Puts the plugin of WRITING_LANGS in the game, or removes it if the language is another one now."""
+    path = _path(folder, WRITING_PLUGIN)
+    if needs_writing(a):
+        try:
+            _compile_writing(folder, info)
+            log(DETAIL + "  %s: PatchSmith prepares the texts in the game, so that they are written as they are read"
+                % language.label(a))
+        except (UnityError, OSError, subprocess.SubprocessError) as e:
+            log("  ! %s (%s)" % (writing_note(a), e))
+    elif os.path.exists(path):
+        os.remove(path)
+        try:
+            os.rmdir(os.path.dirname(path))
+        except OSError:  # (the other plugin is there)
+            pass
 
 
 def google_free():
@@ -1455,6 +1511,7 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
         for rel, entry in entries.items():
             _write_entry(folder, rel, entry)
         _configure_translator(folder, info, src_lang, a, local, profile_name, log)
+        _configure_writing(folder, info, a, log)
         if bepinex_entrypoint(folder, info["unity_version"]):
             log(DETAIL + "  Unity 6: BepInEx will start at the first MonoBehaviour (starting at Application, the game "
                          "would crash)")
@@ -1564,6 +1621,7 @@ def _update(folder, manifest, info, src_lang, a, log, local=None, profile_name=N
                 raise UnityError("I can't put %s back: use 'Restore originals' and reinstall." % rel)
             _write_entry(folder, rel, entries[rel])
     _configure_translator(folder, info, src_lang, a, local, profile_name, log)
+    _configure_writing(folder, info, a, log)
     if bepinex_entrypoint(folder, info["unity_version"]):
         log(DETAIL + "  Unity 6: BepInEx will start at the first MonoBehaviour (starting at Application, the game "
                      "would crash)")

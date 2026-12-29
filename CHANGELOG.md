@@ -2,6 +2,16 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.6.1
+
+**Fixed**
+- Unity games translated into **Arabic** and **Hebrew**: the texts were written backwards, from left to right, and the Arabic letters were not joined. Now they are written as they are read, also with numbers, names and colored words in the middle, and long sentences go to a new line the right way.
+- Unity games translated into **Hindi**: some vowels ended up after their consonant instead of before it. The consonants of a group are still written separately, because Unity doesn't know how to join them.
+- Unity IL2CPP games that PatchSmith translates in their own text tables, without mods: for these three languages it also installs BepInEx and XUnity.AutoTranslator, which are needed to write them. Where they can't start, PatchSmith says before translating how the texts will look.
+- Unity games with Unity Localization that also use XUnity.AutoTranslator: the text tables are translated also when the game's fonts lack the letters of the language, since a font of Windows draws them.
+
+For a game already translated into one of these languages, press **Analyze and translate** once: the translations stay.
+
 ## 0.6.0
 
 **New**

@@ -180,7 +180,8 @@ def main(base):
     expected_list = ["PatchSmith.exe", "PatchSmith.pyw", "smith.py", "LEGGIMI.md", "README.md", "LICENSE",
               "patchsmith/gui.py", "patchsmith/launcher.cs", "docs/TECNICO.md", "docs/TECHNICAL.md",
               "patchsmith/icon/16.png", "patchsmith/ui_language/it.json", "data/rules.ini",
-              "components/plugin/PatchsmithServizio.cs", "runtime/pythonw.exe", "runtime/DLLs/_tkinter.pyd",
+              "components/plugin/PatchsmithServizio.cs", "components/plugin/PatchsmithWriting.cs",
+              "components/plugin/PatchsmithShaping.cs", "runtime/pythonw.exe", "runtime/DLLs/_tkinter.pyd",
               "runtime/Lib/tkinter/__init__.py", "runtime/LICENSE.txt"]
     absent = [a for a in expected_list if not os.path.isfile(os.path.join(folder, *a.split("/")))]
     pth = [n for n in os.listdir(runtime) if n.endswith("._pth")]

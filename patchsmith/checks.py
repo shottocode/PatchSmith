@@ -693,6 +693,9 @@ def _verify_unity(c):
             remedy=lambda: _reconfigure(c), safe=True,
             signal="service:" + "|".join(faults), key="reconfigure", action="create_report"))
 
+    # 4b) the plugin that writes Arabic, Hebrew and Hindi as they are read
+    problems += _verify_writing(c, log_text)
+
     # 5) who translates new lines, configuration and the version of PatchSmith that wrote it
     problems += _verify_config(c, manifest)
 
@@ -705,6 +708,23 @@ def _verify_unity(c):
     # 7) the live translator did not start or had no translators (service log)
     problems += _verify_service_log(c)
     return problems
+
+
+def _verify_writing(c, log_text):
+    """For the languages that Unity cannot write (adapter_unity.needs_writing): PatchSmith's plugin must be in the
+    game, and it must have started in the last session (log_text: BepInEx's log)."""
+    a = _unity_languages(c)[1]
+    if not adapter_unity.needs_writing(a):
+        return []
+    note = adapter_unity.writing_note(a)
+    if not os.path.exists(os.path.join(c.folder, *adapter_unity.WRITING_PLUGIN.split("/"))):
+        return [Problem("WRITING", "warning", "%s I'm adding the part of PatchSmith that does it." % note,
+                        remedy=lambda: _reconfigure(c), safe=True, signal="writing:missing", key="reconfigure",
+                        action="create_report")]
+    if "Chainloader startup complete" in log_text and adapter_unity.WRITING_READY_WORDS not in log_text:
+        return [Problem("WRITING", "warning", "%s The part of PatchSmith that does it didn't start in the last session."
+                        % note, signal="writing:not-started", action="create_report")]
+    return []
 
 
 def _verify_config(c, manifest):

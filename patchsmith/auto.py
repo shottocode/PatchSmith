@@ -1693,6 +1693,21 @@ def _prepare_unity_tables(folder, existing, origin, dest_lang, log, translate_an
     return path
 
 
+def _writes_in_game(folder, dest_lang, log):
+    """True if the texts of this language need PatchSmith's plugin in the game (adapter_unity.needs_writing) and
+    BepInEx, which loads it, can start there: then BepInEx and XUnity are installed also in a game whose own tables
+    have all the texts. If it can't, says how the texts will look."""
+    if not adapter_unity.needs_writing(dest_lang):
+        return False
+    problem = adapter_unity.writing_problem(adapter_unity.analyze(folder))
+    if problem:
+        log("  ! %s (%s)" % (adapter_unity.writing_note(dest_lang), problem))
+        return False
+    log("  %s: BepInEx and XUnity.AutoTranslator are needed too, to write the texts as they are read"
+        % language.label(dest_lang))
+    return True
+
+
 def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_anyway=False):
     """Game profile for a Unity IL2CPP game with its own text tables in the game's data (see adapter_unity_assets):
     the source language (with "auto", English) is translated there, without mods. Returns:
@@ -1717,7 +1732,7 @@ def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_an
         return "official", sorted(languages)
     entries = [{"path": os.path.relpath(p, folder).replace(os.sep, "/"), "format": "unity-assets",
                 "language": source} for p, _ in found]
-    if not whole:
+    if not whole or _writes_in_game(folder, dest_lang, log):
         log("  The game has some text tables of its own: also translating the %s ones, %d texts, inside %s (automatic "
             "backup)" % (language.label(source), len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
         return entries
@@ -1762,10 +1777,17 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
             return None, _mark(outcome, "NOT_SUPPORTED", REASON_TABLES_WITHOUT_SOURCE % (
                 language.label(source), ", ".join(dict.fromkeys(_language_name(c) for c in tables[1]))),
                 engine="unity-localization", actions=["create_report"])
-        if tables:
-            return tables, outcome
+        own = None
         try:
-            own = _prepare_unity_assets(root, existing or find_profile(root), origin, dest_lang, log, translate_anyway)
+            if not tables:
+                own = _prepare_unity_assets(root, existing or find_profile(root), origin, dest_lang, log,
+                                            translate_anyway)
+            elif _writes_in_game(root, dest_lang, log):
+                existing, entries = tables, _read_profile(tables)["file"]
+            else:
+                if adapter_unity.manifest_present(root):  # translated before into a language that needed it
+                    adapter_unity.uninstall(root, _read_profile(tables)["name"], log)
+                return tables, outcome
         except adapter_unity.UnityError as e:  # the game is open, or its files are not as PatchSmith left them
             log("  ! %s" % e)
             return None, _mark(outcome, "GAME_OPEN" if e.code == "GAME_OPEN" else "ERROR", str(e), engine="unity",
@@ -1803,7 +1825,7 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
         existing = existing or find_profile(folder)
     if existing:
         profile = _read_profile(existing)
-        if profile.get("engine") != "unity" and profile.get("file"):
+        if profile.get("engine") != "unity" and profile.get("file") and not entries:
             log("  (The profile also included text file translations: with Unity, translations are only done within "
                 "the game)")
         profile.update({"engine": "unity", "source_language": origin, "target_language": dest_lang,
@@ -2395,6 +2417,8 @@ def _apply_outcome(outcome, project, engine):
     entries = project.profile.get("file") or []
     if entries and all(v.get("format") == "gamemaker-code" for v in entries):
         fields["extra"]["in_code"] = True  # no language to choose in the game
+    if engine == "unity-localization":
+        fields["extra"].update(_writing_extra(project.profile))
     left_in = project.profile.get("texts_left_in")  # (see _out_of_reach) never the outcome of a translated game
     if left_in:
         fields["extra"]["left_in"] = left_in
@@ -2417,6 +2441,16 @@ def _apply_outcome(outcome, project, engine):
         _mark(outcome, "PARTIAL", left_in, **fields)
     else:
         _mark(outcome, "OK", **fields)
+
+
+def _writing_extra(profile):
+    """For the outcome of a Unity game: {"writing": how the texts look} if the language needs PatchSmith's plugin
+    (adapter_unity.needs_writing) and it is not in the game."""
+    a = profile["target_language"]
+    if not adapter_unity.needs_writing(a) or os.path.exists(os.path.join(
+            profile["game_folder"], *adapter_unity.WRITING_PLUGIN.split("/"))):
+        return {}
+    return {"writing": adapter_unity.writing_note(a)}
 
 
 def _after_writing(profile, log, outcome, set_=True):
@@ -2857,8 +2891,8 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
 
     def _unity_outcome():
         _write_outcome(outcome, project, texts, True, "unity", live, incomplete_note, actions)
-        if outcome is not None and note:
-            outcome["outcome"].extra["live_note"] = note
+        if outcome is not None:
+            outcome["outcome"].extra.update(dict(_writing_extra(profile), **({"live_note": note} if note else {})))
 
     if test:
         log("  (offline test: fake translations don't get cached by XUnity)")

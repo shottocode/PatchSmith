@@ -356,6 +356,7 @@ def _written_text(e, op, other=True):
     if e.live:
         lines.append("New phrases while playing: %s." % LIVE.get(e.live, e.live))
         lines.append(LIVE_NOTES.get(e.extra.get("live_note"), ""))
+    lines.append(e.extra.get("writing", ""))  # (adapter_unity.writing_note)
     if e.code == "PARTIAL" and e.reason:
         lines.append(e.reason)
     lines += _attempts_text(e)

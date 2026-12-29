@@ -2377,8 +2377,11 @@ class Project:
 
     def _tmp_chars(self, entry):
         """The characters the game's TextMeshPro fonts can draw (font_unity), or None if unknown (no
-        limit). Read once per translation; the result stays in memory/<game>.unity/font.json until the game's files
-        change."""
+        limit), or if XUnity is in the game too and draws the missing letters with a font of Windows
+        (adapter_unity.fallback_font). Read once per translation; the result stays in memory/<game>.unity/font.json
+        until the game's files change."""
+        if self.profile.get("engine") == "unity" and self.profile.get("fallback_font"):
+            return None
         if not hasattr(self, "_allowed_tmp"):
             self._allowed_tmp = None
             data = font_unity.bundle_data(self.profile["game_folder"], entry["path"])
