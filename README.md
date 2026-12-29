@@ -55,10 +55,11 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | TyranoScript / TyranoBuilder / TyranoStudio | **Supported (new)**: sentences, names, choices and buttons of the scenario files (`.ks`). Texts written in the game's scripts stay as they are |
 | Ren'Py 6.18 or newer | **Supported**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
 | Games with gettext catalogues (`.mo`, `.po`) | **Supported (new)**: PatchSmith adds a catalogue for the new language and also puts it in the place of the original one, with a backup |
-| Unity IL2CPP (64-bit) without Unity Localization | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |
+| Unity IL2CPP with its own text tables (JSON files inside the game's data, at least two languages) | **Supported**: translates them inside the game's data, without mods, also in 32-bit games |
+| Unity IL2CPP (64-bit) without text tables | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |
 | Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
 | Unreal Engine without `.locres` files | **Supported (new)**: PatchSmith reads the texts from the game's data and adds the translation in a new patch pak. Those that Unreal itself cannot translate stay in the original language |
-| Unity IL2CPP 32-bit without Unity Localization, encrypted Unreal paks, GameMaker compiled with YYC without text files, RPG Maker 2000 and 2003, KiriKiri, Wolf | Detected, not supported yet |
+| Unity IL2CPP 32-bit without text tables, encrypted Unreal paks, GameMaker compiled with YYC without text files, RPG Maker 2000 and 2003, KiriKiri, Wolf | Detected, not supported yet |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |
 
 Machine translation has no context: expect machine-translation quality.

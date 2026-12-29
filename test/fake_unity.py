@@ -170,9 +170,14 @@ def _kind(class_, tree, trees):
     return t + struct.pack("<ii", len(tree), len(buffer)) + lines + bytes(buffer) + struct.pack("<i", 0)
 
 
-def serialized_file(objects, trees=True, unity_version="2022.3.62f2"):
-    """Serialized file (version 22) with the objects [(class, tree, bytes)]: one type for each (class, tree);
-    trees=False like the files of <game>_Data (without the type trees)."""
+def text_asset(name, text):
+    """Object for serialized_file: a TextAsset."""
+    return 49, None, _string(name) + _string(text)
+
+
+def serialized_file(objects, trees=True, unity_version="2022.3.62f2", version=22):
+    """Serialized file (version 22; 23 has the same layout) with the objects [(class, tree, bytes)]: one type for
+    each (class, tree); trees=False like the files of <game>_Data (without the type trees)."""
     kinds, indices = [], {}
     for class_, tree, _ in objects:
         key = (class_, id(tree))
@@ -193,7 +198,7 @@ def serialized_file(objects, trees=True, unity_version="2022.3.62f2"):
     data_start = 48 + len(half)
     data_start += -data_start % 16
     total = data_start + len(body)
-    head = struct.pack(">IIII", 0, 0, 22, 0) + b"\x00" * 4 + struct.pack(">IqqQ", len(half), total, data_start, 0)
+    head = struct.pack(">IIII", 0, 0, version, 0) + b"\x00" * 4 + struct.pack(">IqqQ", len(half), total, data_start, 0)
     return head + half + b"\x00" * (data_start - 48 - len(half)) + body
 
 

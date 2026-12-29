@@ -4,12 +4,15 @@ only).
 - UnityFS: header, compressed blocks (LZ4/LZ4HC in pure Python, LZMA with the standard library) and the inner
   files. It is rewritten without compression (Unity accepts it); the data of the inner files stays identical byte for
   byte except for the changed ones. Index reads a large bundle in pieces, only the blocks it needs (read only).
-- Serialized file (versions 17-22): types with their field tree (type tree), object table, data.
+- Serialized file (versions 17-23): types with their field tree (type tree), object table, data.
   An object is read by following the field tree; to change some texts only those strings are rewritten
   (length, text, 4-byte alignment) and positions and sizes are updated in the object table.
 """
 import lzma
 import struct
+
+
+MAX_SERIALIZED = 23  # version of the serialized files written by Unity 6000.5 (the same layout as 22)
 
 
 class UnityError(ValueError):
@@ -189,6 +192,30 @@ class Bundle:
         return output
 
 
+def archive_head(index, blocks, nodes):
+    """Header and index of a bundle rewritten with these blocks [(decompressed, compressed, flags)] and inner files
+    [(name, shift, size, flags)]; the data of the blocks follows it. The index is not compressed."""
+    info = bytearray(16) + struct.pack(">i", len(blocks))
+    for block in blocks:
+        info += struct.pack(">IIH", *block)
+    info += struct.pack(">i", len(nodes))
+    for name, shift, size, flags in nodes:
+        info += struct.pack(">qqI", shift, size, flags) + name.encode("utf-8") + b"\x00"
+    markers = 0x40 | (index.markers & 0x200)  # (the index right after the header, as in Bundle.serialize)
+    head = b"UnityFS\x00" + struct.pack(">I", index.version) + index.player_version.encode() + b"\x00" + \
+        index.unity_version.encode() + b"\x00"
+    head_length = len(head) + 20
+    if index.version >= 7:
+        head_length = (head_length + 15) // 16 * 16
+    data_start = head_length + len(info)
+    if markers & 0x200:
+        data_start = (data_start + 15) // 16 * 16
+    total = data_start + sum(b[1] for b in blocks)
+    head += struct.pack(">qIII", total, len(info), len(info), markers)
+    head += b"\x00" * (head_length - len(head)) + bytes(info)
+    return head + b"\x00" * (data_start - len(head))
+
+
 MAX_BLOCK = 256 * 1024 * 1024  # larger LZ4 blocks (decompressed) are not read: too much memory at once
 # (uncompressed blocks and large LZMA ones are read in pieces of _LZMA_PIECE)
 _LZMA_PIECE = 16 * 1024 * 1024
@@ -200,10 +227,11 @@ class Index:
     pieces() returns the decompressed bytes of a part little by little."""
 
     def __init__(self, path):
-        self._f = open(path, "rb")
+        """path: also a file already open (it is closed by who opened it)."""
+        self._f = path if hasattr(path, "read") else open(path, "rb")
         try:
             size = self._f.seek(0, 2)
-            (self.version, _player, self.unity_version, self.markers, self.blocks, self.nodes,
+            (self.version, self.player_version, self.unity_version, self.markers, self.blocks, self.nodes,
              self.data_start) = _header(self._read, size)
         except BaseException:
             self._f.close()
@@ -265,13 +293,14 @@ class Index:
             raise UnityError("block too large (%d MB)" % (decompressed // (1024 * 1024)))
         yield _decompress(self._read(position, compressed), kind, decompressed)
 
-    def pieces(self, start=0, end=None):
+    def pieces(self, start=0, end=None, first=None):
         """Decompressed [(position, bytes)] covering the data from 'start' to 'end' (positions in the decompressed
-        data, e.g. an inner file: start, start + size). Only the blocks needed are read."""
+        data, e.g. an inner file: start, start + size). Only the blocks needed are read. first: (number, decompressed
+        position, compressed position) of the block to begin with, if known."""
         if end is None:
             end = sum(b[0] for b in self.blocks)
-        pos_c, pos_u = self.data_start, 0
-        for decompressed, compressed, markers in self.blocks:
+        number, pos_u, pos_c = first or (0, 0, self.data_start)
+        for decompressed, compressed, markers in self.blocks[number:] if number else self.blocks:
             if pos_u >= end:
                 break
             if pos_u + decompressed > start and markers & 0x3F == 0:  # uncompressed: only the part needed
@@ -351,13 +380,13 @@ class ObjectInfo:
 
 
 class SerializedFile:
-    """Unity serialized file (versions 17-22, little endian, with type tree)."""
+    """Unity serialized file (versions 17-23, little endian, with or without type tree)."""
 
     def __init__(self, data):
         self.data = data
         ms, fs, version, data_start = struct.unpack_from(">IIII", data, 0)
         self.version = version
-        if not 17 <= version <= 22:
+        if not 17 <= version <= MAX_SERIALIZED:
             raise UnityError("unsupported serialized file version (%d)" % version)
         if data[16] != 0:
             raise UnityError("big-endian serialized file not supported")

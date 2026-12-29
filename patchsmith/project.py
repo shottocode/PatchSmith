@@ -24,7 +24,7 @@ import stat
 import unicodedata
 
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_tyrano,
-               adapter_unity_loc, adapter_webjson, archive)
+               adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
                interruption, language, legacy, names as game_names, progress)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
@@ -206,6 +206,15 @@ def read_info(path):
             return None
         return info if isinstance(info, dict) and info.get("original_hash") else None
     return None
+
+
+def untranslated(path):
+    """The game's file as it was before PatchSmith: its backup, or the file itself if PatchSmith has not translated it
+    or the game has updated it since."""
+    info = read_info(path) if os.path.exists(path + BACKUP_SUFFIX) else None
+    if info and _hash_file(path) in [info["original_hash"]] + info.get("written_hashes", []):
+        return path + BACKUP_SUFFIX
+    return path
 
 
 def save_info(path, info):
@@ -724,6 +733,8 @@ class Project:
                 texts = [t for _, t in f.texts(self._column(f, entry))]
             elif entry.get("format") == "unity-tables":
                 texts = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
+            elif entry.get("format") == "unity-assets":
+                texts = [t for _, t in adapter_unity_assets.AssetsFile(path, entry["language"]).texts()]
             elif entry.get("format") == "rpgmaker":
                 texts = [t for _, t in self._rpgmaker_file(path, entry).texts()]
             elif entry.get("format") == "gamemaker-code":
@@ -807,6 +818,9 @@ class Project:
             return f, f.texts(self._column(f, entry))
         if entry.get("format") == "unity-tables":
             f = adapter_unity_loc.TablesFile(source)
+            return f, f.texts()
+        if entry.get("format") == "unity-assets":
+            f = adapter_unity_assets.AssetsFile(source, entry["language"])
             return f, f.texts()
         if entry.get("format") == "rpgmaker":
             f = self._rpgmaker_file(source, entry)
@@ -2024,7 +2038,7 @@ class Project:
                     ok, missing = self._apply_lines(entry)
                 elif entry.get("format") == "csv":
                     ok, missing = self._apply_csv(entry)
-                elif entry.get("format") == "unity-tables":
+                elif entry.get("format") in ("unity-tables", "unity-assets"):
                     ok, missing = self._apply_unity_tables(entry)
                 elif entry.get("format") == "rpgmaker":
                     ok, missing = self._apply_rpgmaker(entry)
@@ -2384,7 +2398,8 @@ class Project:
         return self._allowed_tmp
 
     def _apply_unity_tables(self, entry):
-        """Rewrites the bundle of the text tables with the translations, first checking that, read back, it has the
+        """Rewrites the bundle of the text tables (or the game's file with its own tables, see adapter_unity_assets:
+        the same steps) with the translations, first checking that, read back, it has the
         same texts in the same order. A translation without letters would disappear from the table read back: the
         original stays. If the check fails because of another translation, that one is removed (up to
         MAX_TABLE_REJECTS); the removed ones go into problemi.json. The characters no TextMeshPro font of the game can
@@ -2427,7 +2442,7 @@ class Project:
         for _ in range(self.MAX_TABLE_REJECTS + 1):
             data_bytes = f.serialize(replacements)
             expected_list = [replacements.get(pos, t) for pos, t in units]
-            reread_texts = [t for _, t in adapter_unity_loc.TablesFile(data_bytes).texts()]
+            reread_texts = f.reread(data_bytes)
             if expected_list == reread_texts:
                 break
             # the first entry that does not match: if it is a translation it is removed and it tries again

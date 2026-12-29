@@ -220,12 +220,21 @@ def languages_in_files(folder, engine, dest_lang):
             ul = set(ul or ()) | {c for c in tables if c.lower() not in present}
         if ul:
             languages |= set(ul)
+        try:  # the game's own text tables, in its data
+            from . import adapter_unity, adapter_unity_assets, project
+            own = adapter_unity_assets.find(data, "en", project.untranslated)[1]
+            if not own or not adapter_unity.whole_game_tables(folder, max(own.values())):  # (only a part of the game)
+                own = {}
+        except Exception:
+            own = {}
+        languages |= set(own)
         company, product = language_unity.company_product(data)
-        found_root = entry is not None or bool(ul and language.best(ul, dest_lang))
+        found_root = entry is not None or bool(ul and language.best(ul, dest_lang)) or \
+            bool(own and adapter_unity_assets.has_language(own, dest_lang))
         engine_data = {"kind": "unity", "data_folder": data, "company": company, "product": product,
                        "i2_language": entry, "i2_custom": bool(entry) and language_unity.i2_custom(data),
                        "unity_localization": sorted(ul) if ul else None, "found": found_root}
-        return (languages if (i2 or ul) else None), engine_data
+        return (languages if (i2 or ul or own) else None), engine_data
     if engine in ("XNA", "FNA", "MonoGame"):
         from . import adapter_xna
         resource_sets = adapter_xna.find_resources(folder)  # satellites created by PatchSmith do not count

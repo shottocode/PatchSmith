@@ -14,13 +14,14 @@ import struct
 from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, gamemaker, language,
                official_language)
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapter_rgss, adapter_rpgmaker,
-               adapter_tyrano, adapter_unity_loc, adapter_web_live, adapter_webjson, archive, configurator, godot3,
-               godot_texts, shared_file, interruption, names, shared_translation)
+               adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
+               configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts
 from .backend import create_backend
 from .outcome import LIVE, set_ as _mark
-from .project import BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file
-from .project import _hash_file, find_info, remove_unfinished
+from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
+                      untranslated)
+from .project import find_info, remove_unfinished
 from .characters import lacks_letters, typical_letters
 from .text import DETAIL, is_readable_text, slug
 
@@ -1163,7 +1164,7 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
     interruption.check()
     reason, texts = None, None
     try:
-        texts = gamemaker_code.read(_untranslated(data))
+        texts = gamemaker_code.read(untranslated(data))
     except gamemaker_code.UnknownCode as e:
         log(DETAIL + "  Code not read: %s" % e)
         reason = REASON_GAMEMAKER_UNKNOWN
@@ -1201,15 +1202,6 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
     path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
     scan.save_json(path, profile)
     return path, outcome
-
-
-def _untranslated(path):
-    """The game's file as it was before PatchSmith: its backup, or the file itself if PatchSmith has not translated it
-    or the game has updated it since."""
-    info = read_info(path) if os.path.exists(path + BACKUP_SUFFIX) else None
-    if info and _hash_file(path) in [info["original_hash"]] + info.get("written_hashes", []):
-        return path + BACKUP_SUFFIX
-    return path
 
 
 def _rpgmaker_folder(root, folder):
@@ -1701,6 +1693,50 @@ def _prepare_unity_tables(folder, existing, origin, dest_lang, log, translate_an
     return path
 
 
+def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_anyway=False):
+    """Game profile for a Unity IL2CPP game with its own text tables in the game's data (see adapter_unity_assets):
+    the source language (with "auto", English) is translated there, without mods. Returns:
+    - the game profile's path;
+    - ("official", languages): the game already has the target language;
+    - a list of game profile entries: the tables could be only a part of the game's texts (see
+      adapter_unity.whole_game_tables), so they are translated together with BepInEx and XUnity;
+    - None: no tables, or with very few texts (XUnity does it all)."""
+    from . import language_unity
+    source = origin if origin and origin != language.AUTO else "en"
+    found, languages = adapter_unity_assets.find(language_unity.data_folder(folder), source, untranslated)
+    texts = {t for _, f in found for _, t in f.texts()}
+    if len(texts) < adapter_unity_assets.MIN_TEXTS:
+        return None
+    whole = adapter_unity.whole_game_tables(folder, len(texts))
+    dest = adapter_unity_assets.has_language(languages, dest_lang)
+    if dest and not translate_anyway:
+        if not whole:
+            return None
+        log("The game already has a translation in %s: simply select it from the game's language menu."
+            % language.known_label(dest))
+        return "official", sorted(languages)
+    entries = [{"path": os.path.relpath(p, folder).replace(os.sep, "/"), "format": "unity-assets",
+                "language": source} for p, _ in found]
+    if not whole:
+        log("  The game has some text tables of its own: also translating the %s ones, %d texts, inside %s (automatic "
+            "backup)" % (language.label(source), len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
+        return entries
+    log("  The game has text tables of its own in %d languages (%s): translating the %s one, %d texts, inside %s "
+        "(automatic backup), without mods" % (len(languages), ", ".join(sorted(languages)), language.label(source),
+                                              len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
+    profile = _read_profile(existing) if existing else {"name": name_for_folder(folder), "backend": "local"}
+    if adapter_unity.manifest_present(folder):  # translated while playing by an earlier version: no longer needed
+        adapter_unity.uninstall(folder, profile["name"], log)
+    profile.update({"engine": "unity-localization", "source_language": origin, "target_language": dest_lang,
+                    "file": entries, "game_folder": os.path.abspath(folder).replace(os.sep, "/")})
+    profile.pop("live", None)
+    path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
+    scan.save_json(path, profile)
+    log("== 2/3 Unity: I will translate the game's text tables (in the game, please leave %s selected)"
+        % (language.endonym(source) or language.label(source)))
+    return path
+
+
 def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="google", translate_anyway=False):
     """Game profile for a Unity game: the translation happens inside the game with XUnity.AutoTranslator; for IL2CPP
     games with Unity Localization the text tables inside the bundles are translated.
@@ -1708,6 +1744,7 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
     The game profile keeps the chosen translator (backend: the translator started by the game uses it too) and who
     translates the new sentences while the game is played (live, see LIVE_CHOICES): so "Reapply" and the
     command line redo the same thing even after "Restore originals"."""
+    entries = None
     if unity_engine(outcome) == "il2cpp":
         root = adapter_unity.find_root(folder) or folder
         tables = _prepare_unity_tables(root, existing or find_profile(root), origin, dest_lang, log, translate_anyway)
@@ -1727,6 +1764,19 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
                 engine="unity-localization", actions=["create_report"])
         if tables:
             return tables, outcome
+        try:
+            own = _prepare_unity_assets(root, existing or find_profile(root), origin, dest_lang, log, translate_anyway)
+        except adapter_unity.UnityError as e:  # the game is open, or its files are not as PatchSmith left them
+            log("  ! %s" % e)
+            return None, _mark(outcome, "GAME_OPEN" if e.code == "GAME_OPEN" else "ERROR", str(e), engine="unity",
+                                actions=["close_game"] if e.code == "GAME_OPEN" else ["create_report"])
+        if isinstance(own, tuple):
+            return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, own[1]), engine="unity-localization",
+                                actions=["choose_language", "translate_anyway"])
+        if isinstance(own, list):
+            entries = own
+        elif own:
+            return own, outcome
         info = adapter_unity.analyze(root)
         if info["architecture"] != "x64":
             log("32-bit Unity IL2CPP game without Unity Localization tables: not supported yet.")
@@ -1767,7 +1817,7 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
                    "engine": "unity", "source_language": origin, "target_language": dest_lang,
                    "backend": backend, "live": "service", "file": []}
         path = os.path.join(profiles_folder(), name + ".json")
-    profile["file"] = _mono_tables(folder, origin, dest_lang, log, translate_anyway)
+    profile["file"] = entries or _mono_tables(folder, origin, dest_lang, log, translate_anyway)
     scan.save_json(path, profile)
     log("== 2/3 Unity: The text will be translated within the game by XUnity.AutoTranslator (with BepInEx)")
     return path, outcome
@@ -2809,8 +2859,8 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
                                               counts=counts, excluded=excluded)
     log("  Pre-translation: %d phrases added to the XUnity cache (already present: %d)"
         % (new_lines, len(translations) - new_lines))
-    if any(v.get("format") == "unity-tables" for v in project.profile.get("file", [])):
-        log("  Unity Localization text tables, inside the game:")
+    if any(v.get("format") in ("unity-tables", "unity-assets") for v in project.profile.get("file", [])):
+        log("  Text tables inside the game:")
         project.apply()
     written_texts = 0
     if pending:

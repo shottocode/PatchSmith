@@ -406,6 +406,10 @@ class TablesFile:
         """[(position, text)] of the tables' texts."""
         return list(self._units)
 
+    def reread(self, data):
+        """The texts of the rewritten bundle, to be compared with the expected ones."""
+        return [t for _, t in TablesFile(data).texts()]
+
     def serialize(self, translations):
         """The bundle with the translated texts ({position: text}), not compressed."""
         by_file = {}

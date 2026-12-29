@@ -10,6 +10,8 @@ Always, with fake bundles and games (test/fake_unity.py, no files from real game
 - IL2CPP game with a catalog that checks the fingerprint (CRC): only the translated bundle's one is removed, with
   backup; "Restore originals" puts back catalog and bundle identical; the after-play check sees the catalog put back
   by the game;
+- the game's own text tables (JSON TextAssets, adapter_unity_assets), loose or in data.unity3d: a field, a block or a
+  file for each language; what is not a table of languages is left alone;
 - binary catalog (catalog.bin), CRC that cannot be found, anti-cheat, tables without the source language, Italian
   already in the game: no file changed and a clear reason.
 With a real bundle (e.g. a game's English one, which is only read and copied): identical rewrite, texts changed and
@@ -25,9 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from patchsmith import (adapter_unity_loc, auto as automatic, checks,  # noqa: E402
-                        official_language, project,
-                        detection)
+from patchsmith import (adapter_unity, adapter_unity_assets, adapter_unity_loc,  # noqa: E402
+                        auto as automatic, checks, detection, official_language, project)
 from patchsmith import unityfs  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
@@ -474,6 +475,119 @@ def test_catalog_bin(base):
     check("catalog.bin that does not name the bundle -> 'binary'", adapter_unity_loc.bundle_crc(bundle)[0] == "binary")
 
 
+def _lines(n):
+    """n different texts in English, Korean and Italian."""
+    animals = ["wolf", "raven", "badger", "salmon", "spider", "falcon", "beetle", "turtle"]
+    rows = [(k, animals[k % 8], k // 8 + 2) for k in range(n)]
+    return (["The %s guards %d old gates" % (a, m) for _, a, m in rows],
+            ["\ub291\ub300\uac00 \ubb38\uc744 \uc9c0\ud0a8\ub2e4 %d" % k for k, _, _ in rows],
+            ["Il lupo %s sorveglia %d porte" % (a, m) for _, a, m in rows])
+
+
+def _asset_texts(path, origin):
+    return [t for _, t in adapter_unity_assets.AssetsFile(path, origin).texts()]
+
+
+def test_own_tables(base):
+    en, ko, it = _lines(60)
+    fields = json.dumps({"entries": [{"key": "line_%d" % k, "ko": korean, "en": english}
+                                     for k, (english, korean) in enumerate(zip(en, ko))]}, ensure_ascii=False, indent=4)
+    other = fake.text_asset("Balance", json.dumps({"id": "FORGE", "no": "Nothing to see here", "speed": [1, 2.5e3]}))
+    shader = (48, None, fake._string("A shader, not a text"))
+
+    def game(name, extra):
+        folder = os.path.join(base, name)
+        fake.il2cpp_game(folder, {}, None, extra)
+        return folder
+
+    # 1. a field for each language, in a loose file
+    loose = fake.serialized_file([shader, fake.text_asset("Texts", fields), other], trees=False, version=23)
+    folder = game("fields", {"Game_Data/resources.assets": loose})
+    path = os.path.join(folder, "Game_Data", "resources.assets")
+    check("own tables: the English field of each entry, not the keys", _asset_texts(path, "en") == en)
+    check("own tables: Korean chosen as the source", _asset_texts(path, "ko") == ko)
+    _profile, _full, outcome = automatic.analyze_and_translate(folder, "auto", "it", backend="fake", log=silent)
+    r = outcome["outcome"]
+    new = _asset_texts(path, "en")
+    check("own tables: translated without mods", (r.code, r.engine, r.translated_items) ==
+          ("OK", "unity-localization", 60) and not os.path.exists(os.path.join(folder, "BepInEx")))
+    check("own tables: all the texts replaced, the Korean ones and the other objects identical",
+          len(new) == 60 and not set(new) & set(en) and _asset_texts(path, "ko") == ko
+          and other[2] in read_file(path) and shader[2] in read_file(path))
+    automatic.restore(folder, silent)
+    check("own tables: restored identical, no file left", read_file(path) == loose and
+          not any("patchsmith" in n for n in os.listdir(os.path.dirname(path))))
+
+    # 2. a file for each language, in a compressed data.unity3d with other files after it
+    def pack(texts):
+        return json.dumps({"rows": [{"key": "k%d" % k, "text": t} for k, t in enumerate(texts)] +
+                           [{"key": "logo", "text": "PatchForge"}]}, ensure_ascii=False, separators=(",", ":"))
+    inner = fake.serialized_file([fake.text_asset("texts_en", pack(en)), other, fake.text_asset("texts_ko", pack(ko)),
+                                  shader], trees=False)
+    last = fake.serialized_file([other, shader], trees=False)
+    sounds = bytes(range(256)) * 200
+    packed = fake.bundle([("resources.assets", inner), ("level0", last), ("resources.assets.resS", sounds)],
+                         "lz4", block=1 << 12)
+    f = adapter_unity_assets.AssetsFile(packed, "en")
+    check("own tables: a file for each language, without the strings that are the same in all of them",
+          [t for _, t in f.texts()] == en and dict(f.languages) == {"en": 60, "ko": 60})
+    longer = ["\u00c8 " + t + " \"molto\"\npi\u00f9 lungo" for t in en]
+    written = f.serialize({p: t for (p, _), t in zip(f.texts(), longer)})
+    nodes = unityfs.Bundle(written).file
+    check("own tables: longer texts in data.unity3d, read back", f.reread(written) == longer)
+    check("own tables: the inner files after the longer one are identical, wherever they are now",
+          nodes["level0"] == last and nodes["resources.assets.resS"] == sounds and
+          other[2] in nodes["resources.assets"] and shader[2] in nodes["resources.assets"])
+    check("own tables: Korean unchanged after the rewrite", _asset_texts(written, "ko") == ko)
+    shorter = f.serialize({f.texts()[0][0]: "Oh"})
+    check("own tables: a shorter text keeps every position", len(unityfs.Bundle(shorter).file["resources.assets"]) ==
+          len(inner) and f.reread(shorter) == ["Oh"] + en[1:])
+    folder = game("packed", {"Game_Data/data.unity3d": packed})
+    _profile, _full, outcome = automatic.analyze_and_translate(folder, "en", "it", backend="fake", log=silent)
+    path = os.path.join(folder, "Game_Data", "data.unity3d")
+    check("own tables: full flow on data.unity3d", outcome["outcome"].code == "OK" and
+          not set(_asset_texts(path, "en")) & set(en))
+    automatic.restore(folder, silent)
+    check("own tables: data.unity3d restored identical", read_file(path) == packed)
+
+    # 3. a block for each language in the same file, with the target language too
+    blocks = json.dumps({"languages": [{"code": c, "pages": [{"body": t} for t in texts]}
+                                       for c, texts in (("en", en), ("ko", ko), ("it", it))]}, ensure_ascii=False)
+    data = fake.serialized_file([fake.text_asset("Notebook", blocks)], trees=False)
+    check("own tables: a block for each language", _asset_texts(data, "en") == en)
+    folder = game("official", {"Game_Data/sharedassets0.assets": data})
+    _profile, _full, outcome = automatic.analyze_and_translate(folder, "en", "it", backend="fake", log=silent)
+    check("own tables: Italian already in the game -> nothing written", outcome["outcome"].code == "OFFICIAL" and
+          read_file(os.path.join(folder, "Game_Data", "sharedassets0.assets")) == data)
+    check("own tables: the official language is found, and only that one",
+          [official_language.languages_in_files(folder, "Unity", c)[1]["found"] for c in ("it", "fr")] == [True, False])
+
+    check("own tables: as many as the texts of a whole game, or not", [adapter_unity.whole_game_tables(folder, n)
+          for n in (20, 60, 320)] == [False, True, True])  # (XUnity could not start here: unknown metadata version)
+
+    # 4. what is not a table of languages, or is only a small part of the game
+    def none(*assets, **options):
+        return not _asset_texts(fake.serialized_file(list(assets), trees=False, **options), "en")
+    check("own tables: fields called like a language, a single language, broken JSON -> not a table",
+          none(other, fake.text_asset("a", '{"it": "The wolf runs", "is": "The raven flies"}'),
+               fake.text_asset("b", '{"en": "The wolf runs", "name": "Wolf"}'),
+               fake.text_asset("c", '{"en": "The wolf runs", "ko": "\ub298"'), fake.text_asset("d", "[" * 5000)))
+    check("own tables: unknown version of the file -> skipped", none(fake.text_asset("Texts", fields), version=24))
+    few = json.dumps([{"en": e, "ko": k} for e, k in zip(en[:20], ko)], ensure_ascii=False)
+    folder = game("few", {"Game_Data/resources.assets": fake.serialized_file([fake.text_asset("Goals", few)],
+                                                                            trees=False)})
+    check("own tables: only a few texts -> left to XUnity, which gets them for the pre-translation",
+          automatic._prepare_unity_assets(folder, None, "en", "it", silent) is None and
+          set(en[:20]) <= set(adapter_unity.extract_texts(folder, adapter_unity.analyze(folder), "en", silent)))
+
+    # the old TextMesh component, from the names that IL2CPP keeps
+    metadata = "Game_Data/il2cpp_data/Metadata/global-metadata.dat"
+    uses = [adapter_unity.uses_textmesh(game("mesh%d" % k, {metadata: b"\xaf\x1b\xb1\xfa\x00" + names}))
+            for k, names in enumerate((b"TextMesh\x00Door\x00", b"myTextMesh\x00", b"TextMesh\x00TMPro.Examples\x00"))]
+    check("TextMesh in IL2CPP games: from the metadata, not with TextMeshPro's demonstration classes",
+          uses == [True, False, False])
+
+
 def main(base, bundle=None):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -490,6 +604,7 @@ def main(base, bundle=None):
     test_crc(_folder(base, "crc"))
     test_catalog_bin(_folder(base, "catalog-bin"))
     test_refusals(_folder(base, "refusals"))
+    test_own_tables(_folder(base, "own-tables"))
     if bundle:
         test_real_bundle(_folder(base, "real"), bundle)
     else:

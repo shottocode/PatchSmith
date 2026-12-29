@@ -35,10 +35,10 @@ import sys
 import time
 import zipfile
 
-from . import (__version__, adapter_unity_loc, components, dotnet, interruption,
+from . import (__version__, adapter_unity_assets, adapter_unity_loc, components, dotnet, interruption,
                language, legacy, detection, unityfs)
 from .adapter_webjson import TMP_SUFFIX, write_atomic
-from .project import PROJECT_FOLDER, data_folder
+from .project import PROJECT_FOLDER, data_folder, untranslated
 from .text import DETAIL, is_readable_text, words_only
 
 MANIFEST = "patchsmith-unity.json"
@@ -396,8 +396,16 @@ def uses_textmesh(folder):
     """True if the game's own code (game_assembly) uses UnityEngine.TextMesh, the old component for texts placed in
     the scene (signs, names above the characters, whole menus in older games). The demonstration classes of
     TextMeshPro (TMPro.Examples), which many games carry in Assembly-CSharp without using them, do not count. The
-    code of IL2CPP games is not in .NET assemblies: False, there it stays as XUnity has it."""
+    code of IL2CPP games is not in .NET assemblies, but the build keeps in global-metadata.dat only the names of the
+    classes that are used: there the name of the component is enough, if those demonstration classes are missing."""
     info = analyze(folder)
+    if info.get("backend") == "il2cpp":
+        try:
+            with open(os.path.join(info["data_folder"], "il2cpp_data", "Metadata", "global-metadata.dat"), "rb") as f:
+                names = f.read(256 * 1024 * 1024)
+        except (OSError, TypeError):
+            return False
+        return b"\x00TextMesh\x00" in names and b"\x00TMPro.Examples\x00" not in names
     for path in game_assembly(info.get("data_folder")):
         try:
             code = _read_assembly(path)
@@ -962,7 +970,7 @@ def _streaming_bundles(folder):
 
 def extract_texts(folder, info, origin, log=print):
     """The game's texts, in this order:
-    1. the Unity Localization text tables in the game's language;
+    1. the Unity Localization text tables in the game's language, and the game's own ones (adapter_unity_assets);
     2. the serialized strings (length + UTF-8) of the files in <game>_Data, read in pieces;
     3. the strings of the game's code (all its DLLs, see game_assembly). Not for IL2CPP games: their metadata
        (global-metadata.dat) mixes the game's strings with thousands of technical messages of the engine and of the
@@ -989,6 +997,12 @@ def extract_texts(folder, info, origin, log=print):
             log("  ! Text table %s not read (%s)" % (rel.split("/")[-1], e))
     if game_tables:
         log(DETAIL + "  Unity Localization text tables: %d texts" % len(collector.texts))
+    before = len(collector.texts)
+    for _path, f in adapter_unity_assets.find(data_dir, origin, untranslated)[0]:
+        for _pos, t in f.texts():
+            collector.add(t, _is_table_text)
+    if len(collector.texts) > before:
+        log(DETAIL + "  Text tables of the game's own: %d texts" % (len(collector.texts) - before))
     asset_files = sorted(f for f in (os.path.join(data_dir, n) for n in os.listdir(data_dir))
                         if os.path.isfile(f) and not f.endswith(_SKIPPED_EXTENSIONS)
                         and os.path.basename(f).lower() != "data.unity3d")
@@ -1282,6 +1296,16 @@ def il2cpp_problem(info):
         return "its IL2CPP metadata is version %d (Unity %s), BepInEx 6 reads versions %d-%d for now" % (
             version, info.get("unity_version") or "?", low, high)
     return None
+
+
+def whole_game_tables(folder, texts):
+    """True if the game's own text tables (adapter_unity_assets), with this number of texts, are to be taken as the
+    texts of the whole game. With few texts they could be only a part of them (e.g. those of an online service): then
+    XUnity is needed too, if it can start in this game."""
+    if texts >= adapter_unity_assets.WHOLE_GAME or texts < adapter_unity_assets.MIN_TEXTS:
+        return texts >= adapter_unity_assets.WHOLE_GAME
+    info = analyze(folder)
+    return info["backend"] == "il2cpp" and (info["architecture"] != "x64" or il2cpp_problem(info) is not None)
 
 
 def _packages(info, log):

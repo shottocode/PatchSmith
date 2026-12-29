@@ -597,9 +597,90 @@ def main(base):
     shutil.rmtree(memory, ignore_errors=True)
     test_live(base)
     test_il2cpp(base)
+    test_il2cpp_own_tables(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed
+
+
+def test_il2cpp_own_tables(base):
+    """64-bit IL2CPP game with a few texts in tables of its own (adapter_unity_assets): they could be only a part of
+    the game, so they are translated in its files and XUnity is installed too; with many, only the tables."""
+    from patchsmith import auto as automatic, backend
+    prepare_components(os.path.join(base, "own-components"))
+    automatic.PROFILES_FOLDER = os.path.join(base, "own-profiles")
+    os.makedirs(automatic.PROFILES_FOLDER)
+    # (with the "fake" translator nothing is written for XUnity: here it takes the place of a real one, no network)
+    real_create, real_compile = automatic.create_backend, adapter_unity._compile_plugin
+    automatic.create_backend = lambda name, log=print: backend.Fake()
+    adapter_unity._compile_plugin = _fake_plugin
+    try:
+        _own_tables(base, automatic)
+    finally:
+        automatic.create_backend, adapter_unity._compile_plugin = real_create, real_compile
+
+
+def _own_tables(base, automatic):
+
+    def table(n, *codes):
+        return json.dumps([dict({c: "The %s guards %d gates (%s)" % (("wolf", "raven", "badger")[k % 3], k, c)
+                                 for c in codes}, key="k%d" % k) for k in range(n)])
+
+    def translate(name, text, folder=None):
+        game = folder or os.path.join(base, name)
+        path = os.path.join(game, "Game_Data", "resources.assets")
+        if not folder:
+            create_il2cpp_game(game)
+            with open(path, "wb") as f:
+                f.write(fake.serialized_file([fake.text_asset("Texts", text)], trees=False))
+        before = open(path, "rb").read()
+        lines = []
+        profile, _full, d = automatic.analyze_and_translate(game, "en", "it", backend="mymemory", log=lines.append)
+        r = d.get("outcome")
+        return game, path, before, profile, (r.code, r.engine), adapter_unity.manifest_present(game), lines
+
+    def english(path):
+        return {t for _, t in adapter_unity.adapter_unity_assets.AssetsFile(path, "en").texts() if "(en)" in t
+                and t.startswith("The ")}
+
+    game, path, before, profile, outcome, mod, _ = translate("own-few", table(60, "en", "de"))
+    with open(path, "rb") as f:
+        first = f.read()
+    check("IL2CPP, a few texts in the game's tables: XUnity installed and the tables translated too",
+          outcome == ("OK", "unity") and mod and first != before and not english(path))
+    _, _, _, _, outcome, mod, lines = translate("own-few", None, game)
+    check("IL2CPP, a few texts in the game's tables: translated again, the original texts are read from the backup",
+          outcome == ("OK", "unity") and mod and open(path, "rb").read() == first
+          and any("60 texts" in r for r in lines))
+    automatic.restore(game, silent)
+    check("IL2CPP, a few texts in the game's tables: restored, mod removed and file identical",
+          open(path, "rb").read() == before and not adapter_unity.manifest_present(game)
+          and not any("patchsmith" in n for n in os.listdir(os.path.dirname(path))))
+    game, path, before, _, outcome, mod, _ = translate("own-official", table(60, "en", "it"))
+    check("IL2CPP, a few texts already in Italian: not taken for an official translation, XUnity installed",
+          outcome == ("OK", "unity") and mod and open(path, "rb").read() == before)
+    game, path, before, _, outcome, mod, _ = translate("own-many", table(320, "en", "de"))
+    check("IL2CPP, the game's texts all in its tables: translated there, without mods",
+          outcome == ("OK", "unity-localization") and not mod and not english(path))
+    # translated before with BepInEx (by an earlier version): the mod goes away, the translation stays in the tables
+    old = os.path.join(base, "own-old")
+    create_il2cpp_game(old)
+    path = os.path.join(old, "Game_Data", "resources.assets")
+    with open(path, "wb") as f:
+        f.write(before)
+    adapter_unity.install(old, "en", "it", "own-old", silent)
+    _, _, _, _, outcome, mod, _ = translate("own-old", None, old)
+    check("IL2CPP, translated before with BepInEx: replaced by the tables, the mod is removed",
+          outcome == ("OK", "unity-localization") and not mod and not english(path)
+          and not os.path.exists(os.path.join(old, "BepInEx")))
+    # the game's update brings new texts: they are the new original
+    with open(path, "wb") as f:
+        f.write(fake.serialized_file([fake.text_asset("Texts", table(330, "en", "de"))], trees=False))
+    _, _, updated, _, outcome, _, _ = translate("own-old", None, old)
+    same = not english(path)
+    automatic.restore(old, silent)
+    check("the game's own tables: after an update of the game the new texts are translated, and restored",
+          outcome == ("OK", "unity-localization") and same and open(path, "rb").read() == updated)
 
 
 def _fake_plugin(folder, info):

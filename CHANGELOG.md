@@ -2,6 +2,16 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## Unreleased
+
+**New games**
+- Unity IL2CPP games that keep their texts in tables of their own, inside the game's data: PatchSmith translates them there, without mods. This works also when the game draws its texts in a way that XUnity.AutoTranslator cannot translate (IMGUI), and in 32-bit games. If a game was already translated with BepInEx, **Analyze and translate** removes it, and the translations stay.
+
+**Fixed**
+- Unity IL2CPP games that show their texts with the old `TextMesh` component stayed in the original language: its translation is now turned on, as in the other Unity games.
+- Unity games made with Unity 6000.5: the texts in their files are read completely.
+- If a Unity game already has your language in tables of its own, PatchSmith says so before translating.
+
 ## 0.5.0
 
 **New games**
