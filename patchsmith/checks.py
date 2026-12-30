@@ -514,7 +514,7 @@ def _reconfigure(c):
     if note == "no_translator":  # PatchSmith's translator is in the game, but right now it has no translators
         return False, ("the PatchSmith translator is ready in the game, but now it doesn't have a translator "
                        "available (the local one isn't installed, and the online ones are paused)"), "install_local"
-    if local and kind not in ("local", "online", "ai"):
+    if choice == "service" and kind not in ("local", "online", "ai"):  # ("none": turned off by the player)
         return False, "I couldn't set up PatchSmith's translator in the game (%s)" % text
     return True, text
 

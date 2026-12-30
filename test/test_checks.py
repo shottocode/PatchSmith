@@ -933,6 +933,26 @@ def test_retranslate_and_startup(base):
               mod and "even after the fix" in mod.message)
 
 
+def test_live_off(base):
+    """The player has turned off the translation while playing: after an update of PatchSmith the game is brought to
+    the current version, and there is nothing else to do."""
+    name = "live-off"
+    game = os.path.join(base, "games", "Live Off")
+    create_unity_game(game, "Live Off", "2022.3.10f1", "Quiet Studio", "Live Off")
+    path = unity_profile(name, game, live="none")
+    adapter_unity.install(game, "en", "it", name, silent, local="none")
+    m = json.loads(read_file(os.path.join(game, adapter_unity.MANIFEST)))
+    m["patchsmith_version"] = "0.7.0"
+    write(os.path.join(game, adapter_unity.MANIFEST), json.dumps(m))
+    p = by_code(checks.check(path, apply=True, log=silent), "VERSION")
+    check("translation while playing turned off, new version of PatchSmith: updated, and it stays off (%s)"
+          % (p and "%s, %s" % (p.state, p.detail)), p and p.state == "fixed" and not adapter_unity.service_installed(game)
+          and adapter_unity.live_translator(game) == "none"
+          and adapter_unity.read_manifest(game).get("patchsmith_version") == __version__
+          and checks.check(path, apply=True, log=silent) == [])
+    adapter_unity.uninstall(game, name, silent)
+
+
 def test_pending_fixes(base):
     """Revision 0.16: the fixes from "Fix translations" saved with the Unity game open (XUnity cache lines pending in
     .da_scrivere.json) are written by the check, with the game closed, once; a line changed by hand after the fix
@@ -1077,6 +1097,7 @@ def main(base):
               >= 6 and snapshot(base) == whole)
     test_after_verify(base)
     test_retranslate_and_startup(base)
+    test_live_off(base)
     test_pending_fixes(base)
     test_retranslate_without_translator(base)
     failed = [n for n, ok in OUTCOMES if not ok]
