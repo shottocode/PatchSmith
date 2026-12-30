@@ -12,7 +12,7 @@ CODES = ("OK", "PARTIAL", "NOTHING_TO_DO", "OFFICIAL", "NOT_SUPPORTED", "ANTICHE
 # actions proposed after an outcome (each becomes a button, except choose_language which is an instruction)
 ACTIONS = ("close_game", "use_local", "install_local", "show_remaining", "create_report", "reapply",
           "choose_language", "translate_anyway", "experimental", "restore", "translate", "retranslate", "fix",
-          "quality")
+          "quality", "start_game")
 MAX_EXAMPLES = 20  # texts left untranslated to show (the first ones)
 LIVE = {"local": "PatchSmith, with the local translator (on your PC)",
             "online": "PatchSmith, with the online translator (with pauses that avoid getting blocked)",
@@ -188,7 +188,7 @@ BUTTONS = {"show_remaining": "Show remaining", "create_report": "Create report",
             "translate_anyway": "Translate anyway", "close_game": "Try again",
             "experimental": "Try it out experimentally", "restore": "Restore originals",
             "translate": "Analyze and translate", "retranslate": "Re-translate the phrases", "fix": "Fix translations",
-            "quality": "Redo with Quality"}
+            "quality": "Redo with Quality", "start_game": "Start the game"}
 OPERATION_NAMES = {"translate": "Analyze and translate", "try": "Try 20 phrases", "reapply": "Reapply",
                    "restore": "Restore originals", "check": "Check after playing",
                    "retranslate": "Re-translate"}
@@ -263,11 +263,17 @@ def _counts(e):
     return "Translated texts: %d, left untranslated: %d." % (e.translated_items, e.remaining)
 
 
-def window(e, operation="translate", local_ready=False, current=None):
+def to_play(e, operation="translate"):
+    """True if after this outcome the next step is to play: the translation has just been written into the game."""
+    return e.written and e.code in ("OK", "PARTIAL") and operation in ("translate", "reapply")
+
+
+def window(e, operation="translate", local_ready=False, current=None, can_start=False):
     """The end-of-operation window: {"title", "kind" (info/warning/error/question), "text",
     "buttons": [(label, action)], "state" (line under the log)}. The first button is "OK" (action None).
     local_ready: the local translator is installed (then 'use_local' chooses it, otherwise it installs it);
-    current: the chosen translator (if it is already the local one, 'use_local' is not needed)."""
+    current: the chosen translator (if it is already the local one, 'use_local' is not needed); can_start: PatchSmith
+    knows how to start the game (see launch.py)."""
     op = OPERATION_NAMES.get(operation, operation)
     other = "use_local" in e.actions and not (current == "local" and local_ready)  # propose another translator
     lines = []
@@ -296,6 +302,8 @@ def window(e, operation="translate", local_ready=False, current=None):
     if e.extra.get("retranslation") and operation == "retranslate":
         lines.insert(0, _retranslation_text(e.extra["retranslation"]))
     buttons = [("OK", None)]
+    if can_start and to_play(e, operation):
+        buttons.append((BUTTONS["start_game"], "start_game"))
     for action in e.actions:
         if action in ("use_local", "install_local"):
             if action == "use_local" and current == "local" and local_ready:

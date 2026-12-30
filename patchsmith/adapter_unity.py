@@ -32,14 +32,13 @@ import shutil
 import struct
 import subprocess
 import sys
-import time
 import zipfile
 
-from . import (__version__, adapter_unity_assets, adapter_unity_loc, components, dotnet, interruption,
-               language, legacy, detection, trial, unityfs)
+from . import (__version__, adapter_unity_assets, components, dotnet, interruption, language, legacy, detection,
+               trial, unity_texts)
 from .adapter_webjson import TMP_SUFFIX, write_atomic
-from .project import PROJECT_FOLDER, data_folder, untranslated
-from .text import DETAIL, is_readable_text, words_only
+from .project import PROJECT_FOLDER, data_folder
+from .text import DETAIL, words_only
 
 MANIFEST = "patchsmith-unity.json"
 CONFIG_XUNITY = "BepInEx/config/AutoTranslatorConfig.ini"
@@ -215,46 +214,6 @@ def analyze(folder):
     }
 
 
-def dotnet_strings(data):
-    """String literals of .NET code: reads the #US heap of the metadata (no random reads)."""
-    root = data.find(b"BSJB")
-    if root < 0:
-        return []
-    try:
-        version_length = struct.unpack_from("<I", data, root + 12)[0]
-        p = root + 16 + version_length
-        streams = struct.unpack_from("<H", data, p + 2)[0]
-        p += 4
-        heap = None
-        for _ in range(streams):
-            offset, size = struct.unpack_from("<II", data, p)
-            name_end = data.index(b"\x00", p + 8)
-            name = data[p + 8:name_end]
-            p = p + 8 + ((name_end - (p + 8)) // 4 + 1) * 4
-            if name == b"#US":
-                heap = (root + offset, root + offset + size)
-        if not heap:
-            return []
-        strings, i, end = [], heap[0] + 1, heap[1]
-        while i < end:
-            b0 = data[i]
-            if b0 & 0x80 == 0:
-                n, i = b0, i + 1
-            elif b0 & 0xC0 == 0x80:
-                n, i = ((b0 & 0x3F) << 8) | data[i + 1], i + 2
-            else:
-                n, i = ((b0 & 0x1F) << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3], i + 4
-            if n > 1:
-                strings.append(data[i:i + n - 1].decode("utf-16-le", "replace"))
-            i += n
-        return strings
-    except (struct.error, ValueError, IndexError):
-        return []
-
-
-_VALID_UTF8 = re.compile(
-    rb"(?:[\x20-\x7e]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}){12,}")
-
 # DLLs of the engine, of .NET and of third-party components in <game>_Data/Managed: they are not the game's code
 # (their strings are not game texts and their OnGUI is not its interface). The other DLLs belong to the game: besides
 # Assembly-CSharp, those of its modules (e.g. SunHaven.Core.dll, Mouse.dll) and Assembly-UnityScript (the code of old
@@ -293,28 +252,6 @@ def game_assembly(data):
 def _read_assembly(path):
     with open(path, "rb") as f:
         return f.read(MAX_MB_ASSEMBLY * 1024 * 1024)
-
-
-def sample_texts(folder, info, max_mb=40):
-    """Texts taken from the game's files to recognize its language (strings of the code and of the assets). Of the
-    code only Assembly-CSharp counts: the game's other modules often have only technical messages in English, which
-    would make even a Japanese game look English. IL2CPP games have no Assembly-CSharp (their code is all in the
-    metadata, engine included): only the assets count."""
-    texts = []
-    code = os.path.join(info["data_folder"], "Managed", "Assembly-CSharp.dll") if info.get("data_folder") else None
-    if code and os.path.exists(code):
-        with open(code, "rb") as f:
-            texts += [t for t in dotnet_strings(f.read()) if is_readable_text(t)]
-    for name in ("resources.assets", "sharedassets0.assets", "level0"):
-        p = os.path.join(info["data_folder"], name) if info.get("data_folder") else None
-        if p and os.path.exists(p):
-            with open(p, "rb") as f:
-                data = f.read(max_mb * 1024 * 1024)
-            for m in _VALID_UTF8.finditer(data):
-                t = m.group(0).decode("utf-8", "replace")
-                if is_readable_text(t) and (" " in t.strip() or any(ord(c) > 0x2E7F for c in t)):
-                    texts.append(t)
-    return texts
 
 
 # --- manifest -----------------------------------------------------------------------------------
@@ -910,266 +847,25 @@ def _put_back_translations(folder, profile_name):
     return n
 
 
-# --- pre-translation: texts read from the game's files and put into the XUnity cache ------------
-# This way a sentence appears in Italian from the very first time, without waiting for the live translation.
+# --- texts read from the game's files -------------------------------------------------------------------------------
+# Those translated before playing go into XUnity's cache: a sentence appears in Italian from the very first time,
+# without waiting for the live translation.
 
-_TEXT_SEQUENCE = re.compile(
-    rb"(?:[\x20-\x7e\x09\x0a\x0d]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}){2,}")
-_NON_LATIN = re.compile("[\u0370-\u03ff\u0400-\u04ff\u0590-\u06ff\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
-_ACCENTED_LETTERS = re.compile("[àáâãäçèéêëìíîïñòóôõöùúûüßœ]")
-_SKIPPED_EXTENSIONS = (".resS", ".resource", ".json", ".config", ".info", ".bank", ".txt", ".dll", ".exe")
-MAX_TEXTS = 20000
-MAX_CHARS = 600_000
+def game_texts(info, log=print):
+    """The texts of the game (unity_texts.Game), read once for the whole operation."""
+    return unity_texts.read(info["data_folder"], game_assembly(info["data_folder"]), log)
 
 
-def _is_game_text(t, origin):
-    """Text for the player in the game's language (not object names, identifiers or other languages)."""
-    from .adapter_webui import is_ui_text
-    if not is_ui_text(t):
-        return False
-    s = t.strip()
-    if re.search(r"\(\d+\)\s*$", s):  # objects duplicated in the editor: "Paper (17)"
-        return False
-    if re.search(r"\w_\w|[A-Za-z]\.[A-Za-z]{2}|[a-z][A-Z]", s):  # internal names: Level_Grass, Base Layer.Run
-        return False
-    if not any(c.isupper() for c in s) and re.search(r"\d", s):  # "joystick 4 analog 1"
-        return False
-    latin = origin.split("-")[0] not in ("ja", "zh", "ko", "ru", "uk", "el", "ar", "he", "th", "hi")
-    if latin:
-        if _NON_LATIN.search(s):  # the official translations in other languages present in the game
-            return False
-        if origin == "en" and _ACCENTED_LETTERS.search(s.lower()):
-            return False
-        words = re.findall(r"[^\W\d_]+", s.lower())
-        if len(words) >= 4:
-            periods = {l: sum(1 for p in words if p in item_set) for l, item_set in language._WORDS.items()}
-            best = max(periods, key=periods.get)
-            if best != origin and periods[best] >= 2 and periods[best] > periods.get(origin, 0):
-                return False
-    elif not _NON_LATIN.search(s):
-        return False
-    return True
-
-
-MAX_MB_BUNDLE = 400  # maximum MB (decompressed) read from the bundles: data.unity3d and those in StreamingAssets
-MAX_BUNDLE_SECONDS = 60  # maximum seconds to read the bundles (the other texts are translated live)
-_PIECE = 16 * 1024 * 1024  # files are read in pieces, even multi-GB ones
-_OVERLAP = 8192  # bytes taken again from the previous piece: a text straddling two pieces is not lost
-_BUNDLE_EXTENSIONS = (".bundle", ".unity3d", ".assetbundle")
-# bundles that usually have texts (read first) and those with images, sounds and models (last)
-_BUNDLE_WITH_TEXTS = re.compile(r"(?i)local|lang|text|string|dialog|quest|item|menu|ui[-_]|data|config|scriptable")
-_BUNDLE_WITHOUT_TEXTS = re.compile(r"(?i)texture|sprite|atlas|audio|sound|music|sfx|shader|font|mesh|model|anim|vfx|"
-                                 r"material|video|terrain|lightmap")
-
-
-class _Texts:
-    """The texts found (in order) and the rejected ones, so as not to redo the checks on repeated strings."""
-
-    def __init__(self, origin):
-        self.origin, self.texts, self.discarded = origin, {}, set()
-
-    def add(self, t, checks=None):
-        if t in self.texts or t in self.discarded:
-            return
-        if (checks or _is_game_text)(t, self.origin):
-            self.texts[t] = None
-        else:
-            if len(self.discarded) > 500_000:  # in large files: memory must not grow without end
-                self.discarded.clear()
-            self.discarded.add(t)
-
-    def scan_folder(self, data):
-        """The serialized strings (4-byte length + UTF-8) in the bytes of a game file."""
-        for m in _TEXT_SEQUENCE.finditer(data):
-            start = m.start()
-            if start < 4:
-                continue
-            length = struct.unpack_from("<i", data, start - 4)[0]
-            if length < 1 or length > 4000 or length > m.end() - start:
-                continue
-            try:
-                t = data[start:start + length].decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            self.add(t)
-
-    def scan_pieces(self, pieces):
-        """Like scan_folder, on a file read in consecutive pieces (with the end of the previous piece)."""
-        tail = b""
-        for piece in pieces:
-            interruption.check()
-            data = tail + piece
-            self.scan_folder(data)
-            tail = data[-_OVERLAP:]
-
-
-def _file_pieces(path):
-    with open(path, "rb") as f:
-        while True:
-            piece = f.read(_PIECE)
-            if not piece:
-                return
-            yield piece
-
-
-def _is_table_text(t, _origin):
-    """Text of a Unity Localization text table: it is already a text for the player (even a long one)."""
-    return len(t) <= 2500 and is_readable_text(t)
-
-
-class _Limit:
-    """How much to read from the bundles (decompressed MB and seconds)."""
-
-    def __init__(self, mb, seconds):
-        self.maximum, self.end, self.read_items = mb * 1024 * 1024, time.monotonic() + seconds, 0
-
-    def finished(self):
-        return self.read_items >= self.maximum or time.monotonic() > self.end
-
-
-def _node_order(name):
-    """Reading order of the inner files of data.unity3d (None: images and sounds, not to be read)."""
-    low = name.lower()
-    if low.endswith((".ress", ".resource")):
-        return None
-    number = int(re.sub(r"\D", "", low) or 0)
-    for k, prefix in enumerate(("resources", "globalgamemanagers", "level", "sharedassets")):
-        if low.startswith(prefix):
-            return k, number
-    return 4, number
-
-
-def _scan_bundle(path, collector, limit):
-    """The texts of a bundle's inner files (not images and sounds), read in pieces within the limit."""
-    with unityfs.Index(path) as idx:
-        nodes = sorted((n for n in idx.nodes if _node_order(n[0]) is not None), key=lambda n: _node_order(n[0]))
-        for _name, start, size, _flags in nodes:
-            if limit.finished():
-                return
-
-            def pieces(start=start, size=size):
-                for _position, piece in idx.pieces(start, start + size):
-                    limit.read_items += len(piece)
-                    yield piece
-                    if limit.finished():
-                        return
-            collector.scan_pieces(pieces())
-
-
-def _streaming_bundles(folder):
-    """[(path, size)] of the bundles in StreamingAssets (also in subfolders)."""
-    found, stack = [], [folder]
-    while stack:
-        d = stack.pop()
-        try:
-            entries = list(os.scandir(d))
-        except OSError:
-            continue
-        for e in entries:
-            try:
-                if e.is_dir(follow_symlinks=False):
-                    stack.append(e.path)
-                elif e.name.lower().endswith(_BUNDLE_EXTENSIONS) and ".patchsmith-" not in e.name:
-                    found.append((e.path, e.stat().st_size))  # on Windows the size is already in the listing
-            except OSError:
-                continue
-    return found
+def language_in_texts(folder, dest_lang, log=print):
+    """The code of the language in which the texts of the game already are, for who plays in 'dest_lang'; None if they
+    are not (see unity_texts.Game.has)."""
+    info = analyze(find_root(folder) or folder)
+    return game_texts(info, log).has(dest_lang) if info["data_folder"] else None
 
 
 def extract_texts(folder, info, origin, log=print):
-    """The game's texts, in this order:
-    1. the Unity Localization text tables in the game's language, and the game's own ones (adapter_unity_assets);
-    2. the serialized strings (length + UTF-8) of the files in <game>_Data, read in pieces;
-    3. the strings of the game's code (all its DLLs, see game_assembly). Not for IL2CPP games: their metadata
-       (global-metadata.dat) mixes the game's strings with thousands of technical messages of the engine and of the
-       libraries; the game's ones are translated while playing;
-    4. the inner files of data.unity3d (compressed) and the bundles in StreamingAssets, within MAX_MB_BUNDLE and
-       MAX_BUNDLE_SECONDS (first those that usually have texts; never images and sounds, nor the tables of the other
-       languages). Read only."""
-    data_dir = info["data_folder"]
-    collector = _Texts(origin)
-    streaming = os.path.join(data_dir, "StreamingAssets")
-    tables = {}
-    if os.path.isdir(streaming):
-        try:
-            tables = adapter_unity_loc.table_bundles(streaming)
-        except (OSError, ValueError):
-            tables = {}
-    game_tables = [p for c, ps in tables.items() if language.same_language(c, origin) for p in ps]
-    for rel in game_tables:
-        interruption.check()
-        try:
-            for _pos, t in adapter_unity_loc.TablesFile(os.path.join(streaming, *rel.split("/"))).texts():
-                collector.add(t, _is_table_text)
-        except (OSError, ValueError, IndexError, struct.error) as e:
-            log("  ! Text table %s not read (%s)" % (rel.split("/")[-1], e))
-    if game_tables:
-        log(DETAIL + "  Unity Localization text tables: %d texts" % len(collector.texts))
-    before = len(collector.texts)
-    for _path, f in adapter_unity_assets.find(data_dir, origin, untranslated)[0]:
-        for _pos, t in f.texts():
-            collector.add(t, _is_table_text)
-    if len(collector.texts) > before:
-        log(DETAIL + "  Text tables of the game's own: %d texts" % (len(collector.texts) - before))
-    asset_files = sorted(f for f in (os.path.join(data_dir, n) for n in os.listdir(data_dir))
-                        if os.path.isfile(f) and not f.endswith(_SKIPPED_EXTENSIONS)
-                        and os.path.basename(f).lower() != "data.unity3d")
-    log(DETAIL + "  Reading text from game files (%d files, read-only)..." % len(asset_files))
-    for path in asset_files:
-        try:
-            collector.scan_pieces(_file_pieces(path))
-        except OSError as e:
-            log("  ! %s not read (%s)" % (os.path.basename(path), e))
-    code = game_assembly(data_dir)
-    for path in code:
-        interruption.check()
-        try:
-            strings = dotnet_strings(_read_assembly(path))
-        except OSError:
-            continue
-        for t in strings:
-            collector.add(t)
-    if len(code) > 2:
-        log(DETAIL + "  Game code: %d files (%s)" % (len(code), ", ".join(
-            os.path.basename(p) for p in code[:6]) + (", ..." if len(code) > 6 else "")))
-    # bundles: data.unity3d first, then those in StreamingAssets (not the text tables, already read above)
-    bundle = []
-    unity3d = os.path.join(data_dir, "data.unity3d")
-    if os.path.isfile(unity3d):
-        bundle.append(unity3d)
-    all_tables = {os.path.normcase(os.path.join(streaming, *rel.split("/"))) for ps in tables.values()
-                     for rel in ps}
-    others = [(p, d) for p, d in _streaming_bundles(streaming) if os.path.normcase(p) not in all_tables] \
-        if os.path.isdir(streaming) else []
-    others.sort(key=lambda x: (0 if _BUNDLE_WITH_TEXTS.search(os.path.basename(x[0])) else
-                              2 if _BUNDLE_WITHOUT_TEXTS.search(os.path.basename(x[0])) else 1, x[1]))
-    bundle += [p for p, _ in others]
-    if bundle:
-        limit = _Limit(MAX_MB_BUNDLE, MAX_BUNDLE_SECONDS)
-        before, read_items = len(collector.texts), 0
-        for path in bundle:
-            if limit.finished():
-                break
-            interruption.check()
-            try:
-                _scan_bundle(path, collector, limit)
-                read_items += 1
-            except (OSError, ValueError) as e:  # bundle not UnityFS, damaged or in an old format: skipped
-                if path == unity3d:
-                    log("  ! data.unity3d not read (%s)" % e)
-        log(DETAIL + "  Game bundles: read %d of %d (%d MB), %d more texts%s" % (
-            read_items, len(bundle), limit.read_items // (1024 * 1024), len(collector.texts) - before,
-            "; the others are left to the live translation" if read_items < len(bundle) else ""))
-    texts = collector.texts
-    items, chars = [], 0
-    for t in texts:
-        if len(items) >= MAX_TEXTS or chars + len(t) > MAX_CHARS:
-            log("  ! Too many texts: pre-translating %d of %d (the others will be translated live)"
-                % (len(items), len(texts)))
-            break
-        items.append(t)
-        chars += len(t)
-    return items
+    """The game's texts in the language 'origin', the most important ones first (see unity_texts.Game.texts)."""
+    return game_texts(info, log).texts(origin, log)
 
 
 def _encode_xunity(s):
@@ -1458,7 +1154,7 @@ def check(folder, info, src_lang, a, log=print, anticheat=False):
     if is_running(folder, info["exe"]):
         raise UnityError("The game is open: close it and try again.", "GAME_OPEN")
     if src_lang == language.AUTO:
-        src_lang, reason = language.detect(sample_texts(folder, info))
+        src_lang, reason = game_texts(info, log).source()
         log("  Game language detected: %s" % language.label(src_lang))
         log(DETAIL + "  (language detected from: %s)" % reason)
         sure = "I will use English" not in reason

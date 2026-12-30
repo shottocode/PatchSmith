@@ -19,7 +19,7 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from patchsmith import adapter_unity, checks, components, outcome, scan  # noqa: E402
+from patchsmith import adapter_unity, adapter_unity_loc, checks, components, outcome, scan  # noqa: E402
 from patchsmith import auto as automatic, backend  # noqa: E402
 from patchsmith.text import DETAIL  # noqa: E402
 import fake_unity as fake  # noqa: E402
@@ -773,7 +773,7 @@ def test_tables(base):
                   first == ("OK", "unity", True, True) and changed and "writing" not in r.extra)
             if game == loc:
                 with open(os.path.join(files, "localization-string-tables-english_assets_all.bundle"), "rb") as f:
-                    texts = [t for _, t in adapter_unity.adapter_unity_loc.TablesFile(f.read()).texts()]
+                    texts = [t for _, t in adapter_unity_loc.TablesFile(f.read()).texts()]
                 check("the tables have the Arabic as it is read, also with letters that the game's fonts lack (%s)"
                       % texts[:2], texts[:2] == list(ARABIC.values()))
             installed = test_unity.fingerprints(game), test_unity.fingerprints(automatic.PROFILES_FOLDER)

@@ -13,7 +13,7 @@ import shutil
 import struct
 
 from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, gamemaker, language,
-               official_language)
+               official_language, unity_texts)
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapter_rgss, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
                configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation, trial)
@@ -2440,15 +2440,20 @@ def set_live(folder, enable, log=print, ai=None):
                           backend=None)
     else:
         src_lang = profile.get("source_language")  # the one XUnity is already configured with, if "auto"
-        ini = adapter_unity.read_ini(os.path.join(game, *adapter_unity.CONFIG_XUNITY.split("/")))
         if src_lang in (None, language.AUTO):
-            src_lang = (ini.get("General") or {}).get("FromLanguage") or "en"
+            src_lang = _xunity_source(game) or "en"
         adapter_unity.install(game, src_lang, profile["target_language"],
                                profile["name"], lambda m: log(DETAIL + m),
                                local=path if enable else "none")
     log("Translation while playing: on." if enable else
         "Translation while playing: disabled (only previously saved translations).")
     return True
+
+
+def _xunity_source(folder):
+    """The language XUnity translates from in this game, None if it is not in it."""
+    ini = adapter_unity.read_ini(os.path.join(folder, *adapter_unity.CONFIG_XUNITY.split("/")))
+    return (ini.get("General") or {}).get("FromLanguage") or None
 
 
 def web_live_full(profile_path, log=print, network=True, backend="google", outcome=None):
@@ -2505,6 +2510,16 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
     folder (see same_games) whose translations to reuse: if that folder is no longer there the game profile moves to
     this one, otherwise its translations are copied into the new game profile before translating. shared: a file with a
     translation of this game made by someone else (see shared_translation), used before translating the rest."""
+    unity_texts.forget()  # (its files may have changed since the last operation)
+    try:
+        return _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway,
+                                      consent, reuse, shared)
+    finally:
+        unity_texts.forget()
+
+
+def _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway, consent,
+                           reuse, shared):
     moved = bool(reuse) and _move_profile(reuse, folder, log)
     path, outcome = prepare(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway,
                               consent)
@@ -2962,7 +2977,10 @@ def reapply(folder, log=print, test=False, outcome=None):
     if profile.get("engine") == "web-live":  # the script in preload.js and the saved translations, without network
         return bool(web_live_full(path, log, network=False, backend="fake" if test else None, outcome=outcome))
     if profile.get("engine") == "unity":  # reinstalls from the components already downloaded, with saved translations
-        return bool(unity_full(path, log, network=False, backend="fake" if test else "google", outcome=outcome))
+        try:
+            return bool(unity_full(path, log, network=False, backend="fake" if test else "google", outcome=outcome))
+        finally:
+            unity_texts.forget()
     if profile.get("engine") == "unreal":
         return bool(unreal_full(path, log, network=False, backend="fake" if test else "google", outcome=outcome))
     if profile.get("engine") == "xna":
@@ -3179,8 +3197,10 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
     choice = profile.get("live") if profile.get("live") in LIVE_CHOICES else "service"
     local = None if test else (profile_path if choice == "service" else
                                  "none" if choice == "none" else False)
-    src_lang = adapter_unity.install(folder, profile["source_language"], a, profile["name"], log, anticheat=anticheat,
-                                local=local)
+    source = profile["source_language"]
+    if not network and source == language.AUTO:  # already recognized: the game's files are not read again
+        source = _xunity_source(folder) or source
+    src_lang = adapter_unity.install(folder, source, a, profile["name"], log, anticheat=anticheat, local=local)
     if not src_lang:
         _mark(outcome, "NOTHING_TO_DO", _reason_already_in(profile["source_language"], a), engine="unity")
         return False

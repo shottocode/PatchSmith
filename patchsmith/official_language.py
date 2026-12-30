@@ -4,7 +4,8 @@ translating.
 Sources:
 1. Steam: for a game installed from Steam, Steam's cache (appinfo) lists the official languages;
 2. the game's files, engine by engine (Unreal: .locres per language; Unity: I2 / Unity Localization languages;
-   XNA/.NET: satellites; GameMaker: files per language);
+   XNA/.NET: satellites; GameMaker: files per language; for a Unity game that Steam does not know, also the
+   language of the sentences in its files);
 3. for a folder that is not a Steam installation, the game can be recognized from its executables: this counts only
    if the files say nothing and the folder name resembles the game's, otherwise it is just a note.
 For Chinese the script matters (zh-TW and zh-CN are different languages). For Portuguese and Spanish the variety you
@@ -20,7 +21,7 @@ import hashlib
 import json
 import os
 
-from . import language, legacy, steam, trial
+from . import adapter_unity, language, legacy, steam, trial
 from .text import DETAIL
 
 
@@ -90,6 +91,16 @@ def detect(folder, dest_lang, engine=None, log=None):
         if log:
             log("  ! Check of the languages in the files failed (%s: %s)" % (type(e).__name__, e))
     r["engine"] = engine_data
+    steam_knows = steam_says is not None and (info or known.get("similar_folder"))
+    if engine == "Unity" and len(present or ()) < 2 and not engine_data.get("found") and not steam_knows:
+        # (a game that lists its languages lists them all: its files are not read only for this)
+        try:
+            in_files_code = adapter_unity.language_in_texts(folder, dest_lang, log or (lambda _message: None))
+        except Exception as e:  # (as above)
+            if log:
+                log("  ! Check of the languages in the files failed (%s: %s)" % (type(e).__name__, e))
+        if in_files_code:
+            present, engine_data["found"] = set(present or ()) | {in_files_code}, True
     root = engine_data.get("root") if engine_data.get("kind") == "sheet" else None
     if not info and root and os.path.normcase(root) != os.path.normcase(os.path.abspath(folder)):
         # the folder above the game was chosen: the Steam installation is recognized from the game's folder

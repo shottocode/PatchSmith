@@ -307,6 +307,39 @@ class Quality(Translator):
         return ["Ecco: " + pf.mock(r) for r in lines]
 
 
+def start_path(app, root, base):
+    """"Start the game" in the final dialog: it starts the game just translated, also if another folder is chosen."""
+    game, started = os.path.join(base, "games", "Paper Planes"), []
+    fake_web_game.create(game)
+    folder, way, start = app.folder.get(), gui.launch.way, gui.launch.start
+    gui.launch.way, gui.launch.start = lambda f: os.path.join(f, "Planes.exe"), started.append
+    ANSWERS["Translation installed"] = ["start_game"]
+    app.folder.set(game)
+    try:
+        n = len(WINDOWS)
+        app._translate()
+        wait_for(app, root)
+        final = latest("Translation installed", n)
+        check("the final dialog offers to start the game, and starts it (%s)" % [os.path.basename(p) for p in started],
+              "start_game" in buttons(final) and started == [os.path.join(game, "Planes.exe")])
+
+        def refused(_target):
+            raise OSError(5, "Access denied")
+        gui.launch.start, lines, log = refused, [], app._log
+        app._log = lambda m: lines.append(m) or log(m)
+        ANSWERS["Translation reapplied"] = ["start_game"]
+        app._reapply()
+        wait_for(app, root)
+        check("a game that Windows doesn't start: a line in the log, no crash",
+              any("The game didn't start (Access denied)" in m for m in lines))
+    finally:
+        app.__dict__.pop("_log", None)
+        gui.launch.way, gui.launch.start = way, start
+        ANSWERS.pop("Translation installed", None)
+        ANSWERS.pop("Translation reapplied", None)
+        app.folder.set(folder)
+
+
 def quality_path(app, root, base):
     """A game translated with Fast, then "Analyze and translate" with Quality chosen: the button that redoes them."""
     from patchsmith import corrections
@@ -726,6 +759,7 @@ def main(base):
         web_path(app, root, base)
         unexpected_path(app, root, base)
         gamemaker_path(app, root, base)
+        start_path(app, root, base)
         quality_path(app, root, base)  # (its short texts enter the shared memory: after the others)
         game, name, path = unity_path(app, root, base)
         root.destroy()  # PatchSmith closed, the player plays; then it is reopened

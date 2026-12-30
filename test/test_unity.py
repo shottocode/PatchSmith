@@ -14,7 +14,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from patchsmith import adapter_unity, components, project  # noqa: E402
+from patchsmith import adapter_unity, components, project, unity_objects, unity_texts  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
 OUTCOMES = []
@@ -322,8 +322,8 @@ def test_bundle_extraction(game):
            fake.table_bundles([("Dialogues_fr", "fr", ["Bienvenue chez toi, voyageur !"])]))
     write(aa + "broken.bundle", b"UnityFS\x00non proprio")
     # a large file read in pieces: a text straddling two pieces
-    old_piece = adapter_unity._PIECE
-    adapter_unity._PIECE = 4096
+    old_piece = unity_objects._PIECE
+    unity_objects._PIECE = 4096
     try:
         big = bytearray(b"\x00" * 4090)
         big += fake.serialized_strings(["Across the chunk boundary we go"], padding=b"")
@@ -331,7 +331,7 @@ def test_bundle_extraction(game):
         lines = []
         texts = adapter_unity.extract_texts(game, adapter_unity.analyze(game), "en", lines.append)
     finally:
-        adapter_unity._PIECE = old_piece
+        unity_objects._PIECE = old_piece
     expected_list = ["Harvest the golden wheat before winter", "Talk to the mayor", "Open the treasure chest",
               long_text, "Rest at the campfire", "Iron Pickaxe", "A sturdy pickaxe for the mines",
               "Welcome home, traveler!", "Across the chunk boundary we go"]
@@ -349,13 +349,14 @@ def test_bundle_extraction(game):
               any("Unity Localization text tables" in r for r in lines)
               and any("Game bundles: read" in r for r in lines))
     # time limit used up: the bundles are left to the live translation, the rest is read
-    old = adapter_unity.MAX_BUNDLE_SECONDS
-    adapter_unity.MAX_BUNDLE_SECONDS = -1
+    unity_texts.forget()
+    old = unity_texts.MAX_BUNDLE_SECONDS
+    unity_texts.MAX_BUNDLE_SECONDS = -1
     try:
         lines = []
         texts = adapter_unity.extract_texts(game, adapter_unity.analyze(game), "en", lines.append)
     finally:
-        adapter_unity.MAX_BUNDLE_SECONDS = old
+        unity_texts.MAX_BUNDLE_SECONDS = old
     check("pre-translation: with the bundle time used up, no bundles (it says so) but the rest is read",
               "Open the treasure chest" not in texts and "Talk to the mayor" in texts
               and any("read 0 of" in r and "live translation" in r for r in lines))

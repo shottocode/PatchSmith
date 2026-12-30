@@ -2,6 +2,20 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.8.2
+
+**Unity games**
+- A game that already has your language: when Steam doesn't know it (a game from another store, for example), PatchSmith now sees it from the sentences in the game's files, and tells you to choose the language in the game instead of translating it again.
+- Games with many languages: **Detect automatically** could take the wrong one (a game in twelve languages was translated from Polish, another from Spanish). Now it starts from English when the game has it, and the short texts of the other languages ("Einstellungen", "Ajustes") are no longer translated.
+- Names of animations, objects and effects, which nobody sees in the game, are no longer translated: in some games they were more than half of the texts. The translation takes less time.
+- The compressed files are read faster, so more texts are ready before you play. In the games made in Japanese, Chinese or Korean, also the sentences with a number in them.
+
+**After the translation**
+- The final window has the **Start the game** button: it starts the game with Steam, if it comes from there, or with its executable. If PatchSmith isn't sure which one it is, the button is not there.
+
+**Fixed**
+- The check of the games already translated could say that a fix had failed when you had turned off the translation while playing.
+
 ## 0.8.1
 
 **Try 20 phrases**

@@ -305,6 +305,72 @@ def obvious_language(text, wait):
     return None
 
 
+# more frequent words, for a single sentence (of_sentence): also those that several languages have
+_SENTENCE_WORDS = {
+    "en": "do we he she they my me his her their our but when there which who has have had been get now just only them "
+          "then than some more here where how why i'm don't it's i your yours does did should would could so am were",
+    "it": "mi ti ci vi ho hai ha abbiamo sei sono era se no a i o questa quella quello qui io lui lei noi suo sua mio "
+          "mia ma dove quando chi tutto tutti dal dalla ed ne perché cosa solo ancora molto bene fare",
+    "es": "me te he ha has hay a o si sí ya mi mis tus sus le les muy este esta esto eso ese esa todo todos yo él ella "
+          "qué cuando donde sin soy eres son ser fue tiene vamos aquí ahora bien solo nada hacer porque nos",
+    "pt": "me te eu ele ela isso isto esse essa este esta foi ser tem ter muito já só mas ou seus suas meu minha nos "
+          "está são aqui agora tudo quando onde sem vou vai bem ao à pode porque sobre até quem",
+    "fr": "je tu nous mon ma mes ton ta tes son sa ses on y a ai as c'est j'ai suis es cette ces mais ou où si tout "
+          "tous bien plus aux par comme quand leur être fait faire très lui moi toi ça n'est qu'il",
+    "de": "wir ihr mein meine dein deine sein seine hat habe haben war wenn aber noch nur so wie was wer hier mir mich "
+          "dir dich uns euch im am an aus bei nach vom zum zur dass kann kein keine oder schon alle"}
+_LANGUAGES_OF = {}  # word -> the languages it is frequent in
+for _code, _set in [*_WORDS.items(), *_OTHER_WORDS.items(), *((k, v.split()) for k, v in _SENTENCE_WORDS.items())]:
+    for _word in _set:
+        _LANGUAGES_OF.setdefault(_word, set()).add(_code)
+_MARKUP = re.compile(r"<[^<>]*>|\{[^{}]*\}|\[[^\[\]]*\]|%\w|\\[nrt]")
+# whole words: not the letters of a code ("c05a7ada") or of an internal name ("Level_to_the_left")
+_WHOLE_WORD = re.compile(r"(?<![\w'-])[^\W\d_]+(?:['-][^\W\d_]+)*(?!\w)")
+_LETTER = re.compile(r"[^\W\d_]")
+_NOT_ENGLISH = re.compile("[¿¡àáâãäçèéêëìíîïñòóôõöùúûüßœąćęłńśźżăâîșțřšžůőűğışåæø]")
+_NOT_LATIN = {name: re.compile("[%s]" % "".join("%c-%c" % r for r in ranges)) for name, ranges in _WRITING_SYSTEMS}
+_ANY_NOT_LATIN = re.compile("|".join(r.pattern for r in _NOT_LATIN.values()))
+# (characters that Japanese does not use: its names have often no kana)
+_SIMPLIFIED = re.compile("[们这说对时为问题开关还过发现经样让给从战击级启动伤敌选择获进设见长门头东车马书买无]")
+_TRADITIONAL = re.compile("[們這說對會來國關沒發經樣點讓從戰擊啟擇將與裡麼嗎]")
+
+
+def of_sentence(text):
+    """The language of a single sentence, None if it can't be told: too short, a name, technical, or with as many
+    frequent words of one language as of another."""
+    if text.isascii() and text.count(" ") < 2:
+        return None
+    text = _MARKUP.sub(" ", text)
+    if _ANY_NOT_LATIN.search(text):
+        letters = len(_LETTER.findall(text))
+        counts = {name: len(pattern.findall(text)) for name, pattern in _NOT_LATIN.items()}
+        most = max(counts, key=counts.get)
+        if letters >= 6 and counts["kana"] and counts["kana"] + counts["han"] > 0.5 * letters:
+            return "ja"
+        if letters >= 6 and counts[most] > 0.5 * letters:
+            if most not in ("han", "cyrillic"):
+                return most if most != "kana" else "ja"
+            names, low = ("zh-CN", "zh-TW") if most == "han" else ("ru", "uk"), text.lower()
+            first, second = (len(_SIMPLIFIED.findall(text)), len(_TRADITIONAL.findall(text))) if most == "han" else \
+                (sum(c in "ыэё" for c in low), sum(c in "іїєґ" for c in low))
+            return names[first < second] if first != second else None
+        if letters < 6 or sum(counts.values()) > 0.5 * letters:
+            return None
+    text = text.lower().replace("’", "'")
+    words = set(_WHOLE_WORD.findall(text))
+    if len(words) < 3:
+        return None
+    votes = {}
+    for w in words:
+        for code in _LANGUAGES_OF.get(w, ()):
+            votes[code] = votes.get(code, 0) + 1
+    if _NOT_ENGLISH.search(text):  # (a "café" in an English sentence: it stays in doubt)
+        votes.pop("en", None)
+    most = max(votes.values(), default=0)
+    best = [code for code, n in votes.items() if n == most]
+    return best[0] if most >= 2 and len(best) == 1 else None
+
+
 def _writing_system(c):
     o = ord(c)
     for name, ranges in _WRITING_SYSTEMS:

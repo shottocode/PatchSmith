@@ -32,7 +32,7 @@ import webbrowser
 from tkinter import filedialog, ttk
 
 from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, gui_trial,
-               icon, interruption, language, outcome as outcomes, report, system, updater, xunity_service)
+               icon, interruption, language, launch, outcome as outcomes, report, system, updater, xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -311,6 +311,7 @@ class App:
         model = saved if self._model_chosen else ollama.default_model()
         self._local_probe = None  # the last test of the local translator (backend.probe_local)
         self._last_folder = None  # the game of the last operation
+        self._game_start = None  # how to start it (see launch.way)
         self._works_on_a_game = False  # the operation in progress is on that game
         self._then = None  # to redo after installing the local translator (e.g. "Analyze and translate")
         self.local_model = tk.StringVar(value=LOCAL_MODELS[model])
@@ -1143,8 +1144,10 @@ class App:
 
     def _show_window(self, e, operation):
         """The end-of-operation dialog for the outcome (text and buttons from outcome.window) and the chosen action."""
-        data = outcomes.window(e, operation or "translate", local_ready=self._local_ready(),
-                              current=self._backend())
+        operation = operation or "translate"
+        self._game_start = launch.way(self._last_folder) if outcomes.to_play(e, operation) else None
+        data = outcomes.window(e, operation, local_ready=self._local_ready(), current=self._backend(),
+                               can_start=bool(self._game_start))
         if e.code == "PARTIAL" and e.written and operation != "restore":  # translated, with a few texts left
             self._forced_sound = "done"
         choice = theme.choose(self.root, self.colors, data["title"], data["text"], data["buttons"], data["kind"])
@@ -1367,6 +1370,11 @@ class App:
             self._restore()
         elif action == "translate":
             self._translate()
+        elif action == "start_game" and self._game_start:
+            try:
+                launch.start(self._game_start)
+            except OSError as error:
+                self._log("  ! The game didn't start (%s): start it as usual." % (error.strerror or error))
         elif action == "quality":
             if ollama.model_present(self._quality_key()) or self._backend() == "fake":
                 self._retranslate_fixes(model=self._quality_key(), for_fast=True)
