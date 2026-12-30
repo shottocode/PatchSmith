@@ -352,7 +352,15 @@ def test_config_values(base):
     expectations = adapter_unity._config_values("en", "it", imgui=True, url=url)
     check("configure: every key written once in its section", all(
         _section(text, sec).count("%s=%s" % (k, val)) == 1 for sec, keys in expectations.items()
-        for k, val in keys.items()))
+        for k, val in keys.items() if k != "EnableShortDelay"))
+    # without PatchSmith's plugin in the game a dialogue written one letter at a time would be asked at every letter
+    waits = "EnableShortDelay=False" in _section(text, "Custom")
+    plugin = os.path.join(game, *adapter_unity.WRITING_PLUGIN.split("/"))
+    os.makedirs(os.path.dirname(plugin))
+    open(plugin, "wb").close()
+    text = read_file(adapter_unity.configure(game, "en", "it", imgui=True, url=url))
+    check("configure: new texts asked almost at once only with PatchSmith's plugin in the game",
+          waits and _section(text, "Custom").count("EnableShortDelay=True") == 1 and "Delay=False" not in text)
 
 
 # --- Unity Localization: bundle CRC ------------------------------------------------------------------

@@ -31,8 +31,8 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, icon,
-               interruption, language, outcome as outcomes, report, system, updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, gui_trial,
+               icon, interruption, language, outcome as outcomes, report, system, updater, xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -328,6 +328,8 @@ class App:
         buttons.grid(row=4, column=0, columnspan=4, sticky="ew", pady=10)
         self.btn_translate = ttk.Button(buttons, text="Analyze and translate", command=self._translate)
         self.btn_translate.pack(side="left")
+        self.btn_try = ttk.Button(buttons, text="Try 20 phrases", command=self._try)
+        self.btn_try.pack(side="left", padx=(6, 0))
         self.btn_fix = ttk.Button(buttons, text="Fix translations…", command=self._fix)
         self.btn_fix.pack(side="left", padx=6)
         self.btn_glossary = ttk.Button(buttons, text="Glossary…", command=self._glossary)
@@ -342,9 +344,9 @@ class App:
         self.btn_stop.state(["disabled"])
         self._rows = (corner, options, services, buttons)  # (see _fit_window)
         # disabled while a work is running: never two works at once (nor translator changes halfway)
-        self.buttons = [self.btn_translate, self.btn_fix, self.btn_glossary, self.btn_shared, self.btn_restore,
-                         self.btn_install, self.btn_reactivate, self.translator_choice, self.model_choice,
-                         self.btn_retranslate] + self.ai.widgets
+        self.buttons = [self.btn_translate, self.btn_try, self.btn_fix, self.btn_glossary, self.btn_shared,
+                         self.btn_restore, self.btn_install, self.btn_reactivate, self.translator_choice,
+                         self.model_choice, self.btn_retranslate] + self.ai.widgets
 
         # progress bar: visible only while an operation is running. It bounces, except while translating: then it fills
         # up, and next to it there is how much is done and how much time is left (see _show_progress)
@@ -400,7 +402,7 @@ class App:
 
     def _close(self):
         """Do not close halfway through an installation or a write to the game's files."""
-        if self.work is not None and self.work.is_alive():
+        if self.work is not None and self.work.is_alive() and self._operation != "try":  # (a trial changes nothing)
             if self._operation == "update":
                 if not theme.ask(self.root, self.colors, "Update in progress",
                                  "PatchSmith is preparing its update.\nIf you close now, the version you have stays. "
@@ -1011,6 +1013,8 @@ class App:
         if result is _STOPPED:
             if operation == "update":
                 self.state.set("Update stopped: PatchSmith hasn't changed.")
+            elif operation == "try":
+                self.state.set("%s: stopped." % description)
             elif description.startswith("Installing"):
                 self.state.set("%s: stopped. 'Install…' resumes the download where it left off." % description)
             else:
@@ -1037,10 +1041,10 @@ class App:
                 self.check_status.set("Check after the last session failed (the details are in the log): you can "
                                       "create a report.")
                 return
-            if operation == "translate" and getattr(error, "texts", None) is not None:
+            if operation in ("translate", "try") and getattr(error, "texts", None) is not None:
                 # the game has been read, and only the local translator is missing (see backend.NotInstalled)
-                self._install_local(then=self._same_game(lambda: self._translate(**self._choices(e))),
-                                    lengths=error.texts)
+                again = self._again(e)
+                self._install_local(then=self._same_game(lambda: again(**self._choices(e))), lengths=error.texts)
                 return
             self._show_window(e, operation)
             return
@@ -1093,6 +1097,12 @@ class App:
             self._write_log(result.summary())
             self._close_log()
             self._show_outcome(description, result)
+            return
+        if operation == "try":
+            self._close_log()
+            self.state.set(description + ": completed.")
+            choices = dict(self._translate_choices)
+            gui_trial.Window(self, result, self._same_game(lambda: self._translate(**choices)))
             return
         self._close_log()
         self.state.set(description + ": completed.")
@@ -1188,8 +1198,8 @@ class App:
                 [("Yes", "experimental"), ("No", None), ("Create report", "create_report")], "question")
             if choice == "experimental":
                 self._back_to_its_game()
-                self._translate(force=True, translate_anyway=x.get("translate_anyway", False),
-                                shared=self._choices(e).get("shared"))
+                choices = self._choices(e)
+                self._again(e)(force=True, translate_anyway=choices["translate_anyway"], shared=choices.get("shared"))
             else:
                 self._action(choice, e)
             return
@@ -1345,14 +1355,14 @@ class App:
             self.translator.set(TRANSLATORS["local"])
             self._change_translator()
             if action == "install_local" or not self._local_ready():
-                waiting = e is not None and e.code == "TRANSLATOR_MISSING" and self._operation == "translate"
-                self._install_local(then=self._same_game(
-                    lambda: self._translate(**self._choices(e))) if waiting else None)
+                waiting = e is not None and e.code == "TRANSLATOR_MISSING" and self._operation in ("translate", "try")
+                again = self._again(e)
+                self._install_local(then=self._same_game(lambda: again(**self._choices(e))) if waiting else None)
             else:  # Analyze and translate again with the same choices (e.g. "Translate anyway"), also after an error
-                self._translate(**self._choices(e))
+                self._again(e)(**self._choices(e))
         elif action == "translate_anyway":
             choices = self._choices(e)
-            self._translate(force=choices["force"], translate_anyway=True, shared=choices.get("shared"))
+            self._again(e)(force=choices["force"], translate_anyway=True, shared=choices.get("shared"))
         elif action == "restore":  # asks for confirmation before putting the originals back
             self._restore()
         elif action == "translate":
@@ -1364,6 +1374,12 @@ class App:
                 self._install_quality_and_retranslate(for_fast=True)
         elif action == "retranslate" and e is not None and e.extra.get("profile"):
             self._check([e.extra["profile"]], at_open=False, retranslate=True)
+
+    def _again(self, e):
+        """The operation that a button of the outcome's window repeats with other choices: the trial, if it was one, or
+        the translation."""
+        from_check = e is not None and "checks" in e.extra
+        return self._try if self._operation == "try" and not from_check else self._translate
 
     def _choices(self, e):
         """force, translate_anyway and shared of the last Analyze and translate (from the outcome, or remembered: an
@@ -1492,6 +1508,19 @@ class App:
         self._retry = repeat
         self._translate_choices = {"force": force, "translate_anyway": translate_anyway, "shared": shared}
         self._start("Analysis and translation", _work, stoppable=True, operation="translate")
+
+    def _try(self, force=False, translate_anyway=False, **_others):
+        """"Try 20 phrases": a few phrases of the game with the chosen translator, next to the originals (trial.py, and
+        gui_trial for the window). _others: choices of Analyze and translate that a trial does not have."""
+        src_lang, a, backend = self._language_code(self.src_lang.get()), self._target_lang(), self._backend()
+        repeat = lambda: self._try(force=force, translate_anyway=translate_anyway)  # noqa: E731
+        if self._preflight("try", repeat) is None:
+            return
+        self._retry = repeat
+        self._translate_choices = {"force": force, "translate_anyway": translate_anyway, "shared": None}
+        self._start("Trial translation", lambda folder: automatic.try_phrases(
+            folder, src_lang, a, backend, self._log, force=force, translate_anyway=translate_anyway), stoppable=True,
+                    operation="try")
 
     def _reapply(self):
         test = self._backend() == "fake"

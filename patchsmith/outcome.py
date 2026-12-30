@@ -189,7 +189,7 @@ BUTTONS = {"show_remaining": "Show remaining", "create_report": "Create report",
             "experimental": "Try it out experimentally", "restore": "Restore originals",
             "translate": "Analyze and translate", "retranslate": "Re-translate the phrases", "fix": "Fix translations",
             "quality": "Redo with Quality"}
-OPERATION_NAMES = {"translate": "Analyze and translate", "reapply": "Reapply",
+OPERATION_NAMES = {"translate": "Analyze and translate", "try": "Try 20 phrases", "reapply": "Reapply",
                    "restore": "Restore originals", "check": "Check after playing",
                    "retranslate": "Re-translate"}
 # operations after which, with texts left untranslated or translations the game cannot show, "Fix translations"
@@ -289,6 +289,8 @@ def window(e, operation="translate", local_ready=False, current=None):
         lines += _written_text(e, op, other)
     elif e.code == "OK":
         lines += [e.reason or "Done.", _counts(e)] + _attempts_text(e)
+    elif operation == "try" and e.code == "TRANSLATOR_BLOCKED":  # (a trial saves nothing, and there is no rest to do)
+        lines.append(e.reason)
     else:
         lines += _problem_text(e, op, other)
     if e.extra.get("retranslation") and operation == "retranslate":

@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 
-from . import language, legacy, steam
+from . import language, legacy, steam, trial
 from .text import DETAIL
 
 
@@ -323,6 +323,7 @@ def _is_open(folder):
 def set_(folder, detection, dest_lang, log=print, consent=False):
     """Sets the language where it can be done safely. Returns (done, [lines to show]); done is None when the
     user's consent is needed (e.g. to modify the executables): then the lines are the proposal."""
+    trial.keep_out(folder)
     m = detection.get("engine") or {}
     name = _label(detection, dest_lang)
     in_menu = "choose %s in the game's options menu" % name
@@ -425,6 +426,7 @@ def set_added_language(folder, name, languages, log=print, source=None, force=Fa
     If the player chose another language after the previous time, their choice stays. force=True: the language was
     changed by the game, not by the player (e.g. an update had removed the added language's file and the game went
     back to the original: the after-play check says so)."""
+    trial.keep_out(folder)
     from . import language_gamemaker
     from .project import data_folder
     reason = _is_open(folder)
@@ -460,6 +462,7 @@ def put_back_added_language(folder, additions, source, languages, log=print):
     copy of the game (e.g. a test copy) shares them with the real one, which may have its own added language.
     Without a log everything is left alone (Forager, without the language file, goes back to English).
     None if there was nothing to do, True if put back, False if it was needed but could not be done."""
+    trial.keep_out(folder)
     from . import language_gamemaker
     log_file = _read_log(folder) or {}
     if log_file.get("kind") != "gamemaker_options":
@@ -512,6 +515,7 @@ def is_set(folder):
 def restore(folder, log=print):
     """Puts the language back as it was before PatchSmith. None if there was nothing to put back, True if done (or
     if it had already changed in the meantime), False if it could not be done: the log stays so it can be retried."""
+    trial.keep_out(folder)
     from . import configurator
     outcomes = [_restore_setting(folder, log)]
     for root in _lever_roots(folder):

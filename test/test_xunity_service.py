@@ -649,7 +649,7 @@ def test_configuration(tmp, game_data):
         text = f.read()
     check("XUnity uses CustomTranslate towards PatchSmith's translator, without anti-spam checks, long texts",
               "Endpoint=CustomTranslate" in text and "[Custom]" in text and "Url=" + url in text
-              and "EnableShortDelay=True" in text and "DisableSpamChecks=True" in text
+              and "EnableShortDelay=False" in text and "DisableSpamChecks=True" in text
               and "MaxCharactersPerTranslation=2500" in text and re.search(r"^FallbackEndpoint=$", text, re.M))
     adapter_unity.configure(folder, "en", "it", imgui=False)
     with open(p, encoding="utf-8") as f:

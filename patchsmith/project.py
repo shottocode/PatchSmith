@@ -26,7 +26,7 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
-               interruption, language, legacy, names as game_names, progress)
+               interruption, language, legacy, names as game_names, progress, trial)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -66,7 +66,7 @@ FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_t
 def data_folder(*parts):
     """Path among the user's data (profiles, memory, settings.json...): see DATA_ROOT. A folder with the old Italian
     name not yet moved (migrate_data) is used as long as the new one does not exist."""
-    return _with_fallback(DATA_ROOT or PROJECT_FOLDER, parts)
+    return trial.path_of(parts) or _with_fallback(DATA_ROOT or PROJECT_FOLDER, parts)
 
 
 def components_folder(*parts):
@@ -219,6 +219,7 @@ def untranslated(path):
 
 
 def save_info(path, info):
+    trial.keep_out(path)
     adapter_webjson.write_atomic(
         path + INFO_SUFFIX, json.dumps(info, ensure_ascii=False, indent=2).encode("utf-8"))
     if os.path.exists(path + OLD_INFO_SUFFIX):  # old name: remove it (the game loaded it as a language)
@@ -234,6 +235,7 @@ def _remove_info(path):
 def create_backup(path, extra=None):
     """Verified and atomic backup of the original. Returns the info just saved ('extra' is added to it
     before the single save). If something goes wrong no temporary file is left."""
+    trial.keep_out(path)
     backup = path + BACKUP_SUFFIX
     temp_file = backup + adapter_webjson.TMP_SUFFIX
     info_saved = False
@@ -286,6 +288,7 @@ def _has_tag(path):
 
 def restore_file(path, log):
     """Brings a game file back to the original using backup and info. Returns True if it acted."""
+    trial.keep_out(path)
     backup = path + BACKUP_SUFFIX
     info = read_info(path)
     name = os.path.basename(path)
@@ -655,7 +658,7 @@ class Project:
     def _migrate_old_state(self):
         """Versions 0.1-0.2 kept the fingerprints in profili/<name>.stato.json: move them into the game."""
         old = os.path.splitext(self.profile_path)[0] + ".stato.json"
-        if not os.path.exists(old):
+        if not os.path.exists(old) or trial.running():  # (a trial leaves it for the first translation)
             return
         state = legacy.upgrade(self._read_json(old, {}, "status file"))
         for rel, data in state.get("file", {}).items():
@@ -809,7 +812,8 @@ class Project:
         info = read_info(path)
         if not info and _hash_file(backup) == _hash_file(path):
             info = {"original_hash": _hash_file(backup), "written_hashes": [], "created": [], "prior": []}
-            save_info(path, info)
+            if not trial.running():
+                save_info(path, info)
         if not info:
             raise RuntimeError("For %s, there's a backup, but it doesn't contain its information: I can't verify if "
                                "it's reliable. Check manually (or delete the backup if the file is original)." % path)
@@ -1143,7 +1147,7 @@ class Project:
         dest = self.profile["target_language"]
         texts, contexts = [], {}
         for entry in self.profile["file"]:
-            f, units = self._load(entry)
+            f, units = self._load(entry, update=not trial.running())
             texts += [t for _, t in units or []]
             if units and entry.get("format") in ("rpgmaker", "tyrano"):  # what each text is, except for the dialogues
                 for pos, t in units:
@@ -1164,7 +1168,7 @@ class Project:
             self.translation_outcome = "NOTHING_TO_DO"
             self.translation_reason = "The game is already in %s: there's nothing to translate." % name
             interruption.check()
-            return self.apply()
+            return False if trial.running() else self.apply()
         present = set(texts)
         old_files = [t for t in self._problems if t not in present]  # texts the game no longer has
         for t in old_files:
@@ -1362,13 +1366,15 @@ class Project:
         redo_extra = redo
         unique = list(dict.fromkeys(texts))
         self._prepare_names(unique)
-        self._forget_without_codes(unique)
         self._current_backend = backend
         self.redone = 0
         self.last_failed = []
         self._succeeded = set()
         self._current_texts = unique  # for labels that are too long (see _shorten)
         self._too_long = {}
+        if trial.running():  # (it ends here: see trial.py)
+            trial.translate(self, unique, backend, orig, dest, contexts)
+        self._forget_without_codes(unique)
         from_shared, shared = 0, None
         own = {t for t, c in (contexts or {}).items() if c.get("own")}
         if not getattr(self, "test", False) and orig != language.AUTO:
@@ -1842,8 +1848,9 @@ class Project:
                 backend.rejects = None
         self.last_failed = failed
         total = len(failed) + not_attempted
-        self.log(DETAIL + "Memory: %d entries (%s)%s" % (
-            len(self.memory), self.memory_path, ", untranslated: %d" % total if total else ""))
+        if not trial.running():
+            self.log(DETAIL + "Memory: %d entries (%s)%s" % (
+                len(self.memory), self.memory_path, ", untranslated: %d" % total if total else ""))
         return total
 
     def _translate_groups(self, backend, groups, missing, orig, dest, contexts=None):
@@ -2078,6 +2085,7 @@ class Project:
         (examples), translations rejected because the game would not show them well, files written, game open, files
         that could not be written (blocked: [(file, why)]; their translations stay saved).
         The rejected translations go into problemi.json with the reason (see _record_applied)."""
+        trial.keep_out(self.profile["game_folder"])
         self.last_apply = {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0, "is_open": False,
                            "blocked": []}
         self._refused, self._applied = {}, set()

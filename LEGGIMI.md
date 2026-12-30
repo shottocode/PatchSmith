@@ -1,10 +1,10 @@
-# PatchSmith (v0.8.0)
+# PatchSmith (v0.8.1)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.8.0 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.0/PatchSmith-0.8.0-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.8.1 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.1/PatchSmith-0.8.1-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -22,10 +22,10 @@ Solo per Windows. L'interfaccia è in italiano, inglese, spagnolo, portoghese br
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.8.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.0/PatchSmith-0.8.0-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.8.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.1/PatchSmith-0.8.1-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**.
-4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**.
+4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**. Per vedere prima come se la cava il traduttore, **Prova 20 frasi** mostra alcune frasi del gioco tradotte e quanto ci vuole per il gioco intero, senza scriverci nulla.
 5. Avvia il gioco.
 
 **Ripristina originali** rimette i file originali, identici byte per byte; le traduzioni restano salvate, quindi **Analizza e traduci** le rimette in un attimo. **Correggi traduzioni…** elenca tutte le righe tradotte, con quelle da guardare (rimaste in originale, troppo lunghe, sospette), e scrive le tue correzioni nel gioco. **Glossario…** è dove scrivi come vuoi tradurre i termini di un gioco ("Slime" = "Melma"), o che devono restare come sono; la scheda **Da controllare** elenca i termini tradotti in modi diversi, così scegli la parola giusta e si ritraducono solo quelle frasi. **Crea rapporto** prepara uno zip da inviare a chi ti aiuta (senza le tue chiavi né l'email).

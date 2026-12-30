@@ -16,10 +16,10 @@ from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, ga
                official_language)
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapter_rgss, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
-               configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation)
+               configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
 from .backend import BackendError, NotInstalled, create_backend
-from .outcome import LIVE, set_ as _mark
+from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
                       untranslated)
 from .project import FAST_SUFFIX, find_info, remove_unfinished
@@ -138,7 +138,7 @@ def _inside(child, parent):
 
 
 def profiles_folder():
-    return PROFILES_FOLDER or data_folder("profiles")
+    return trial.path_of(("profiles",)) or PROFILES_FOLDER or data_folder("profiles")
 
 
 def list_profiles():
@@ -1154,7 +1154,8 @@ def gettext_full(profile_path, log=print, network=True, backend="google", outcom
         return False
     test = backend == "fake"
     project = Project(profile_path, log, test=test)
-    adapter_gettext.refresh(project)
+    if not trial.running():
+        adapter_gettext.refresh(project)
     found = [(g, adapter_gettext.source_of(g, profile.get("source_language")))
              for g in adapter_gettext.find_groups(folder, entry["patterns"])]
     found = [x for x in found if x[1]]
@@ -1681,6 +1682,8 @@ def folder_languages(folder, relative):
 def _put_back_excluded(folder, rel_paths, log):
     """Puts back the original of the files that a previous game profile had translated and that must not be
     translated now (e.g. the official translations translated by mistake by the experimental mode)."""
+    if trial.running():
+        return
     for rel in rel_paths:
         path = os.path.join(folder, *rel.split("/"))
         if not read_info(path):
@@ -1941,7 +1944,8 @@ def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_an
         "(automatic backup), without mods" % (len(languages), ", ".join(sorted(languages)), language.label(source),
                                               len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
     profile = _read_profile(existing) if existing else {"name": name_for_folder(folder), "backend": "local"}
-    if adapter_unity.manifest_present(folder):  # translated while playing by an earlier version: no longer needed
+    if adapter_unity.manifest_present(folder) and not trial.running():  # translated while playing by an earlier
+        # version: no longer needed
         adapter_unity.uninstall(folder, profile["name"], log)
     profile.update({"engine": "unity-localization", "source_language": origin, "target_language": dest_lang,
                     "file": entries, "game_folder": os.path.abspath(folder).replace(os.sep, "/")})
@@ -1997,7 +2001,8 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
                         "XUnity.AutoTranslator translate the others inside the game" % len(few))
             else:
                 profile = _read_profile(tables)
-                if adapter_unity.manifest_present(root):  # translated before into a language that needed it
+                if adapter_unity.manifest_present(root) and not trial.running():  # translated before into a language
+                    # that needed it
                     adapter_unity.uninstall(root, profile["name"], log)
                 _note_beside_tables(profile, root, origin, few)
                 scan.save_json(tables, profile)
@@ -2094,7 +2099,7 @@ def prepare(folder, origin="auto", dest_lang=None, backend="google", log=print, 
         _names_in_profile(path, log)
         _profile_identity(path)
         carry_fixes(_read_profile(path), log)
-    if translate_anyway and path:
+    if translate_anyway and path and not trial.running():
         # machine translation wanted (and possible): if we had set the official language I put it back as it was,
         # otherwise the game would stay on the official language and the installed translation would not be seen. If
         # there is nothing to translate the official language stays.
@@ -2165,6 +2170,9 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     if not translate_anyway:
         # does the game already have the official translation? Then that one is used, not a machine translation
         official = official_language.detect(folder, dest_lang, outcome.get("main_engine"), log)
+        if official["present"] and trial.running():  # (it is only said: activating it changes the game)
+            return None, _mark(outcome, "OFFICIAL", official_language.message(official, dest_lang)[0],
+                               actions=["choose_language", "translate_anyway"])
         if official["present"]:
             log("== Official language")
             interruption.check()
@@ -2539,6 +2547,10 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
         elif adapter_gettext.manifest_present(profile["game_folder"]):
             log("Partly done: some texts were left untranslated (see above).")
         return path, bool(is_ready), outcome
+    if profile.get("engine") == "web-live" and trial.running():
+        _mark(outcome, "NOTHING_TO_DO", "The texts of this game are encrypted: PatchSmith sees them only while you "
+                                        "play, so there are no phrases to try before.", engine="web")
+        return path, False, outcome
     if profile.get("engine") == "web-live":
         log("== 3/3 Live translation (automatic backup of preload.js)")
         is_ready = web_live_full(path, log, network=True, backend=backend, outcome=outcome)
@@ -2586,6 +2598,9 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
         log("  (offline test: fake translations go into a separate memory)")
     p = Project(path, log, test=(backend == "fake"))
     completed = p.translate(_translator(backend, log))
+    if trial.running():  # (with texts to translate the trial has already ended: what follows is for a translated game)
+        _apply_outcome(outcome, p, profile.get("engine") or ("web" if game_supported(outcome)[1] else None))
+        return path, completed, outcome
     if p.profile.get("texts_left_in") and completed:
         log("Partly done. " + _left_in_note(p.profile["texts_left_in"]))
     else:
@@ -2601,6 +2616,34 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
     if not completed:
         _after_attempts(outcome, log)
     return path, completed, outcome
+
+
+def try_phrases(folder, origin="auto", dest_lang=None, backend="google", log=print, force=False,
+                translate_anyway=False):
+    """Translates only a few phrases of the game, to see how the translator does (see trial.py): nothing is written into
+    the game, and its profile and its saved translations stay as they were. Returns trial.Finished.result, or the
+    Outcome that says why there is nothing to try."""
+    from . import ai_service
+
+    def _log(message):
+        if not (trial.folder() and trial.folder() in message):  # (the files of the copy)
+            log("== 3/3 Trial of a few phrases" if message.startswith("== 3/3") else message)
+
+    agreed = dict(ai_service._AGREED)
+    try:
+        with trial.run(profiles_folder(), data_folder("memory")):
+            outcome = analyze_and_translate(folder, origin, dest_lang, backend, _log, force=force,
+                                            translate_anyway=translate_anyway)[2]
+        return outcome.get("outcome") or Outcome("NOTHING_TO_DO", "I haven't found any phrases to translate.")
+    except trial.Finished as finished:
+        if not finished.result["pairs"]:
+            return Outcome("NOTHING_TO_DO", "I haven't found any phrases to translate.")
+        for original, translation in finished.result["pairs"]:
+            log(DETAIL + "  %r -> %r" % (original, translation))
+        return finished.result
+    finally:  # (the yes to the cost of 20 phrases is not a yes for the whole game, even a small one)
+        ai_service._AGREED.clear()
+        ai_service._AGREED.update(agreed)
 
 
 def _reason_already_in(src_lang, dest_lang):
@@ -3114,14 +3157,17 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
     test = backend == "fake"
     from . import corrections
     translator = _translator(backend, log) if network else None  # before installing: missing key = no changes
-    if isinstance(translator, NotInstalled):  # nothing goes into the game until there is a translator
+    if isinstance(translator, NotInstalled) or trial.running():  # nothing goes into the game until there is one
         origin = adapter_unity.check(folder, adapter_unity.analyze(folder), profile["source_language"], a, log,
                                      anticheat)
         if not origin:
             _mark(outcome, "NOTHING_TO_DO", _reason_already_in(profile["source_language"], a), engine="unity")
             return False
         texts = adapter_unity.extract_texts(folder, adapter_unity.analyze(folder), origin, log)
-        Project(profile_path, log, test=test).translate_texts(texts, translator, origin, a)
+        Project(profile_path, log, test=test).translate_texts(texts, translator, origin, a)  # (a trial ends here)
+        if trial.running():
+            _mark(outcome, "NOTHING_TO_DO", _reason_already_in(profile["source_language"], a), engine="unity")
+            return False
         translator.confirm(profile["name"], [])  # (all already translated: the sentences while playing need it)
     interruption.check()
     # the translator started by the game reads the profile
@@ -3438,7 +3484,8 @@ PREFLIGHT_CODES = ("GAME_OPEN", "LANGUAGE", "READ_ONLY", "DISK_SPACE", "MAY_BE_I
                    "SAME_GAME")
 GAME_SPACE = 500 * 1024 * 1024  # free on the game's disk to translate or reapply (backups, BepInEx, pak...)
 DATA_SPACE = 100 * 1024 * 1024  # free on the disk of PatchSmith's data (translation memory, game profiles, logs)
-_WHAT = {"translate": "translate it", "reapply": "reapply the translations", "restore": "restore the original files"}
+_WHAT = {"translate": "translate it", "try": "translate it", "reapply": "reapply the translations",
+         "restore": "restore the original files"}
 
 
 def check_writable(folder):
@@ -3518,7 +3565,7 @@ def _language_problems(src_lang, a):
 
 
 def preflight_checks(folder, backend=None, operation="translate", src_lang=None, a=None):
-    """Quick checks before a long operation (operation: translate, reapply, restore), so as not to discover a
+    """Quick checks before a long operation (operation: translate, try, reapply, restore), so as not to discover a
     problem after minutes or hours of work. Returns [Preflight(code, message, action, data)] in the order in
     which to show them (empty: it can start):
     - GAME_OPEN (action 'retry'): a program from the game folder is open;
@@ -3554,8 +3601,10 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
                                                     "open, I can't %s." % _WHAT.get(operation, "work on its files"),
                                       "retry", {"folder": d}))
             break
-    if operation == "translate":
+    if operation in ("translate", "try"):
         output += _language_problems(src_lang, a)
+    if operation == "try":  # (it writes nothing)
+        return output
     where = registered if registered and os.path.isdir(registered) else (adapter_unity.find_root(folder) or folder)
     error = check_writable(where)
     if error is not None:

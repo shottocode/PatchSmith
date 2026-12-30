@@ -738,7 +738,8 @@ def _verify_config(c, manifest):
     url = adapter_unity.service_url(folder) if choice == "service" else None
     expectations = adapter_unity._config_values(src_lang, a, adapter_unity.uses_imgui(folder), url, google,
                                                 adapter_unity.uses_textmesh(folder),
-                                                adapter_unity.fallback_font(folder, a))
+                                                adapter_unity.fallback_font(folder, a),
+                                                adapter_unity.quick_delay(folder))
     ini = adapter_unity.read_ini(os.path.join(folder, *adapter_unity.CONFIG_XUNITY.split("/")))
     mismatches = [(sec, k, (ini.get(sec) or {}).get(k), v) for sec, keys in expectations.items()
                for k, v in keys.items() if (ini.get(sec) or {}).get(k) != v]

@@ -2,6 +2,14 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.8.1
+
+**Try 20 phrases**
+- A new button next to **Analyze and translate**: it translates a few phrases of the game with the translator you have chosen and shows them under the originals, with how many texts the whole game has and how long they take. Nothing is written into the game and no translation is saved, so you can try another translator, or another model, on the same phrases. From the command line: `auto <folder> --try`.
+
+**Unity games**
+- Dialogues that appear one letter at a time: PatchSmith asked for a translation at almost every letter ("T", "Th", "The"…), which made the new sentences wait and filled the translations with pieces. Now it waits for the sentence to be complete. The same for the counters that run. The games you have already translated get this by themselves the first time you open the new version, with the game closed.
+
 ## 0.8.0
 
 **A new local translator**

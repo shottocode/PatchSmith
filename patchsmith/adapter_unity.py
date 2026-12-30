@@ -36,7 +36,7 @@ import time
 import zipfile
 
 from . import (__version__, adapter_unity_assets, adapter_unity_loc, components, dotnet, interruption,
-               language, legacy, detection, unityfs)
+               language, legacy, detection, trial, unityfs)
 from .adapter_webjson import TMP_SUFFIX, write_atomic
 from .project import PROJECT_FOLDER, data_folder, untranslated
 from .text import DETAIL, is_readable_text, words_only
@@ -58,7 +58,7 @@ SERVICE_SOURCE = os.path.join(PROJECT_FOLDER, "components", "plugin", "Patchsmit
 WRITING_LANGS = ("ar", "he", "hi")
 WRITING_PLUGIN = "BepInEx/plugins/Patchsmith/Patchsmith.Writing.dll"
 WRITING_SOURCES = [os.path.join(PROJECT_FOLDER, "components", "plugin", n)
-                   for n in ("PatchsmithWriting.cs", "PatchsmithShaping.cs")]
+                   for n in ("PatchsmithWriting.cs", "PatchsmithShaping.cs", "PatchsmithTyping.cs")]
 WRITING_READY_WORDS = "Patchsmith writing: ready"  # (in BepInEx's log, at every start of the game)
 BEPINEX_LOG = "BepInEx/LogOutput.log"
 # Presence of another mod loader: better not to install a second one.
@@ -388,11 +388,11 @@ def fallback_font(folder, a):
     return "" if now else None
 
 
-def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=False, font=None):
+def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=False, font=None, quick=True):
     """The XUnity keys that PatchSmith enforces. url: address of PatchSmith's translator (xunity_service); without
     it, XUnity uses free Google by itself (google=True) or no translator (empty Endpoint: Google paused). imgui and
     textmesh: the ways of showing texts that XUnity translates only on request (see uses_imgui, uses_textmesh).
-    font: see fallback_font."""
+    font: see fallback_font. quick: see quick_delay."""
     values = {
         # empty FallbackEndpoint: an XUnity fallback to Google would bypass PatchSmith's pauses
         "Service": {"Endpoint": "CustomTranslate" if url else ("GoogleTranslateV2" if google else ""),
@@ -416,8 +416,15 @@ def _config_values(src_lang, a, imgui=False, url=None, google=True, textmesh=Fal
     if url:  # PatchSmith's translator on the PC: no waits between sentences and no XUnity anti-spam check
         # (which would switch the plugin off when a game shows many new sentences in a row); the pauses of the online
         # translators are respected by the service
-        values["Custom"] = {"Url": url, "EnableShortDelay": "True", "DisableSpamChecks": "True"}
+        values["Custom"] = {"Url": url, "EnableShortDelay": "True" if quick else "False", "DisableSpamChecks": "True"}
     return values
+
+
+def quick_delay(folder):
+    """True if XUnity can ask for a new text a tenth of a second after it has stopped changing, instead of nine: with
+    PatchSmith's plugin in the game, which makes the texts written one letter at a time wait (PatchsmithTyping.cs).
+    Without it every letter of a dialogue would be a sentence to translate."""
+    return os.path.exists(_path(folder, WRITING_PLUGIN))
 
 
 def uses_imgui(folder):
@@ -537,7 +544,8 @@ def configure(folder, src_lang, a, imgui=None, url=None, google=True, textmesh=N
     PatchSmith's translator (xunity_service) for the new sentences; None = Google (google=False: none)."""
     path = _path(folder, CONFIG_XUNITY)
     values = _config_values(src_lang, a, uses_imgui(folder) if imgui is None else imgui, url, google,
-                            uses_textmesh(folder) if textmesh is None else textmesh, fallback_font(folder, a))
+                            uses_textmesh(folder) if textmesh is None else textmesh, fallback_font(folder, a),
+                            quick_delay(folder))
     lines = []
     if os.path.exists(path):
         with open(path, encoding="utf-8-sig") as f:
@@ -1478,6 +1486,7 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
 
     Returns the game language used (e.g. 'en') if it is ready, False if no translation is needed."""
     folder = os.path.abspath(folder)
+    trial.keep_out(folder)
     info = analyze(folder)
     src_lang = check(folder, info, src_lang, a, log, anticheat)
     if not src_lang:
@@ -1539,8 +1548,8 @@ def install(folder, src_lang, a, profile_name, log=print, anticheat=False, local
     try:
         for rel, entry in entries.items():
             _write_entry(folder, rel, entry)
+        _configure_writing(folder, info, a, log)  # (first: see quick_delay)
         _configure_translator(folder, info, src_lang, a, local, profile_name, log)
-        _configure_writing(folder, info, a, log)
         if bepinex_entrypoint(folder, info["unity_version"]):
             log(DETAIL + "  Unity 6: BepInEx will start at the first MonoBehaviour (starting at Application, the game "
                          "would crash)")
@@ -1649,8 +1658,8 @@ def _update(folder, manifest, info, src_lang, a, log, local=None, profile_name=N
             if rel not in entries or entries[rel][2] != manifest["file"][rel]:
                 raise UnityError("I can't put %s back: use 'Restore originals' and reinstall." % rel)
             _write_entry(folder, rel, entries[rel])
+    _configure_writing(folder, info, a, log)  # (first: see quick_delay)
     _configure_translator(folder, info, src_lang, a, local, profile_name, log)
-    _configure_writing(folder, info, a, log)
     if bepinex_entrypoint(folder, info["unity_version"]):
         log(DETAIL + "  Unity 6: BepInEx will start at the first MonoBehaviour (starting at Application, the game "
                      "would crash)")
@@ -1733,6 +1742,7 @@ def _remove(folder, manifest, log, forced=False):
 def uninstall(folder, profile_name, log=print):
     """Saves the translations to the translation memory and removes BepInEx + XUnity. False if not installed."""
     folder = os.path.abspath(folder)
+    trial.keep_out(folder)
     if not manifest_present(folder):
         return False
     manifest = read_manifest(folder)

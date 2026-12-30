@@ -6,7 +6,8 @@ import sys
 
 from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
                detection, scan, web_names)
-from . import ai_service, components, dotnet, legacy, project, shared_translation, system, ui_language as ui, xnb
+from . import (ai_service, components, dotnet, legacy, project, shared_translation, system, trial, ui_language as ui,
+               xnb)
 from .backend import BACKEND, BackendError, create_backend, default
 from .project import Project
 from .text import DETAIL, readable, slug
@@ -232,6 +233,16 @@ def _ask_cost(info, accepted=False):
 
 
 def cmd_auto(a):
+    if a.trial:
+        result = automatic.try_phrases(a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force,
+                                       translate_anyway=a.translate_anyway)
+        if not isinstance(result, dict):
+            _log(result.reason)
+            return 2
+        for original, translation in result["pairs"]:
+            _log("\n%s\n  -> %s" % (original, translation or "-"))
+        _log("\n" + trial.summary(result))
+        return 0
     path, completed, outcome = automatic.analyze_and_translate(
         a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force, regenerate=a.regenerate,
         translate_anyway=a.translate_anyway, consent=a.modify_executables, shared=a.shared)
@@ -433,6 +444,8 @@ def main(argv=None):
                    help="allows you to modify the game's executables when needed to activate its official language "
                         "(with a backup; the consent remains valid for that game)")
     s.add_argument("--accept-cost", dest="accept_cost", action="store_true", help=ACCEPT_COST)
+    s.add_argument("--try", dest="trial", action="store_true",
+                   help="translates only 20 phrases and shows them: nothing is written into the game")
     s.add_argument("--shared", metavar="FILE",
                    help="uses a translation of this game made by someone else (a .patchsmith file) before translating "
                         "the rest")

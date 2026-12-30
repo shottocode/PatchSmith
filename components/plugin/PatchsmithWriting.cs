@@ -3,6 +3,8 @@
 // All the translations pass through one method of XUnity, which gives them to the text component. There:
 // - a translation too long for its space becomes smaller, if the original text was inside it (see Fit): XUnity does it
 //   by itself only with the old UnityEngine.UI.Text, and most games use TextMesh Pro;
+// - a dialogue written one letter at a time is asked for when it is whole, not at every letter (see
+//   PatchsmithTyping.cs);
 // - with -define:SHAPING (Arabic, Hebrew and Hindi) the text is written as it is read. Unity's components draw the
 //   characters one by one, from left to right: the text is prepared (see PatchsmithShaping.cs) and, with TextMesh Pro,
 //   the component is told to draw from right to left. The translations in XUnity's cache and in Patchsmith's memory
@@ -19,7 +21,7 @@ using HarmonyLib;
 using BepInEx.Unity.IL2CPP;
 #endif
 
-[BepInPlugin("patchsmith.writing", "Patchsmith writing", "1.1.0")]
+[BepInPlugin("patchsmith.writing", "Patchsmith writing", "1.2.0")]
 [BepInDependency("gravydevsupreme.xunity.autotranslator")]
 #if IL2CPP
 public class PatchsmithWriting : BasePlugin
@@ -39,7 +41,7 @@ public class PatchsmithWriting : BaseUnityPlugin
 }
 #endif
 
-static class Writing
+static partial class Writing
 {
     const BindingFlags All = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     const int Remembered = 20000;
@@ -77,8 +79,8 @@ static class Writing
             setTranslatedText = Method(plugin, "SetTranslatedText", "ui", "translatedText", "originalText", "info");
 #if SHAPING
             MethodInfo setText = Method(plugin, "SetText", "ui", "text", "isTranslated", "originalText", "info");
-            MethodInfo changed = Method(plugin, "TranslateOrQueueWebJob", "ui", "text", "ignoreComponentState", "info");
 #endif
+            MethodInfo changed = Method(plugin, "TranslateOrQueueWebJob", "ui", "text", "ignoreComponentState", "info");
             Harmony harmony = new Harmony("patchsmith.writing");
             harmony.Patch(setTranslatedText, Own("BeforeTranslation"));
             MethodInfo frame = plugin.GetMethod("Update", All, null, Type.EmptyTypes, null);
@@ -88,8 +90,17 @@ static class Writing
             if (canWait) harmony.Patch(frame, Own("EachFrame"));
 #if SHAPING
             harmony.Patch(setText, Own("BeforeText"));
-            harmony.Patch(changed, Own("BeforeGameText"));
 #endif
+            harmony.Patch(changed, Own("BeforeGameText"));
+            try
+            {
+                StartTyping(plugin, harmony);
+            }
+            catch (Exception e)
+            {
+                warning("Patchsmith writing: the texts written one letter at a time are asked for at every letter ("
+                    + e.Message + ")");
+            }
             info("Patchsmith writing: ready");
         }
         catch (Exception e)
@@ -173,6 +184,8 @@ static class Writing
             Component component = Component.Of(ui);
             string now = text ?? component.Text(ui);
             if (string.IsNullOrEmpty(now)) return true;
+            if (following && info != null) Follow(now, info);
+#if SHAPING
             if (info != null && now == (string)translatedText.GetValue(info, null)) return true;  // put there by us
             if (!made.ContainsKey(now) && !PatchsmithShaping.NeedsWork(now))
             {
@@ -185,6 +198,9 @@ static class Writing
             setTranslatedText.Invoke(__instance, new object[] { ui, now, null, info });
             __result = null;
             return false;
+#else
+            return true;
+#endif
         }
         catch (Exception e)
         {

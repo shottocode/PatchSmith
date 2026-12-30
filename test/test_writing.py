@@ -2,6 +2,7 @@
 - PatchsmithShaping.cs: the forms of the Arabic letters, the order, the tags, the new lines, the Hindi i;
 - PatchsmithWriting.cs inside a small copy of XUnity's logic, with fake text components (TextMesh Pro, the old Text);
   both are compiled with Windows' csc, as PatchSmith does in the games;
+- PatchsmithTyping.cs in the same copy, with games that write their dialogues one letter at a time;
 - the plugin put into the game and removed, the games translated in their own tables, the after-play check.
 
 Usage: python -I test/test_writing.py <empty_temp_folder>
@@ -273,6 +274,7 @@ namespace XUnity.AutoTranslator.Plugin.Core
     {
         public Dictionary<string, string> Cache = new Dictionary<string, string>();
         public List<string> Asked = new List<string>();
+        public List<float> Waits = new List<float>();  // (seconds, for each text of Asked)
 
         object Run(string name, object result, params object[] all)  // {name, value, name, value...}
         {
@@ -320,8 +322,20 @@ namespace XUnity.AutoTranslator.Plugin.Core
             info.OriginalText = text;
             string found;
             if (Cache.TryGetValue(text, out found)) SetTranslatedText(ui, found, text, info);
-            else Asked.Add(text);
+            else
+            {
+                Asked.Add(text);
+                WaitForTextStablization(ui, info, 0.1f, 60, 0, null, null);
+            }
             return found;
+        }
+        private System.Collections.IEnumerator WaitForTextStablization(object ui, TextTranslationInfo info, float delay,
+            int maxTries, int currentTries, Action<string> onTextStabilized, Action onMaxTriesExceeded)
+        {
+            object[] a = { "ui", ui, "info", info, "delay", delay };
+            Run("WaitForTextStablization", null, a);
+            Waits.Add((float)a[5]);
+            return null;
         }
         public void Game(object ui, string text, TextTranslationInfo info)
         {
@@ -427,6 +441,51 @@ namespace XUnity.AutoTranslator.Plugin.Core
             x.Game(t, "Options", i); x.Update(); w.WriteLine("originals shown|" + TMPro.TMP_Text.Measured);
             x.Translations(true); x.Update(); Size("translations again", t);
         }
+        // The texts that XUnity would ask for at once, of those that a game gives to a component one after the other.
+        static void Soon(AutoTranslationPlugin x, string what, object t, TextTranslationInfo i, int pause,
+            params string[] texts)
+        {
+            int asked = x.Asked.Count;
+            foreach (string s in texts)
+            {
+                x.Game(t, s, i);
+                System.Threading.Thread.Sleep(pause);
+            }
+            string soon = "";
+            for (int n = asked; n < x.Asked.Count; n++) if (x.Waits[n] < 0.5f) soon += "|" + x.Asked[n];
+            w.WriteLine(what + soon);
+        }
+        static string[] Letters(string text, string hidden)
+        {
+            string[] all = new string[text.Length];
+            for (int n = 1; n <= text.Length; n++)
+                all[n - 1] = text.Substring(0, n) + (hidden == null ? "" : hidden + text.Substring(n) + "</color>");
+            return all;
+        }
+        static void Typing(AutoTranslationPlugin x)
+        {
+            TextTranslationInfo i = new TextTranslationInfo();
+            TMPro.TextMeshProUGUI t = Box(900, 90, false);
+            Soon(x, "the first one", t, i, 0, Letters("Alas! Our mana reserves have been depleted.", null));
+            Soon(x, "the next one", t, i, 0, Letters("We have to go back.", null));
+            Soon(x, "another component", Box(900, 90, false), new TextTranslationInfo(), 0,
+                Letters("Who is it?", null));
+            Soon(x, "by words", t, i, 0, "The", "The old", "The old king", "The old king sleeps.");
+            foreach (string hidden in new string[] { "<color=#00000000>", "<#FFF0>", "<alpha=#00>" })
+                Soon(x, "invisible letters " + hidden, Box(900, 90, false), new TextTranslationInfo(), 0,
+                    Letters("Go away!", hidden));
+            Soon(x, "a color", Box(900, 90, false), new TextTranslationInfo(), 0, "Take <color=#FF0000>care</color>!");
+            Soon(x, "a counter", Box(900, 90, false), new TextTranslationInfo(), 0, "Gold: 97", "Gold: 98", "Gold: 99",
+                "Gold: 100", "Gold: 101");
+            Soon(x, "dots", Box(900, 90, false), new TextTranslationInfo(), 0, "Loading", "Loading.", "Loading..",
+                "Loading...");
+            Soon(x, "a menu", Box(900, 90, false), new TextTranslationInfo(), 0, "Inventory");
+            Soon(x, "slowly", t, i, 950, "A sword.", "A shield.", "A long rope.", "A lamp.", "A map.");
+            x.Cache["The dragon"] = "Il drago"; x.Cache["The dragon sleeps."] = "Il drago dorme.";
+            string shown = "";
+            foreach (string s in Letters("The dragon sleeps.", null)) { x.Game(t, s, i); shown += "|" + t.text; }
+            w.WriteLine("on the screen" + shown);
+        }
         static void Main(string[] args)
         {
             w = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
@@ -438,7 +497,8 @@ namespace XUnity.AutoTranslator.Plugin.Core
             AutoTranslationPlugin x = new AutoTranslationPlugin();
             if (args.Length > 0)
             {
-                Spaces(x);
+                if (args[0] == "typing") Typing(x);
+                else Spaces(x);
                 w.Flush();
                 return;
             }
@@ -475,7 +535,7 @@ namespace XUnity.AutoTranslator.Plugin.Core
 
 def test_plugin(base):
     """The plugin compiled by PatchSmith in a fake game of each kind, with stand-ins for BepInEx and Harmony."""
-    results, spaces = {}, {}
+    results, spaces, typing = {}, {}, {}
     for kind, a in (("mono", "ar"), ("il2cpp", "ar"), ("mono", "it")):
         game = os.path.join(base, "plugin-%s-%s" % (kind, a))
         core, managed = os.path.join(game, "BepInEx", "core"), os.path.join(game, "Game_Data", "Managed")
@@ -514,11 +574,16 @@ def test_plugin(base):
             shutil.copy(n, run)
             if n == plugin:  # (compiled as .dll.tmp and then renamed: for .NET its name ends in .dll)
                 shutil.copy(n, os.path.join(run, os.path.basename(n) + ".dll"))
-        for where, arguments in ((results, []), (spaces, ["spaces"])):
-            r = subprocess.run([os.path.join(run, "game.exe")] + arguments, capture_output=True) if ready else None
-            if r is not None and r.stderr:
-                print(r.stderr.decode("utf-8", "replace"))
-            where[kind, a] = r.stdout.decode("utf-8").splitlines() if r is not None else []
+        started = [(where, subprocess.Popen([os.path.join(run, "game.exe")] + arguments, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE))
+                   for where, arguments in ((results, []), (spaces, ["spaces"]), (typing, ["typing"])) if ready]
+        for where, r in started:
+            out, errors = r.communicate()
+            if errors:
+                print(errors.decode("utf-8", "replace"))
+            where[kind, a] = out.decode("utf-8").splitlines()
+        for where in (results, spaces, typing):
+            where.setdefault((kind, a), [])
     lines = results["mono", "ar"]
     said = {x.split("|")[0]: x.split("|")[1:] for x in lines}
     check("the plugin compiles for Unity Mono and for IL2CPP, starts and does the same in both",
@@ -583,6 +648,35 @@ def test_plugin(base):
           said["not its real space"][1:] == ["False", "40", "72", "18"] == said["lines, inside"][1:]
           == said["lines, japanese"][1:]
           == said["lines, scrolling"][1:] and said["resized by the game"][1:] == ["True", "40", "72", "18"])
+    check_typing(typing)
+
+
+def check_typing(typing):
+    """The texts that change many times in a moment, like the dialogues written letter by letter (PatchsmithTyping.cs):
+    which ones XUnity would ask for after a tenth of a second (the others wait as long as it does by itself)."""
+    lines = typing["mono", "it"]
+    for x in lines[1:]:
+        print("      " + x)
+    said = {x.split("|")[0]: x.split("|")[1:] for x in lines}
+    check("letter by letter: the same with Unity Mono, IL2CPP and in the languages written from right to left",
+          len(lines) == 14 and lines == typing["mono", "ar"] == typing["il2cpp", "ar"])
+    if len(lines) != 14:
+        return
+    # (until the third text of a component it is not known that it changes this way)
+    check("a dialogue written letter by letter: only the first two letters of the first one are asked for at once",
+          said["the first one"] == ["A", "Al"] and not said["the next one"] and not said["another component"]
+          and not said["by words"])
+    check("...also when the letters to come are there, in a color that can't be seen", not any(
+        said["invisible letters " + h] for h in ("<color=#00000000>", "<#FFF0>", "<alpha=#00>"))
+          and said["a color"] == ["Take <color=#FF0000>care</color>!"])
+    check("a counter that runs: two values, not all of them", said["a counter"] == ["Gold: 97", "Gold: 98"])
+    check("the other new texts are asked for at once, as before", said["a menu"] == ["Inventory"]
+          and said["dots"] == ["Loading", "Loading.", "Loading..", "Loading..."])
+    check("a component that has written letter by letter, and no longer does, goes back to the short wait",
+          said["slowly"] == ["A lamp.", "A map."])
+    check("what is on the screen is left to XUnity", said["on the screen"] == [
+        {"The dragon": "Il drago", "The dragon sleeps.": "Il drago dorme."}.get(t, t)
+        for t in ("The dragon sleeps."[:n] for n in range(1, 19))])
 
 
 # --- in the game ------------------------------------------------------------------------------------------------
@@ -682,6 +776,11 @@ def test_tables(base):
                     texts = [t for _, t in adapter_unity.adapter_unity_loc.TablesFile(f.read()).texts()]
                 check("the tables have the Arabic as it is read, also with letters that the game's fonts lack (%s)"
                       % texts[:2], texts[:2] == list(ARABIC.values()))
+            installed = test_unity.fingerprints(game), test_unity.fingerprints(automatic.PROFILES_FOLDER)
+            tried = automatic.try_phrases(game, "en", "it", "mymemory", silent)
+            check("%s, 'Try 20 phrases' in Italian: the mod stays, and nothing changes" % name,
+                  isinstance(tried, dict) and tried["pairs"] and tried["texts"] > 300 and installed == (
+                      test_unity.fingerprints(game), test_unity.fingerprints(automatic.PROFILES_FOLDER)))
             then, _, _ = translate(game, "it")
             check("%s, then Italian: only the tables, the mod goes away (%s)" % (name, then),
                   then == ("OK", "unity-localization", False, False))
