@@ -4,6 +4,7 @@ Used by the graphical interface and by the `tn auto` command.
 """
 import collections
 import datetime
+import errno
 import glob
 import json
 import os
@@ -16,12 +17,12 @@ from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, ga
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapter_rgss, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
                configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation)
-from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts
+from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
                       untranslated)
-from .project import find_info, remove_unfinished
+from .project import FAST_SUFFIX, find_info, remove_unfinished
 from .characters import lacks_letters, typical_letters
 from .text import DETAIL, is_readable_text, slug
 
@@ -41,20 +42,43 @@ REASON_ENCRYPTED = ("The game stores its text and code in an encrypted archive (
 REASON_TYRANO = ("The game is made with TyranoScript (TyranoBuilder), but its scenario files (.ks), which hold the "
                  "story, are missing or encrypted: PatchSmith does not override the protections put in place by the "
                  "developers.")
-# after an experimental translation of these games' readable files (profile["texts_left_in"]: the archive, or ".ks")
+# what stays in the original language (profile["texts_left_in"]: a key of LEFT_IN, or the archive with the texts)
 LEFT_IN_ARCHIVE = ("Only the texts in the files next to %s are translated: those inside it stay in the original "
                    "language.")
 LEFT_IN_CODE = ("Some texts written in the game's code stay in the original language: the game may also use them to "
                 "work, so PatchSmith does not change them.")
 LEFT_IN_FILES = "Some of the game's files can't be read: their texts stay in the original language."
+LEFT_IN_PLAIN = ("Many of the game's texts are kept in a way that Unreal can't translate: they stay in the original "
+                 "language.")
+LEFT_IN_IGNORED = ("This game is made with a recent version of Unreal, which may ignore the translation. Start the "
+                   'game: if it is still in the original language, press "Restore originals".')
+MAY_BE_IGNORED = ("This game is made with a recent version of Unreal, which may ignore the translation: its texts "
+                  "would stay in the original language. You can try: the game's files are not changed, and \"Restore "
+                  "originals\" removes the translation.")
+LEFT_IN_LARGE = "A file of the game is too large to be read: its texts stay in the original language."
+LEFT_IN_LETTERS = "The game draws some texts with pictures of the letters: they stay in the original language."
+LEFT_IN_DRAWN = ("The game draws its sentences one line at a time: those longer than one line stay in the original "
+                 "language.")
 REASON_GAMEMAKER_YYC = ("This GameMaker game keeps its texts inside its program (it was compiled with YYC), not in the "
                         "data file (data.win): PatchSmith cannot translate them.")
 REASON_GAMEMAKER_UNKNOWN = ("The texts are inside the game's code (data.win), made with a version of GameMaker that "
                             "PatchSmith cannot read with certainty: to avoid breaking the game, I'm not changing it.")
 REASON_GAMEMAKER_NONE = ("The texts are inside the game's code (data.win), but PatchSmith found none that it can "
                          "change without the risk of breaking the game.")
+LEFT_IN_UNITY = ("Only the texts in the game's language tables are translated: the tool that translates the others "
+                 "while you play can't start in this game.")
+LEFT_IN_OTHER_FILES = ("Only the texts in the game's code are translated: those in its other files stay in the "
+                       "original language.")
+LEFT_IN_DATA = ("Only the texts in the game's text files are translated: those in its code (data.win) can't be read "
+                "with certainty and stay in the original language.")
+LEFT_IN_EXTERNAL = ("The texts that a plugin of the game keeps in files of its own (.csv or .txt) stay in the original "
+                    "language.")
 LEFT_IN_SCENARIO = ("Only the texts outside the scenario files (.ks) are translated: the story stays in the original "
                     "language.")
+LEFT_IN = {"code": LEFT_IN_CODE, "files": LEFT_IN_FILES, ".ks": LEFT_IN_SCENARIO, "plain": LEFT_IN_PLAIN,
+           "ignored": LEFT_IN_IGNORED, "large": LEFT_IN_LARGE, "letters": LEFT_IN_LETTERS, "drawn": LEFT_IN_DRAWN,
+           "unity": LEFT_IN_UNITY, "other_files": LEFT_IN_OTHER_FILES, "data.win": LEFT_IN_DATA,
+           "external": LEFT_IN_EXTERNAL}
 REASON_WEB_LIVE = ("The game text is encrypted: PatchSmith translates it for you while you're playing, directly within "
                    "the game page, without needing to open the encrypted file. The first time a phrase appears, it "
                    "is in the original language for a moment, then translated; after that, it is always translated.")
@@ -319,7 +343,7 @@ def _copy_translations(from_profile, path, log):
             source, dest_lang = memory_path(old, test), memory_path(new, test)
             if not os.path.exists(source) or os.path.exists(dest_lang):
                 continue
-            for tail in (".json", ".automatiche.json", glossary.TAIL, shared_translation.RECEIVED,
+            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, shared_translation.RECEIVED,
                          shared_translation.FROM_SHARED):
                 from_file, target_file = source[:-len(".json")] + tail, dest_lang[:-len(".json")] + tail
                 if os.path.exists(from_file) and not os.path.exists(target_file):
@@ -380,11 +404,15 @@ def _out_of_reach(outcome):
     return None
 
 
+# Text files or tables with fewer texts than WHOLE_GAME can be of only a part of the game (a menu, some tips): the
+# others are looked for elsewhere, and they count if they are at least MIN_BESIDE and not fewer than those of the files.
+WHOLE_GAME, MIN_BESIDE = adapter_unity_assets.WHOLE_GAME, adapter_unity_assets.MIN_TEXTS
+
+
 def _left_in_note(where):
-    """What stays untranslated after an experimental translation of the files next to those texts (_out_of_reach)."""
-    if where in ("code", "files"):
-        return LEFT_IN_CODE if where == "code" else LEFT_IN_FILES
-    return LEFT_IN_SCENARIO if where == ".ks" else LEFT_IN_ARCHIVE % where
+    """What stays in the original language: 'where' is a key of LEFT_IN, or the archive with the texts next to which
+    are the only files translated (_out_of_reach)."""
+    return LEFT_IN[where] if where in LEFT_IN else LEFT_IN_ARCHIVE % where
 
 
 def _refuse_anticheat(folder, outcome, log):
@@ -439,9 +467,12 @@ def _prepare_unreal(folder, existing, origin, dest_lang, outcome, log, backend="
                                                       "an added pak.", engine="unreal", actions=["create_report"])
     # the texts are looked for before creating the game profile: a game without them does not leave an empty game
     # profile, and an unreadable pak does not stop the search in the others
-    skipped, sources, reason = [], [], ""
+    skipped, sources, reason, left_in = [], [], "", []
+    wanted = _replaced_before(existing, origin, dest_lang, backend == "fake")
+    if wanted is False:
+        wanted = adapter_unreal.culture_to_replace(folder, origin, dest_lang)
     try:
-        sources = adapter_unreal.find_sources(folder, log, skipped)
+        sources = adapter_unreal.find_sources(folder, log, skipped, wanted=wanted, left_in=left_in)
         sources[0][0].read_file(sources[0][1])
     except adapter_unreal.UnrealError as e:  # also: compressed with Oodle without an Oodle library (see oodle.py)
         sources, reason = [], str(e)
@@ -466,12 +497,35 @@ def _prepare_unreal(folder, existing, origin, dest_lang, outcome, log, backend="
                    "engine": "unreal", "source_language": origin, "target_language": dest_lang,
                    "backend": backend, "file": []}
         path = os.path.join(profiles_folder(), name + ".json")
+    for key, value in (("texts_left_in", left_in[0] if left_in else None), ("replaced_language", wanted)):
+        profile.pop(key, None)
+        if value:
+            profile[key] = value
     scan.save_json(path, profile)
+    if adapter_unreal.may_ignore_pak(folder):
+        log("  ! " + MAY_BE_IGNORED)
     if unreal_texts.reason(sources):
         log("== 2/3 Unreal: I'll translate the texts of the game's data and put them in an additional patch pak")
     else:
         log("== 2/3 Unreal: I'll translate the localization files (.locres) and put them in an additional patch pak")
     return path, outcome
+
+
+def _replaced_before(existing, origin, dest_lang, test):
+    """The language that the translation already made of this Unreal game takes the place of (None: the native one, as
+    always up to version 0.7.1), or False if it is to be chosen. With another one the saved translations, and the fixes
+    made by hand, would be of no use: only the player changes it ("From", "Start over")."""
+    if not existing or origin != language.AUTO:
+        return False
+    profile = _read_profile(existing)
+    if (profile.get("engine"), profile.get("source_language"), profile.get("target_language")) != (
+            "unreal", language.AUTO, dest_lang):
+        return False
+    try:
+        with open(memory_path(profile, test), encoding="utf-8") as f:
+            return profile.get("replaced_language") if json.load(f) else False
+    except (OSError, ValueError):
+        return False
 
 
 def unreal_full(profile_path, log=print, network=True, backend="google", outcome=None):
@@ -480,7 +534,8 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
     into outcome["outcome"]."""
     profile = _read_profile(profile_path)
     folder, a = profile["game_folder"], profile["target_language"]
-    sources, texts, culture = adapter_unreal.texts_to_translate(folder, log)
+    wanted = profile.get("replaced_language")  # (see culture_to_replace; not in the profiles made up to version 0.7.1)
+    sources, texts, culture = adapter_unreal.texts_to_translate(folder, log, wanted)
     src_lang = profile.get("source_language") or language.AUTO
     if src_lang == language.AUTO:
         base = culture.split("-")[0]
@@ -497,7 +552,7 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
     failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
     refused = {}
-    n = adapter_unreal.install(folder, a, profile["name"], project.memory, log, refused=refused)
+    n = adapter_unreal.install(folder, a, profile["name"], project.memory, log, refused=refused, wanted=wanted)
     # translations with characters the game's fonts lack: into problemi.json as for the other engines (those written
     # by PatchSmith are redone at the next translation without those characters)
     project._refused = {t: {"reason": "characters that the game's fonts can't draw: %s" % " ".join(m),
@@ -505,7 +560,32 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
     project._applied = {t for t in texts if isinstance(project.memory.get(t), str) and t not in refused}
     project._record_applied()
     _write_outcome(outcome, project, texts, bool(n), "unreal", reason=unreal_texts.reason(sources) if n else "")
+    if n:
+        _unreal_notes(outcome, profile, sources, log)
     return bool(n) and not failed
+
+
+def _unreal_notes(outcome, profile, sources, log):
+    """Completes the outcome of an Unreal game with a translation: the language to select, if it is not simply English
+    as in most games, and what the player will still see in the original language."""
+    manifest = adapter_unreal.read_manifest(profile["game_folder"]) or {}
+    # (<folder of the target>/<culture>/<target>.locres)
+    replaced = (manifest.get("cultures") or [sources[0][1].split("/")[-2]])[0]
+    where = ["ignored"] if adapter_unreal.may_ignore_pak(profile["game_folder"]) else []
+    where += [profile["texts_left_in"]] if profile.get("texts_left_in") else []
+    notes = [_left_in_note(w) for w in where]
+    for note in notes:
+        log("  ! " + note)
+    e = (outcome or {}).get("outcome")
+    if e is None:
+        return
+    if profile.get("replaced_language") or not all(
+            language.same_language(c, "en") for c in [replaced, *(manifest.get("cultures") or ())]):
+        e.extra["original_language"] = language.known_label(replaced)
+    if notes:
+        e.extra["left_in"] = where[0]
+        e.reason = "\n".join(([e.reason] if e.code != "OK" and e.reason else []) + notes)
+        e.code = "PARTIAL" if e.code == "OK" else e.code
 
 
 def xna_engine(outcome):
@@ -574,11 +654,25 @@ def godot_engine(outcome):
     return outcome.get("main_engine") == "Godot"
 
 
+def _beside_tables(pck, all_items, source, dest_lang):
+    """The texts in the scenes and scripts of a Godot game whose tables have only a few of its texts, see
+    godot_texts.beside_tables (none if they can't be read: the tables do), and True if they are so few that a language
+    of the tables is not a translation of the game (unless its other files are in that language too)."""
+    names = all_items.get(language.best(all_items, source)) or max(all_items.values(), key=len, default=[])
+    try:
+        beside = godot_texts.beside_tables(pck, names, all_items, source) if names else {}
+    except (adapter_godot.GodotError, OSError):
+        return {}, False
+    return beside, bool(beside) and len(beside) >= 3 * len(godot_texts.texts_of_tables(pck, names)) and \
+        not godot_texts.translated_beside(pck, source, dest_lang)
+
+
 def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="google", translate_anyway=False):
     """Game profile of a Godot game: with Godot's translation tables (see adapter_godot) or, if it has none, with the
-    texts of its scripts and scenes (see godot_texts). None, None if the game has no package, one that can't be read or
-    no texts: the generic route of text files is tried (some games keep them next to the executable), and the player
-    reads why the translation inside the game is not possible (outcome["no_text_reason"])."""
+    texts of its scripts and scenes (see godot_texts); with both if the tables have only a few of its texts. None, None
+    if the game has no package, one that can't be read or no texts: the generic route of text files is tried (some
+    games keep them next to the executable), and the player reads why the translation inside the game is not possible
+    (outcome["no_text_reason"])."""
 
     def without_texts(reason):
         outcome["no_text_reason"] = reason
@@ -603,18 +697,23 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
         return without_texts(_reason_godot(e))
     log(DETAIL + "  Godot %s, package %s, translation tables: %s" % (
         pck.version(), os.path.relpath(pck.path, folder), ", ".join(sorted(all_items)) or "none"))
-    if any(language.same_language(c, dest_lang) for c in all_items) and not translate_anyway:
+    source = origin if origin and origin != language.AUTO else "en"
+    beside, few = _beside_tables(pck, all_items, source, dest_lang)
+    if any(language.same_language(c, dest_lang) for c in all_items) and not translate_anyway and not few:
         log("The game already has a translation in %s: simply select it from the game's language menu."
             % language.known_label(language.best(all_items, dest_lang)))
         return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, all_items), engine="godot",
                             actions=["choose_language", "translate_anyway"])
-    source = origin if origin and origin != language.AUTO else "en"
+    if beside:
+        log("  The game's tables have only a few of its texts: also translating the %d in its scenes and scripts"
+            % len(beside))
+        source = _source_of(beside, origin, log)
     code = language.best(all_items, source)
     try:  # (gettext catalogues: the texts of the original language are the messages themselves)
         messages = adapter_godot.source_messages(pck, all_items) if code is None else []
     except (adapter_godot.GodotError, OSError) as e:
         return without_texts(_reason_godot(e))
-    if code is None and all_items and not messages:
+    if code is None and all_items and not messages and not beside:
         return None, _mark(outcome, "NOT_SUPPORTED", REASON_GODOT_WITHOUT_SOURCE % (
             language.label(source), ", ".join(_language_name(c) for c in sorted(all_items))), engine="godot",
             actions=["create_report"])
@@ -623,27 +722,33 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
         return None, _mark(outcome, "NOT_SUPPORTED", REASON_GODOT_OVERRIDE, engine="godot", actions=["create_report"])
     entry = {"pck": os.path.relpath(pck.path, folder).replace(os.sep, "/")}
     try:
-        if messages:
+        if beside:
+            texts = list(beside)
+            if code and godot_texts.texts_of_tables(pck, all_items[code]):
+                entry["tables"] = all_items[code]
+            elif messages:
+                entry["sources"] = True
+        elif messages:
             texts = messages
         elif all_items:
             adapter_godot.texts_of(pck, all_items[code])
             entry.update(tables=all_items[code], language=code)
         else:
-            texts = list(godot_texts.templates(godot_texts.texts_of(pck, log)))
+            texts = list(godot_texts.templates(godot_texts.texts_of(pck, log, source)))
     except (adapter_godot.GodotError, OSError) as e:
         return without_texts(_reason_godot(e))
-    if messages or not all_items:
+    if beside or messages or not all_items:
         if not texts:
             return without_texts(REASON_GODOT_NO_TEXTS)
-        code = _source_of(texts, origin, log)
+        code = source if beside else _source_of(texts, origin, log)
         if language.same_language(code, dest_lang):
             log("  The game is already in %s: nothing to translate." % language.already_label(code, dest_lang))
             return None, _mark(outcome, "NOTHING_TO_DO", _reason_already_in(code, dest_lang), engine="godot")
-        entry.update({"sources" if messages else "texts": True}, language=code)
+        entry.update({"sources" if messages and not beside else "texts": True}, language=code)
     if existing:
         profile = _read_profile(existing)
         before = profile.get("godot") or {}
-        if before.get("seen") and not all_items:  # the texts seen while playing: they are not in the game's files
+        if before.get("seen") and entry.get("texts"):  # the texts seen while playing: they are not in the game's files
             entry["seen"] = before["seen"]
         profile.update({"engine": "godot", "godot": entry, "file": [], "source_language": origin,
                         "target_language": dest_lang, "backend": backend,
@@ -656,7 +761,7 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
                    "backend": backend, "file": []}
         path = os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
-    if all_items:
+    if not entry.get("texts"):
         log("== 2/3 Godot: Text tables in %d languages (%s); I will translate the one in %s, without modifying the "
             "game files"
             % (len(all_items), ", ".join(sorted(all_items)), language.label(code)))
@@ -717,7 +822,7 @@ def _godot_templates(pck_path, entry, add_seen, log):
     those seen while playing since the last time, which go into the profile (entry["seen"])."""
     try:
         pck = _godot_package(pck_path)
-        texts = godot_texts.texts_of(pck, log)
+        texts = godot_texts.texts_of(pck, log, entry.get("language"))
     except adapter_godot.GodotError as e:
         raise adapter_godot.GodotError(_reason_godot(e)) from e
     if not adapter_godot.accepts_override(pck):
@@ -743,9 +848,14 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
         return False
     pck_path = os.path.join(folder, *entry["pck"].split("/"))
     root = os.path.dirname(pck_path)
+    in_tables = []
     if entry.get("texts"):
         found, pck = _godot_templates(pck_path, entry, network, log)
-        texts = list(found)
+        if entry.get("tables") or entry.get("sources"):  # (few texts: see _beside_tables)
+            in_tables, present, _pck, names = _godot_texts(pck_path, entry)
+            found = godot_texts.outside_tables(found, pck, present, in_tables)
+            log("  Text in the game table: %d" % len(in_tables))
+        texts = list(dict.fromkeys([*found, *in_tables]))
         if network:  # (with the texts seen while playing that were added)
             scan.save_json(profile_path, profile)
     else:
@@ -769,10 +879,14 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
                                        "the game yet.", engine="godot", actions=["close_game", "reapply"])
         return False
     if entry.get("texts"):
-        contents, lost = godot_texts.dictionary(found, translations)
+        contents, lost = godot_texts.dictionary(found, translations, in_tables)
         script = godot_texts.SCRIPT_GD
         if pck.major == godot3.MAJOR:
             script, contents["fonts"] = godot3.script_texts(), godot3.fonts_for(a)
+            if in_tables:
+                contents.update(godot3.table_contents(pck, names, translations))
+        elif in_tables:
+            contents["table_language"] = (language.best(present, src_lang) or src_lang).replace("-", "_")
         adapter_godot.install_texts(root, script, contents, [src_lang, a], len(translations) - len(lost), pck.path, log)
         log("  If other texts appear while playing, PatchSmith notes them and translates them the next time.")
         _write_outcome(outcome, project, texts, True, "godot",
@@ -1128,9 +1242,7 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
     if base and base != "en" and "en" in languages:
         log("  ! I'm translating the files in %s: In the game, you'll need to select that language, not English."
             % language.label(base))
-    if existing:  # files translated by a previous game profile (e.g. experimental) that must not be translated now
-        _put_back_excluded(folder, [v.get("path") for v in _read_profile(existing).get("file", [])
-                                    if v.get("path") and v.get("path") not in sources], log)
+    before = [v["path"] for v in _read_profile(existing).get("file", []) if v.get("path")] if existing else []
     if fmt == "lines":
         entries = [{"path": r, "format": "lines"} for r in sources]
     elif fmt == "csv":
@@ -1154,14 +1266,58 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
                    "backend": backend, "file": entries, "file_language": base, "official_letters": officials}
         path = os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
+    _add_gamemaker_code(path, log)
+    # files translated by a previous game profile (e.g. experimental) that must not be translated now
+    now = {v["path"] for v in _read_profile(path)["file"]}
+    _put_back_excluded(folder, [p for p in before if p not in now], log)
     log("== 2/3 GameMaker: I translate the original language text files (automatic backup of the originals)")
     return path, outcome
 
 
+def _code_entry(folder, data, texts):
+    """The game profile entry of the texts written in the code of a GameMaker game (texts: gamemaker_code.CodeTexts)."""
+    entry = {"path": os.path.relpath(data, folder).replace(os.sep, "/"), "format": "gamemaker-code"}
+    if texts.codes:
+        entry["codes"] = texts.codes
+    return entry
+
+
+def _add_gamemaker_code(profile_path, log):
+    """A GameMaker game whose text files have few texts can have the others in its code: if so, they go into the game
+    profile too, or, if the code can't be read, that they stay in the original language."""
+    profile = _read_profile(profile_path)
+    folder = profile["game_folder"]
+    data = adapter_gamemaker.data_file(folder)
+    profile["file"] = [v for v in profile["file"] if v.get("format") != "gamemaker-code"]
+    profile.pop("texts_left_in", None)
+    scan.save_json(profile_path, profile)
+    known = {x[2] for x in Project(profile_path, lambda _m: None).game_texts()} if data else ()
+    if data and len(known) < WHOLE_GAME:
+        interruption.check()
+        enough = max(MIN_BESIDE, len(known))
+        try:
+            texts = gamemaker_code.read(untranslated(data))
+            beside = {t for _, t in texts.units} - known
+            if len(beside) >= enough:
+                log("  The game's text files have only %d texts: also translating the %d in its code (%s)" % (
+                    len(known), len(beside), os.path.basename(data)))
+                profile["file"].append(_code_entry(folder, data, texts))
+                if texts.uncertain():
+                    profile["texts_left_in"] = "code"
+        except gamemaker_code.UnknownCode as e:
+            log(DETAIL + "  Code not read: %s" % e)
+            if len(gamemaker_code.sentences(untranslated(data)) - known) >= enough:
+                profile["texts_left_in"] = "data.win"
+        except (OSError, gamemaker.GameMakerError) as e:  # (YYC: whether it has other texts is not known)
+            log(DETAIL + "  %s" % e)
+    scan.save_json(profile_path, profile)
+
+
 def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, backend="google",
-                            translate_anyway=False):
+                            translate_anyway=False, other_files=()):
     """Game profile for a GameMaker game without text files: the texts written in its code, in data.win (see
-    gamemaker_code). (None, outcome) with the reason if they can't be translated."""
+    gamemaker_code). (None, outcome) with the reason if they can't be translated. other_files: how many texts each of
+    the files that PatchSmith does not know has; None if the code does not have more."""
     data = adapter_gamemaker.data_file(folder)
     if data is None:
         return None
@@ -1180,6 +1336,9 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
         reason = REASON_GAMEMAKER_YYC
     if texts and not texts.units:
         reason = REASON_GAMEMAKER_NONE
+    if other_files and (reason or len(texts.units) < max(MIN_BESIDE, sum(other_files))):
+        log("  The game's other files have more texts than its code")
+        return None
     if reason:
         log("  " + reason)
         return None, _mark(outcome, "NOT_SUPPORTED", reason, engine="gamemaker", actions=(
@@ -1197,15 +1356,13 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
     for why, n in collections.Counter(texts.kept.values()).most_common(12):
         log(DETAIL + "    not translated, %s: %d" % (why, n))
     profile = _read_profile(existing) if existing else {"name": name_for_folder(folder)}
-    entry = {"path": os.path.basename(data), "format": "gamemaker-code"}
-    if texts.codes:
-        entry["codes"] = texts.codes
     for key in ("file_language", "official_letters", "texts_left_in"):
         profile.pop(key, None)
     profile.update({"game_folder": os.path.abspath(folder).replace(os.sep, "/"), "engine": "gamemaker",
-                    "source_language": origin, "target_language": dest_lang, "backend": backend, "file": [entry]})
-    if uncertain:
-        profile["texts_left_in"] = "code"
+                    "source_language": origin, "target_language": dest_lang, "backend": backend,
+                    "file": [_code_entry(folder, data, texts)]})
+    if other_files or uncertain:
+        profile["texts_left_in"] = "other_files" if other_files else "code"
     path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
     scan.save_json(path, profile)
     return path, outcome
@@ -1342,7 +1499,16 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
     profile.update({"game_folder": os.path.abspath(folder).replace(os.sep, "/"), "engine": "rpgmaker",
                     "source_language": origin, "target_language": dest_lang, "backend": backend, "file": entries,
                     "rpgmaker": settings})
-    profile.pop("game_engine", None)  # (of the generic search)
+    for key in ("game_engine", "texts_left_in"):  # (of the generic search)
+        profile.pop(key, None)
+    external = adapter_rpgmaker.external_texts(root, [os.path.join(base, *r.split("/")) for r in tables]) \
+        if adapter is adapter_rpgmaker else 0
+    if external >= adapter_rpgmaker.ENOUGH_LEFT:
+        log("  Sentences in files that only the game's plugins read, which stay in the original: %d" % external)
+        profile["texts_left_in"] = "external"
+    elif analysis.in_code >= adapter_rpgmaker.ENOUGH_LEFT:
+        log("  Sentences written in the game's scripts, which stay in the original: %d" % analysis.in_code)
+        profile["texts_left_in"] = "code"
     path = existing or os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
     return path, outcome
@@ -1700,6 +1866,34 @@ def _prepare_unity_tables(folder, existing, origin, dest_lang, log, translate_an
     return path
 
 
+def _few_table_texts(folder, origin):
+    """The texts of the Unity Localization tables, if they are too few to be those of the whole game (see
+    adapter_unity.whole_game_tables): the tables can be of a part of it, for example its menu. None otherwise."""
+    all_items = adapter_unity_loc.table_bundles(folder)
+    code = language.best(all_items, origin if origin and origin != language.AUTO else "en")
+    texts = set()
+    for rel in all_items.get(code) or [p for paths in all_items.values() for p in paths]:
+        try:
+            texts.update(t for _, t in adapter_unity_loc.TablesFile(os.path.join(folder, *rel.split("/"))).texts())
+        except (OSError, ValueError, IndexError, struct.error):  # (whoever translates it says what is wrong)
+            return None
+    return texts if all_items and len(texts) < adapter_unity_assets.WHOLE_GAME else None
+
+
+def _note_beside_tables(profile, folder, origin, known):
+    """In the game profile, whether the game's files have many sentences that are not in its tables (known: the texts
+    of these, None if they are those of the whole game): they stay in the original language, because XUnity can't start
+    in this game. Only the sentences count: the names of the engine's own objects are hundreds in every game."""
+    profile.pop("texts_left_in", None)
+    if known is None or len(known) >= adapter_unity_assets.WHOLE_GAME:
+        return
+    source = origin if origin and origin != language.AUTO else "en"
+    texts = adapter_unity.extract_texts(folder, adapter_unity.analyze(folder), source, lambda m: None)
+    known = {t.strip() for t in known}
+    if sum(adapter_rpgmaker.is_sentence(t) and t.strip() not in known for t in texts) >= MIN_BESIDE:
+        profile["texts_left_in"] = "unity"
+
+
 def _writes_in_game(folder, dest_lang, log):
     """True if the texts of this language need PatchSmith's plugin in the game (adapter_unity.needs_writing) and
     BepInEx, which loads it, can start there: then BepInEx and XUnity are installed also in a game whose own tables
@@ -1752,6 +1946,7 @@ def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_an
     profile.update({"engine": "unity-localization", "source_language": origin, "target_language": dest_lang,
                     "file": entries, "game_folder": os.path.abspath(folder).replace(os.sep, "/")})
     profile.pop("live", None)
+    _note_beside_tables(profile, folder, origin, texts)
     path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
     scan.save_json(path, profile)
     log("== 2/3 Unity: I will translate the game's text tables (in the game, please leave %s selected)"
@@ -1769,7 +1964,13 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
     entries = None
     if unity_engine(outcome) == "il2cpp":
         root = adapter_unity.find_root(folder) or folder
+        few = _few_table_texts(root, origin)
+        starts = few is not None and adapter_unity.xunity_can_start(root)
         tables = _prepare_unity_tables(root, existing or find_profile(root), origin, dest_lang, log, translate_anyway)
+        if starts and (tables in ("crc", "binary") or isinstance(tables, tuple) and tables[0] == "language"):
+            log("  Those tables have only %d texts, not those of the whole game: they stay as they are"
+                % len(few))
+            tables = None
         if isinstance(tables, tuple) and tables[0] == "official":
             return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, tables[1]), engine="unity-localization",
                                 actions=["choose_language", "translate_anyway"])
@@ -1789,11 +1990,17 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
             if not tables:
                 own = _prepare_unity_assets(root, existing or find_profile(root), origin, dest_lang, log,
                                             translate_anyway)
-            elif _writes_in_game(root, dest_lang, log):
+            elif starts or _writes_in_game(root, dest_lang, log):
                 existing, entries = tables, _read_profile(tables)["file"]
+                if starts:
+                    log("  Those tables have only %d texts, not those of the whole game: BepInEx and "
+                        "XUnity.AutoTranslator translate the others inside the game" % len(few))
             else:
+                profile = _read_profile(tables)
                 if adapter_unity.manifest_present(root):  # translated before into a language that needed it
-                    adapter_unity.uninstall(root, _read_profile(tables)["name"], log)
+                    adapter_unity.uninstall(root, profile["name"], log)
+                _note_beside_tables(profile, root, origin, few)
+                scan.save_json(tables, profile)
                 return tables, outcome
         except adapter_unity.UnityError as e:  # the game is open, or its files are not as PatchSmith left them
             log("  ! %s" % e)
@@ -1847,6 +2054,7 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
                    "backend": backend, "live": "service", "file": []}
         path = os.path.join(profiles_folder(), name + ".json")
     profile["file"] = entries or _mono_tables(folder, origin, dest_lang, log, translate_anyway)
+    profile.pop("texts_left_in", None)
     scan.save_json(path, profile)
     log("== 2/3 Unity: The text will be translated within the game by XUnity.AutoTranslator (with BepInEx)")
     return path, outcome
@@ -1857,8 +2065,11 @@ def _merge(old, new, log):
     the game; removes the files the game no longer has."""
     folder = old["game_folder"]
     keys = {f["path"]: f["include"] for f in new["file"] if f.get("localization") and "include" in f}
+    # (0.7.1 translated a story as any other data, and the data that name their own objects as a language file)
+    others = {f["path"]: f for f in new["file"] if f.get("ink") or f.get("names_inside")}
     kept_items = []
     for f in old["file"]:
+        f = others[f["path"]] if f["path"] in others and (f.get("localization") or not f.get("names_inside")) else f
         if archive.exists(folder, f["path"]):
             kept_items.append(f)
             if f.get("localization") and "include" in f:  # (not those moved to "exclude" by hand)
@@ -2039,15 +2250,15 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
         if result is not None:
             return result
     log("== 2/3 Searching for texts")
-    engine_files = []
-    candidates, others = scan.scan_folder(folder, log, engine_files)
+    engine_files, looked_up = [], set() if web else None  # looked_up: names in the data of a web game
+    candidates, others = scan.scan_folder(folder, log, engine_files, looked_up)
     # translated by a version that did not recognize them: the game no longer finds its objects, so they go back
     _put_back_excluded(folder, engine_files, log)
     candidates, dropped, target_files = _original_language_only(candidates, folder, origin, dest_lang, log)
     if packed_in:
         beside = outcome["packed"] + ".unpacked/"  # (the files Electron keeps out of the archive: they are in it too)
         candidates = [c for c in candidates if not c["path"].startswith(beside)]
-        inside, others_inside = scan.scan_folder(packed_in.folder, log, engine_files)
+        inside, others_inside = scan.scan_folder(packed_in.folder, log, engine_files, looked_up)
         for kind, paths in others_inside.items():
             others.setdefault(kind, []).extend(paths)
         inside, *both = _original_language_only(inside, packed_in.folder, origin, dest_lang, log)
@@ -2078,8 +2289,12 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
                               engine=outcome.get("main_engine"), log=log)
 
     out_of_reach = _out_of_reach(outcome)
-    if not new["file"] and gamemaker_engine(outcome):
-        result = _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, backend, translate_anyway)
+    chosen = {f["path"] for f in new["file"]}
+    if gamemaker_engine(outcome) and existing:  # (the player has already accepted to translate these)
+        force = force or bool(chosen.intersection(v.get("path") for v in _read_profile(existing).get("file", [])))
+    if gamemaker_engine(outcome) and (not chosen or not force):
+        result = _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, backend, translate_anyway,
+                                         [c["readable_strings"] for c in candidates if c["path"] in chosen])
         if result is not None:
             return result
     if not new["file"]:
@@ -2133,7 +2348,17 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     profile.pop("texts_left_in", None)
     if out_of_reach:  # experimental: at the end it is said that the rest of the game is not translated
         profile["texts_left_in"] = out_of_reach[0]
+    if web:
+        def place(rel):
+            return os.path.join(packed_in.folder if packed_in and archive.split(rel) else folder, *rel.split("/"))
+        unseen = web_names.protect(profile, place, looked_up, log)
+        left_in = web_names.left_in(profile, place) or ("code" if unseen else None)
+        if left_in and not out_of_reach:
+            profile["texts_left_in"] = left_in
     scan.save_json(path, profile)
+    if gamemaker_engine(outcome):
+        _add_gamemaker_code(path, log)
+        profile = _read_profile(path)
     for f in profile["file"]:
         kind = "interface (menu)" if f.get("format") == "web-ui" else \
             "text table (column %s)" % f.get("column") if f.get("format") == "csv" else \
@@ -2338,7 +2563,9 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
         log("== 3/3 Translating the .locres files and writing the patch pak (the original paks are not touched)")
         is_ready = unreal_full(path, log, network=True, backend=backend, outcome=outcome)
         if is_ready:
-            log("Done. The original language must be selected in the game (usually English): the translation")
+            original = outcome["outcome"].extra.get("original_language")
+            log("Done. The language to select in the game is %s: the translation" % original if original else
+                "Done. The original language must be selected in the game (usually English): the translation")
             log("takes its place. To go back to the original: 'Restore originals'.")
         elif adapter_unreal.manifest_present(profile["game_folder"]):
             log("Partly done: some texts were left untranslated (see above).")
@@ -2440,7 +2667,7 @@ def _apply_outcome(outcome, project, engine):
     if outcome is None:
         return
     r = project.last_apply or {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0,
-                                    "is_open": False}
+                                    "is_open": False, "blocked": []}
     # written: the game has at least one translation (a file rewritten without translations does not count)
     fields = dict(engine=engine, written=r["writes"] > 0 and r["ok"] > 0, translated_items=r["ok"],
                  remaining=r["missing"], remaining_examples=r["examples"], extra=_extra_attempts(project))
@@ -2458,6 +2685,9 @@ def _apply_outcome(outcome, project, engine):
     if r["is_open"]:
         _mark(outcome, "GAME_OPEN", "The game is open: the translations are ready and saved, but I haven't written "
                                        "them to the game.", actions=["close_game", "reapply"], **fields)
+    elif r["blocked"]:
+        reason, fields["extra"]["blocked"] = _reason_blocked(r["blocked"])
+        _mark(outcome, "PARTIAL" if fields["written"] else "PERMISSIONS", reason, actions=["reapply"], **fields)
     elif project.translation_outcome == "NOTHING_TO_DO":
         _mark(outcome, "NOTHING_TO_DO", project.translation_reason, **fields)
     elif project.translation_outcome == "TRANSLATOR_BLOCKED" and r["missing"]:
@@ -2473,6 +2703,17 @@ def _apply_outcome(outcome, project, engine):
         _mark(outcome, "PARTIAL", left_in, **fields)
     else:
         _mark(outcome, "OK", **fields)
+
+
+def _reason_blocked(blocked):
+    """(reason, 'disk' if it is full or 'files') for the game's files that could not be written:
+    Project.last_apply["blocked"]. The next step is said by outcome.window."""
+    error = blocked[0][1]
+    if any(e.errno == errno.ENOSPC for _, e in blocked):
+        return "The translations are saved, but not all of them are in the game: the disk is full.", "disk"
+    names = ", ".join(os.path.basename(p) for p, _ in blocked[:3]) + (", ..." if len(blocked) > 3 else "")
+    return ("The translations are saved, but I couldn't write them into these files of the game: %s (%s)." % (
+        names, (error.strerror or type(error).__name__).rstrip("."))), "files"
 
 
 def _writing_extra(profile):
@@ -2693,13 +2934,13 @@ def reapply(folder, log=print, test=False, outcome=None):
 
 
 def retranslate(folder, texts=None, backend="local", log=print, test=False, outcome=None, model=None,
-                for_glossary=False):
+                for_glossary=False, for_fast=False):
     """"Fix translations": re-translates the chosen texts now (texts=None: all the machine translations and the texts
     left untranslated; fixes made by hand stay), see corrections.retranslate, and then rewrites them into the game like
     "Reapply" (with the game closed: with the game open the new translations stay saved and the outcome says to press
     "Reapply"). model: the local translator model to use (e.g. '12b'). for_glossary: only the machine translations that
-    do not respect the user's glossary. True if everything is fine; the outcome in
-    outcome["outcome"], with extra["retranslation"] = {retranslated, remaining_count, texts, interrupted}."""
+    do not respect the user's glossary. for_fast: only those of the Fast model. True if everything is fine; the outcome
+    in outcome["outcome"], with extra["retranslation"] = {retranslated, remaining_count, texts, interrupted}."""
     from . import corrections
     path = find_profile(folder)
     if not path:
@@ -2708,7 +2949,8 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
                                         "first.")
         return False
     translator = corrections.create_translator("fake" if test else backend, model, log)
-    result = corrections.retranslate(path, texts, translator, log, test=test, for_glossary=for_glossary)
+    result = corrections.retranslate(path, texts, translator, log, test=test, for_glossary=for_glossary,
+                                     for_fast=for_fast)
     interruption.check()
     registered = _read_profile(path).get("game_folder") or folder
     try:
@@ -2726,6 +2968,22 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
     if outcome is not None and outcome.get("outcome") is not None:
         outcome["outcome"].extra["retranslation"] = result
     return done and not result["interrupted"]
+
+
+FEW_FAST = 10  # fewer than these translations of the Fast model are not worth a question
+
+
+def offer_quality(path, outcome, log=None):
+    """After "Analyze and translate" with the Quality model: if the game still has translations of the Fast one, which
+    stay as they are because they are already done, the outcome says how many and offers to redo them."""
+    if not path or not outcome.written or outcome.code not in ("OK", "PARTIAL"):
+        return
+    texts = Project(path, lambda _m: None).fast_texts()
+    if len(texts) >= FEW_FAST:
+        from .backend import Local
+        outcome.extra["fast"] = {"texts": len(texts), "seconds": Local("12b", log=log).estimate(
+            [len(t) for t in texts])}
+        outcome.actions.append("quality")
 
 
 class RestartError(RuntimeError):
@@ -2774,7 +3032,8 @@ def start_over(folder, log=print, test=False, backend=None):
     memory = memory_path(profile, test)
     file = [memory, problems_path(profile, test)] + shared_translation.paths(profile, test)
     if not test:
-        file += [memory[:-len(".json")] + ".automatiche.json", corrections.to_write_path(profile)]
+        file += [memory[:-len(".json")] + tail for tail in (".automatiche.json", FAST_SUFFIX)]
+        file.append(corrections.to_write_path(profile))
         if profile.get("engine") == "unity":
             file += [adapter_unity._cache_path(game, a), adapter_unity._memory_folder(name)]
     present = [f for f in file if os.path.exists(f)]
@@ -3173,7 +3432,8 @@ def memory_file(folder, dest_lang=None):
 
 # a problem found before a long operation: code, message for the player, proposed action, data
 Preflight = collections.namedtuple("Preflight", "code message action data")
-PREFLIGHT_CODES = ("GAME_OPEN", "LANGUAGE", "READ_ONLY", "DISK_SPACE", "TRANSLATOR_PAUSED", "SAME_GAME")
+PREFLIGHT_CODES = ("GAME_OPEN", "LANGUAGE", "READ_ONLY", "DISK_SPACE", "MAY_BE_IGNORED", "TRANSLATOR_PAUSED",
+                   "SAME_GAME")
 GAME_SPACE = 500 * 1024 * 1024  # free on the game's disk to translate or reapply (backups, BepInEx, pak...)
 DATA_SPACE = 100 * 1024 * 1024  # free on the disk of PatchSmith's data (translation memory, game profiles, logs)
 _WHAT = {"translate": "translate it", "reapply": "reapply the translations", "restore": "restore the original files"}
@@ -3265,6 +3525,8 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
     - READ_ONLY (None): the game folder cannot be written to (Program Files, controlled access, antivirus);
     - DISK_SPACE (translate and reapply; 'continue'): little space on the game's disk or on the one of PatchSmith's
       data;
+    - MAY_BE_IGNORED (translate only, the first time; 'continue'): an Unreal game that may not load the translation
+      (adapter_unreal.may_ignore_pak);
     - TRANSLATOR_PAUSED (translate only; 'use_local' or 'install_local'): the chosen online translator is paused
       after a block (Limiter.pause);
     - SAME_GAME (translate only, folder without a game profile; 'reuse'): the same game is already translated in
@@ -3319,6 +3581,9 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
                                           "and try again, or continue anyway.",
                                         "continue",
                                         {"folder": existing, "free_bytes": free_bytes}))
+    if operation == "translate" and not adapter_unreal.manifest_present(where) and \
+            adapter_unreal.may_ignore_pak(where):
+        output.append(Preflight("MAY_BE_IGNORED", MAY_BE_IGNORED, "continue", {"folder": where}))
     if operation == "translate" and backend not in (None, "fake"):
         from . import ai_service, ollama
         from .limiter import NAMES, Limiter

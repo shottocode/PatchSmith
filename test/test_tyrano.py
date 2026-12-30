@@ -378,6 +378,24 @@ def test_games(base):
           and len(json.loads(read(memory))) == before + 1)
 
 
+def test_macros(base):
+    """A macro of the game that shows its text with a script: the text stays as it is, and the player is told."""
+    macro = '[macro name="say"]\n%s\n[l]\n[endmacro]\n[macro name="move"]\n[iscript]\nf.x = mp.where\n[endscript]\n' \
+            '[endmacro]\n[macro name="tune"]\n[iscript]\nf.now = mp.file\n[endscript]\n[playbgm storage="&mp.file"]\n' \
+            '[endmacro]\nGood morning, everybody.[p]\n[move where="left"]\n' \
+            '[say text="The keeper tells you a story."]\n' \
+            '[tune file="the sea at night in winter"]\n[move where="the old school at night.jpg"]\n'
+    for name, shown, told in (("script", "[iscript]\n$('.message').text(mp.text)\n[endscript]", True),
+                              ("tag", '[emb exp="mp.text"]', False)):
+        folder = os.path.join(base, "macros " + name, "Harbor")
+        write(folder, {**NWJS, **game({"first.ks": macro % shown})})
+        e, _path, _log = translate(folder)
+        text = read(folder, "data", "scenario", "first.ks").decode()
+        check("a macro that shows its text with a %s (%s)" % (name, e.reason or e.code), e.written and not e.remaining
+              and (e.code, e.reason) == (("PARTIAL", automatic.LEFT_IN_CODE) if told else ("OK", ""))
+              and ('[say text="The keeper tells you a story."]' in text) == told and '[move where="left"]' in text)
+
+
 def test_refused(base):
     secret = bytes(range(128, 256)) * 20
     files = {**NWJS, **{n: secret if n.endswith(".ks") else d for n, d in JAPANESE.items()}}
@@ -420,6 +438,7 @@ def main(base):
     written.base, written.count = base, 0
     test_files()
     test_games(base)
+    test_macros(base)
     test_refused(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

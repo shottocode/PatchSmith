@@ -204,21 +204,11 @@ func _add_all(node):
 		_add_all(child)
 '''
 
-SCRIPT_TABLES = r'''extends Node
-## Patchsmith: translation of this game (added by Patchsmith: "Restore originals" in Patchsmith removes it).
-## Changes in memory the tables of texts of the language given in patchsmith-traduzione.json ("language", usually "en"):
-## with that language chosen in the game the texts appear translated. Also adds the languages in "additions".
-## Only uses what every Godot from 3.0 on has.
-''' + SCRIPT_COMMON + r'''
+SCRIPT_CHANGE = r'''
 var _tables = []
 
-func _init():
-	# (here, before the first scene is prepared)
-	var data = _read("res://patchsmith-traduzione.json")
-	if typeof(data) != TYPE_DICTIONARY:
-		return
-	_open_fonts(data["fonts"])
-	var texts = data["texts"]
+## Changes in memory the tables of the game. texts: {text: translation}; additions: other languages that get them too.
+func _change_tables(data, texts, additions):
 	for t in data["tables"]:
 		var table = load(t[0])
 		# (one that an update of the game changed is not the one that was translated: it stays as it is)
@@ -228,7 +218,7 @@ func _init():
 		table.set("bucket_table", Marshalls.base64_to_variant(t[3]))
 		table.set("strings", Marshalls.base64_to_variant(t[4]))
 		_tables.append(table)
-		for l in data["additions"]:
+		for l in additions:
 			var copy = PHashTranslation.new()
 			for property in ["hash_table", "bucket_table", "strings"]:
 				copy.set(property, table.get(property))
@@ -244,22 +234,38 @@ func _init():
 			if texts.has(text):
 				table.add_message(key, texts[text])
 		_tables.append(table)
-		for l in data["additions"]:
+		for l in additions:
 			var copy = Translation.new()
 			for key in table.get_message_list():
 				copy.add_message(key, table.get_message(key))
 			_add(copy, l)
+
+func _add(table, language):
+	table.locale = language
+	TranslationServer.add_translation(table)
+	_tables.append(table)
+'''
+
+SCRIPT_TABLES = r'''extends Node
+## Patchsmith: translation of this game (added by Patchsmith: "Restore originals" in Patchsmith removes it).
+## Changes in memory the tables of texts of the language given in patchsmith-traduzione.json ("language", usually "en"):
+## with that language chosen in the game the texts appear translated. Also adds the languages in "additions".
+## Only uses what every Godot from 3.0 on has.
+''' + SCRIPT_COMMON + SCRIPT_CHANGE + r'''
+func _init():
+	# (here, before the first scene is prepared)
+	var data = _read("res://patchsmith-traduzione.json")
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	_open_fonts(data["fonts"])
+	var texts = data["texts"]
+	_change_tables(data, texts, data["additions"])
 	if data["sources"]:  # (the messages are the texts themselves: the original language has no table)
 		for l in [data["language"]] + data["additions"]:
 			var table = Translation.new()
 			for text in texts:
 				table.add_message(text, texts[text])
 			_add(table, l)
-
-func _add(table, language):
-	table.locale = language
-	TranslationServer.add_translation(table)
-	_tables.append(table)
 
 func _ready():
 	get_tree().connect("node_added", self, "_node_added")
@@ -286,19 +292,24 @@ SCRIPT_TEXTS = r'''extends Node
 ## is about to show. "exact": the texts as the game writes them; "templates": those composed while playing. The texts
 ## it does not know stay as they are and go into patchsmith-visti.json, for the next time.
 ## Before Godot 3.4 the engine does not ask: the texts go into its tables, the composed ones when a label shows them.
+## If the game also has a small table ("tables", "files"), it is changed in memory.
 ## Only uses what every Godot from 3.0 on has.
 
 class Bridge extends Translation:
 	var main = null
 
 	func _get_message(src_message):
+		for table in main._tables:
+			var text = table.get_message(src_message)
+			if text != "":
+				return text
 		return main.translated(src_message)
 
 const SEEN = "@SEEN@"
 const MAX_SEEN = @MAX_SEEN@
 const MAX_CACHE = 4000
 const MAX_COMPOSED = 2000
-''' + SCRIPT_COMMON + r'''
+''' + SCRIPT_COMMON + SCRIPT_CHANGE + r'''
 var _exact = {}
 var _upper = {}
 var _templates = []
@@ -362,6 +373,8 @@ func _init():
 	for l in data["languages"]:
 		if not locales.has(l):
 			locales.append(l)
+	if data.has("tables"):
+		_change_tables(data, _exact, locales)
 	for l in locales:
 		var bridge = Bridge.new()
 		bridge.main = self

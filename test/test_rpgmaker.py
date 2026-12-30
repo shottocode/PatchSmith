@@ -596,6 +596,36 @@ def test_experimental(base):
     check("and Restore originals gives back the game as it was", fingerprints(folder) == before)
 
 
+def test_external(base):
+    """The dialogues in a file of their own, that only a plugin reads: the player is told."""
+    rows = "id,message\n" + "".join("talk_%d,\"The sailor number %d tells you about the storm.\"\n" % (i, i)
+                                     for i in range(40))
+    for name, files, told in (
+            ("a table that a plugin names", {"www/data/ExternMessage.csv": rows,
+                                             "www/js/plugins/Extern.js": "var F = 'ExternMessage.csv';"}, True),
+            ("a table that a plugin names without its extension", {
+                "www/data/Quests.csv": rows,
+                "www/js/plugins/Quests.js": "load('data/' + (p.file || \"Quests\") + ext)"}, True),
+            ("the notes of the developer in the data folder", {
+                "www/data/todo.txt": rows, "www/js/plugins/Any.js": "// the todo list is long"}, False),
+            ("a file that a plugin names", {"www/story/chapters.txt": rows,
+                                            "www/js/plugins/Story.js": "load('story/chapters.txt')"}, True),
+            ("a file that no plugin names", {"www/story/chapters.txt": rows}, False),
+            ("the licences, and a few notes", {"www/data/License.txt": rows, "www/data/notes.txt": "\n".join(
+                rows.split("\n")[:9])}, False),
+            ("a table with a column for each language", {"www/data/Texts.csv": "id,english,german\n" + "".join(
+                "t%d,The sailor number %d tells you.,Der Seemann %d.\n" % (i, i, i) for i in range(40))}, False)):
+        folder = os.path.join(base, name, "Harbor")
+        mv_game(folder)
+        write(folder, files)
+        before = {n: read(folder, n) for n in files}
+        path, _completed, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", lambda _m: None)
+        e = outcome["outcome"]
+        check("texts outside the data files, %s: %s" % (name, e.reason or e.code), e.written and not e.remaining
+              and (e.code, e.reason) == (("PARTIAL", automatic.LEFT_IN_EXTERNAL) if told else ("OK", ""))
+              and (not told or before == {n: read(folder, n) for n in files}))
+
+
 def mz_game(folder, plugins=None, **changes):
     speaker = ["", 0, 0, 2, "Village Elder"]
     events = [None, event(1, "EV001", message(
@@ -863,6 +893,7 @@ def main(base):
     test_guard(base)
     test_mv(base)
     test_experimental(base)
+    test_external(os.path.join(base, "external"))
     test_mz(base)
     test_refused(os.path.join(base, "refused"))
     test_folders(os.path.join(base, "folders"))

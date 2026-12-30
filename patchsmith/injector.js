@@ -113,6 +113,12 @@
     attributes: true, attributeFilter: ATTRIBUTES.concat(["value"])
   });
 
+  // Construct runs the game, and draws its texts, in a worker: another program, which this script cannot reach. When
+  // the browser does not have OffscreenCanvas it runs in the page instead, a way of working that its games all have.
+  if (/*__CONSTRUCT__*/false) {
+    try { window.OffscreenCanvas = undefined; } catch (e) { /* it stays in the original language */ }
+  }
+
   // Text drawn on canvas (HTML5 games: Phaser, RPG Maker MV/MZ, ...)
   var C = window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype;
   if (C) {

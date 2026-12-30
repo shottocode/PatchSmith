@@ -1,5 +1,5 @@
-"""Unreal games without .locres files (or with empty ones): their texts are in the cooked assets, and they are
-translated without changing any asset.
+"""Unreal games without .locres files (or with empty or small ones): their texts are in the cooked assets, and they
+are translated without changing any asset.
 
 Every text of Unreal has a namespace and a key, and while playing the engine looks for its translation in the .locres
 of the folders listed in the game's configuration (LocalizationPaths: Unreal itself lists
@@ -7,7 +7,8 @@ of the folders listed in the game's configuration (LocalizationPaths: Unreal its
 1. the assets of the paks and of the IoStore containers are read (unreal_assets, unreal_iostore) and give
    (namespace, key, source text);
 2. adapter_unreal gets them as if the game had a .locres with its original texts (Assets), and puts the translated one
-   in its patch pak, with the .locmeta that the game lacks.
+   in its patch pak, with the .locmeta that the game lacks. If the only folder already has a small .locres, the new
+   one takes its place with the texts of both.
 
 Left in the original language, and counted when possible: the texts without a key or fixed on purpose by the developer
 (Unreal never looks them up), the names of the enumerations (a Blueprint can compare them as strings: translated they
@@ -27,7 +28,7 @@ import zlib
 
 from . import interruption, language, unreal_assets, unreal_iostore
 from .adapter_unreal import (_NON_LATIN_LANGS, MAGIC_LOCMETA, MAGIC_LOCRES, Pak, UnrealError, _paks, _write_fstring,
-                             full_name, game_root, read_locres, same_language_culture)
+                             full_name, game_root, priority, read_locres, same_language_culture)
 from .project import data_folder
 from .text import protect
 
@@ -41,6 +42,7 @@ REASON_PLAIN = ("The game has no text files (.locres) and keeps most of its text
                 "Unreal doesn't look up a translation for those, so PatchSmith can't translate them.")
 REASON_NO_PATH = ("The game has no text files (.locres) and its settings leave no folder for them: Unreal would not "
                   "load a translation.")
+REASONS = (REASON_NO_TEXTS, REASON_PLAIN, REASON_NO_PATH)
 REASON_FROM_ASSETS = ("This game has no text files: the texts come from its data. Those written in the game's program, "
                       "or in a way that Unreal can't translate, stay in the original language.")
 REASON_FROM_ASSETS_LEFT = ("This game has no text files: the texts come from its data. Those written in the game's "
@@ -91,15 +93,16 @@ def source_hash(text):
 
 def build_locres(entries):
     """A .locres (version 1, which every Unreal since 4.14 reads) with [(namespace, key, source)], every text being its
-    own translation."""
+    own translation. An entry taken from another .locres has a fourth element: the hash of its source text there."""
     strings, namespaces = {}, {}
-    for namespace, key, source in entries:
-        namespaces.setdefault(namespace, []).append((key, source, strings.setdefault(source, len(strings))))
+    for namespace, key, source, *known in entries:
+        namespaces.setdefault(namespace, []).append((key, known[0] if known else source_hash(source),
+                                                     strings.setdefault(source, len(strings))))
     body = struct.pack("<I", len(namespaces))
     parts = [body]
     for namespace, keys in namespaces.items():
         parts.append(_write_fstring(namespace) + struct.pack("<I", len(keys)))
-        parts += [_write_fstring(key) + struct.pack("<Ii", source_hash(source), i) for key, source, i in keys]
+        parts += [_write_fstring(key) + struct.pack("<Ii", hash_, i) for key, hash_, i in keys]
     body = b"".join(parts)
     return b"".join([MAGIC_LOCRES, b"\x01", struct.pack("<q", 25 + len(body)), body, struct.pack("<i", len(strings))] +
                     [_write_fstring(s) for s in strings])
@@ -122,7 +125,7 @@ def _containers(folder):
             dirs[:] = []
             continue
         found += [os.path.join(root, f) for f in files if f.lower().endswith(".utoc")]
-    return sorted(found, key=lambda p: (os.path.basename(p).lower().endswith("_p.utoc"), os.path.basename(p).lower()))
+    return sorted(found, key=priority)
 
 
 def fingerprint(folder):
@@ -289,13 +292,20 @@ def _locmeta(name):
 
 class Assets:
     """The texts of the game's assets in place of the .locres that it does not have: what adapter_unreal uses of a Pak
-    (read_file gives the .locres with the original texts), plus the files to be added to the translation pak."""
+    (read_file gives the .locres with the original texts), plus the files to be added to the translation pak. own: the
+    small .locres of the game (see find_locres) that has the same name, whose texts stay in the new one."""
 
-    def __init__(self, pak, data):
+    def __init__(self, pak, data, own=None):
         self.path, self.version, self.mount = pak.path, pak.version, pak.mount
         self.compression_slots, self.method_width = pak.compression_slots, pak.method_width
         self.data, self.name = data, data["name"]
         self.fingerprint = data["fingerprint"]
+        self.own = []
+        if own:
+            info = read_locres(own[0].read_file(own[1]))
+            self.own = [(namespace, key, info["strings"][i][0], hash_)
+                        for (namespace, key, i), hash_ in zip(info["keys"], info["hashes"])]
+        self.own_keys = [k[:2] for k in self.own]
         self.count = len(data["texts"])
         self.extra = {}
         if data["locmeta"] is not None:
@@ -307,7 +317,7 @@ class Assets:
         if name != self.name:
             raise KeyError(name)
         if self._locres is None:
-            self._locres = build_locres(self.data["texts"])
+            self._locres = build_locres(self.own + self.data["texts"])
         return self._locres
 
 
@@ -405,16 +415,19 @@ def _latin(text):
 
 
 def _read(folder, project, present, log, skipped):
-    """What sources() saves: the texts of the assets and the .locres in which they go."""
+    """What sources() saves: the texts of the assets and the .locres in which they go: an empty one, or else a new one
+    in a folder that has none (never in the place of an official translation), or else the one of the game that already
+    has a few texts. None if there is no folder for it."""
     settings, version, own = _settings(folder, project)
     empty = [x for x in present if not _has_texts(x)]
     if empty:
         name, culture = empty[0][1], empty[0][3]
     else:
-        culture = same_language_culture("en", _localized_cultures(folder)) or "en"
+        culture = present[0][3] if present else same_language_culture("en", _localized_cultures(folder)) or "en"
         names = ["%s/%s/%s.locres" % (p, culture, p.rsplit("/", 1)[1]) for p in localization_paths(settings, project)]
-        name = next((n for n in names if n not in own), None)  # (not in the place of an official translation, either)
-        if name is None:
+        name = next((n for n in names if n not in own), None) or \
+            next((n for n in names if n in {x[1] for x in present}), None)
+        if name is None and not present:
             raise UnrealError(REASON_NO_PATH, "NOT_SUPPORTED")
     found, left = scan(folder, culture, log, skipped)
     known = {k[:2] for pak, n, _, _ in present for k in read_locres(pak.read_file(n))["keys"]}
@@ -423,7 +436,7 @@ def _read(folder, project, present, log, skipped):
     if detected.split("-")[0] not in _NON_LATIN_LANGS:
         texts = [x for x in texts if _latin(x[2])]  # (the others are notes of the developers, or of another version)
     return {"format": FORMAT, "name": name, "culture": culture, "language": detected, "texts": texts, "left": left,
-            "locmeta": None if empty or _locmeta(name) in own else version}
+            "locmeta": None if empty or name is None or _locmeta(name) in own else version, "skipped": skipped}
 
 
 def _has_texts(source):
@@ -440,24 +453,40 @@ def sources(folder, present=(), count=0, log=print, skipped=None):
         raise UnrealError(REASON_NO_TEXTS, "NOT_SUPPORTED")
     now = fingerprint(folder)
     data = _read_saved(folder, now)
-    if data is None:
+    if data is None or present and data["culture"] not in {x[3] for x in present}:  # (now for another language)
         log("  The game has no text files (.locres), or almost empty ones: I'm looking for the texts in its data (on a "
             "big game it takes a few minutes)...")
-        data = _read(folder, project, present, log, [] if skipped is None else skipped)
+        data = _read(folder, project, present, log, [])
         data["fingerprint"] = now
         _save(folder, data)
+    if skipped is not None:
+        skipped += [x for x in data.get("skipped", ()) if x not in skipped]
     unique, left = {s for _, _, s in data["texts"]}, data["left"]
-    told = [s for s in unique if s.count(" ") >= 3 and s.rstrip('"')[-1:] in ".!?"]
-    if left["plain"] >= MIN_PLAIN and left["plain"] > 2 * len(told):
-        raise UnrealError(REASON_PLAIN, "NOT_SUPPORTED")
+    if left["plain"] >= MIN_PLAIN and left["plain"] > 2 * _sentences(unique):
+        # (in a game with more texts of its own they are just notes)
+        raise UnrealError(REASON_PLAIN if left["plain"] > count else REASON_NO_TEXTS, "NOT_SUPPORTED")
     if len(unique) < max(MIN_TEXTS, 2 * count) or \
             sum(1 for s in unique if len(s.split()) > 2 or not s.isascii()) < MIN_SENTENCES:
         raise UnrealError(REASON_NO_TEXTS, "NOT_SUPPORTED")
+    if data["name"] is None:
+        raise UnrealError(REASON_NO_PATH, "NOT_SUPPORTED")
     log("  Texts found in the game's data: %d (%d that Unreal can't translate and %d names of lists of values stay as "
         "they are)" % (len(unique), left["fixed"] + left["plain"], left["names"]))
-    assets = Assets(Pak(next((p for p in paks if "global" not in os.path.basename(p).lower()), paks[0])), data)
+    assets = Assets(Pak(next((p for p in paks if "global" not in os.path.basename(p).lower()), paks[0])), data,
+                    next((x for x in present if x[1] == data["name"] and _has_texts(x)), None))
     return [x for x in present if x[1] != data["name"] and _has_texts(x)] + \
         [(assets, data["name"], data["name"].rsplit("/", 1)[1][:-7], data["language"])]
+
+
+def _sentences(texts):
+    return sum(1 for s in texts if s.count(" ") >= 3 and s.rstrip('"')[-1:] in ".!?")
+
+
+def mostly_plain(found):
+    """True if the assets ('found': see sources) hold more sentences as plain strings than those translated."""
+    data = next((x[0].data for x in found if isinstance(x[0], Assets)), None)
+    return data is not None and data["left"]["plain"] >= MIN_PLAIN \
+        and data["left"]["plain"] > _sentences({s for _, _, s in data["texts"]})
 
 
 def reason(found):

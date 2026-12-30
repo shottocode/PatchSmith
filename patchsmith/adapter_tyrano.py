@@ -58,6 +58,7 @@ _PARAM = re.compile(r"""[ \t]*([^\s=]+)(?:[ ]*=[ ]*("(?:[^"\\]|\\.)*"|'(?:[^'\\]
                     r"""[^ "'`][^ ]*)?)?""")
 _CODE_STRING = re.compile(r"""(["'])((?:(?!\1)[^\\\n])+)\1""")
 _ARGUMENT = re.compile(r"(?:%|&mp\.)(\w+)(?:\|.*)?$")  # a value received by a macro
+_FILE_NAME = re.compile(r"\.\w{2,4}$")
 _USED = re.compile(r"\bmp\.(\w+)|(?:^|[\s\"'(])%(\w+)")
 _TOKEN = re.compile(r"\{(\d+)\}")
 # the languages written without spaces between the words
@@ -218,8 +219,8 @@ def _read(path):
 class Analysis:
     """What is known of a game before translating it. files: [(path from the root, number of texts)]; settings: for the
     game profile (see TyranoFile); unreadable: the scenario files that are not text; in_code: sentences written in the
-    scripts, which stay as they are; cuts: the game may break the lines inside a word; languages: those of the
-    translations made by the authors."""
+    scripts, or given to a macro whose script uses them, which stay as they are; cuts: the game may break the lines
+    inside a word; languages: those of the translations made by the authors."""
     def __init__(self, root):
         parser = _read(os.path.join(root, "tyrano", "plugins", "kag", "kag.parser.js"))
         config = _read(os.path.join(root, "data", "system", "Config.tjs")).decode("utf-8", "replace")
@@ -234,7 +235,7 @@ class Analysis:
         self.languages = {c for c in map(path_language, os.listdir(lang) if os.path.isdir(lang) else ()) if c}
         self.files, self.unreadable, self.in_code = [], [], 0
         self.scenarios = _scenarios(root)
-        read, codes = [], []
+        read, codes, self._in_scripts, self._files = [], [], {}, {}
         for rel in self.scenarios:
             try:
                 text = _decode(_read(os.path.join(root, *rel.split("/"))))[1]
@@ -255,6 +256,10 @@ class Analysis:
                 if e.kind == "tag" and e.name in ("voconfig", "fuki_chara") and "name" in e.params} - jnames
         self.settings["kept"] = sorted((strings | keys) & (jnames | {
             e.text for _, elements in read for e in elements if e.kind == "speaker"}))
+        strings |= {e.params[k].value for _, elements in read for e in elements if e.kind == "tag"
+                    for k in self._in_scripts.get(e.name, set()).difference(shown_parameters(
+                        e.name, self.settings["macros"]), self._files.get(e.name, ()))
+                    if k in e.params and not _FILE_NAME.search(e.params[k].value)}
         self.in_code = sum(1 for s in strings if _IDEOGRAPH.search(s) and len(s) > 3 or s.count(" ") >= 3)
         for rel, _ in read:
             path = os.path.join(root, *rel.split("/"))
@@ -300,9 +305,14 @@ class Analysis:
                     elif m and key in shown_parameters(e.name, macros):
                         shown.setdefault(current, set()).add(m.group(1))
                     else:
-                        other.setdefault(current, set()).update(a or b for a, b in _USED.findall(p.value))
+                        used = {a or b for a, b in _USED.findall(p.value)}
+                        other.setdefault(current, set()).update(used)
+                        if key in ("storage", "graphic", "file", "folder", "target"):
+                            self._files.setdefault(current, set()).update(used)
             elif current and e.kind == "code":
-                other.setdefault(current, set()).update(a or b for a, b in _USED.findall(e.text))
+                used = {a or b for a, b in _USED.findall(e.text)}
+                other.setdefault(current, set()).update(used)
+                self._in_scripts.setdefault(current, set()).update(used)
         for macro, names in shown.items():
             names = sorted(names - other.get(macro, set()) - set(macros.get(macro, ())))
             if names and macro not in TEXTS:

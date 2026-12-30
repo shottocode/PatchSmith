@@ -53,6 +53,10 @@ class NotAPackage(GodotError):
     """The file is not a Godot package and has none inside (e.g. an ordinary executable)."""
 
 
+class NoTexts(GodotError):
+    """The translation tables of the game are empty."""
+
+
 class Encrypted(GodotError):
     """Encrypted by the developers: PatchSmith does not open it."""
 
@@ -610,6 +614,42 @@ def source_messages(pck, present):
     return [t for t in dict.fromkeys(t for e in entries for t in (e.id, e.plural)) if t and t.strip()]
 
 
+def _has_key(properties, key):
+    """True if this OptimizedTranslation has a text for this key (OptimizedTranslation::get_message)."""
+    ht, bt = properties.get("hash_table") or [], properties.get("bucket_table") or []
+
+    def hashed(start):
+        for b in key.encode("utf-8"):  # (in the engine each byte is a signed char)
+            start = start * 0x1000193 & 0xFFFFFFFF ^ (b if b < 128 else b | 0xFFFFFF00)
+        return start
+
+    group = ht[hashed(0x1000193) % len(ht)] if ht else -1
+    if group == -1:
+        return False
+    number = hashed(bt[group + 1] & 0xFFFFFFFF or 0x1000193)
+    return any(bt[group + 2 + 4 * j] & 0xFFFFFFFF == number for j in range(bt[group]))
+
+
+def keys_among(pck, names, texts):
+    """Those of these texts that are keys of the tables with these names. GodotError if one can't be read."""
+    found = set()
+    for name in names:
+        if _is_catalogue(name):
+            found.update(x for e in _catalogue(pck, name).entries for x in (e.id, e.plural))
+            continue
+        try:
+            kind, p = read_resource(pck.read_file(name))
+            if kind == "Translation":
+                messages = p.get("messages") or {}
+                keys = messages[::2] if isinstance(messages, list) else messages
+                found.update(k if isinstance(k, str) else k[-1] for k in keys)
+            else:
+                found.update(t for t in texts if _has_key(p, t))
+        except (struct.error, IndexError, ValueError, TypeError, AttributeError, zlib.error) as e:
+            raise e if isinstance(e, GodotError) else GodotError(_DAMAGED) from None
+    return found.intersection(texts)
+
+
 def texts_of(pck, names):
     """The texts of the tables with these names, each one once. GodotError if one can't be read (the game would stay
     partly in the original language) or if there are none."""
@@ -629,7 +669,7 @@ def texts_of(pck, names):
             raise GodotError("%s: %s" % (name, e)) from None
     texts = list(dict.fromkeys(t for t in texts if t.strip()))
     if not texts:
-        raise GodotError("its translation tables have no texts")
+        raise NoTexts("its translation tables have no texts")
     return texts
 
 

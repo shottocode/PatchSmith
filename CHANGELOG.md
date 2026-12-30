@@ -2,6 +2,32 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.7.2
+
+**Web games**
+- Some games stopped working after the translation, because PatchSmith also translated names that the game looks for in its own data (rooms, items, characters). Now those stay the same in the files and are translated only on the screen. If a web game translated with an earlier version stops or behaves oddly, press **Analyze and translate** once: the translations stay.
+- Stories written in **ink**, and games made with **Construct** 2 and 3, are now translated.
+- Large games with everything in one file are read too.
+
+**"Translated" only when it is true**
+- When some files of the game cannot be written, PatchSmith says which ones and why (in use by another program, protected, disk full) and keeps the translations ready for **Reapply**. Before, it only said that some texts were left to translate.
+- Games whose files are marked as read-only are translated, and restored, like the others.
+- Games that keep only a small part of their texts in language files (a menu, some tips) and the rest elsewhere: PatchSmith translated the small part and said that the game was translated. Now it translates both in **Godot** and **GameMaker** games, and in **Unity** games made with IL2CPP; when many texts still stay in the original language, it says so. (Not in the GameMaker games compiled with YYC: their code can't be read, so PatchSmith can't tell.)
+- GameMaker games with the texts in their code: a file that had nothing to do with them could make PatchSmith say that the game was not supported.
+- RPG Maker and TyranoScript: PatchSmith says when many sentences stay in the original language because they are in the game's scripts or in files that only a plugin reads.
+- Web games that draw their long sentences one line at a time (Phaser, PixiJS, Construct): PatchSmith says that those stay in the original language.
+- Unreal games: PatchSmith says when many texts stay in the original language, and why. A game made with Unreal 5.6 or later may ignore the translation: it tells you before starting.
+- Unreal games made in another language (a Japanese game, for example): it is the English version that gives way to the translation, because it is the one in which these games start. The final window says which language to select in the game. The games you have already translated stay as they are; **Start over** in **Fix translations…** chooses again.
+
+**New**
+- From the Fast model (4B) to Quality (12B): if a game was translated with Fast, at the end of **Analyze and translate** PatchSmith says how many texts there are, how long Quality takes to redo them, and offers to do it. Your corrections stay. It works for the texts translated from this version on; for the others there is **Re-translate everything** in **Fix translations…**.
+- A new version extracted into another folder takes the translations and settings of the one you used before, if that one had the local translator or is in a folder next to the new one. From this version on, wherever it is.
+
+**Fixed**
+- **Installed games…** no longer lists the games you have uninstalled.
+- **Fix translations…**: when a text is not found, it says why (it may be in an image, or in a part of the game that PatchSmith can't read).
+- Closing the window during a translation said that the work was left half-done: the texts translated so far are saved, and now it says so.
+
 ## 0.7.1
 
 **First use**
@@ -15,7 +41,7 @@ What changes in each version of PatchSmith. To update, press **Update** in Patch
 - The first estimate of the time uses the speed measured on your PC in the previous translations.
 
 **Fixed**
-- Ren'Py games that start in a language chosen by the author (another one, or their own called by name, like "english"): PatchSmith said that the game was translated, but the translation was not seen. For a game already translated, press **Reapply**.
+- Ren'Py games that start in a language chosen by the author (another one, or their own called by name, like "english"): PatchSmith said that the game was translated, but the translation was not seen. For a game already translated, press **Analyze and translate** once: the translations stay.
 - Stories made with Twine were taken for ordinary web games, and their links could stop working. Now PatchSmith says that they are not supported and changes nothing.
 - Unity games: if the download of BepInEx or of another component fails, PatchSmith tries again, and then says which file to download by hand and where to put it.
 - Closing the window during an installation warned about a translation in progress, and a slow Fast model (4B) was advised to switch to itself.
@@ -29,7 +55,7 @@ What changes in each version of PatchSmith. To update, press **Update** in Patch
 **Fixed**
 - Messages made of several pieces (an operation stopped halfway, unsaved corrections, a disk almost full, a translator on pause...) stayed partly in English in the Italian interface.
 
-For a Unity game already translated, the after-play check adds the plugin for the long texts by itself, or press **Reapply**.
+For a Unity game already translated, the after-play check adds the plugin for the long texts by itself, or press **Analyze and translate** once: the translations stay.
 
 ## 0.6.1
 

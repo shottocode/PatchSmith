@@ -614,6 +614,90 @@ def full_flow(base):
     check("the characters of the font are those of the game", "\u00e8" not in adapter_gamemaker.font_chars(folder))
 
 
+STORY = ["The keeper of tower %d asks for what the river took from him." % i for i in range(80)]
+MENU = ["New Game", "Continue", "Settings menu", "Quit the game", "Master volume", "Full screen", "Key bindings",
+        "Are you sure?", "Difficulty level", "Load a saved game", "Back to the menu", "Show the tutorial"]
+
+
+def small_files(base):
+    """Text files with only a few of the game's texts (a menu, some tips), and the others in the code."""
+    def make(name, files, story=STORY, **options):
+        folder = os.path.join(base, name)
+        code = ("gml_Object_obj_talk_Draw_0", [x for s in story for x in draw(text(s))] + [("exit",)])
+        files = {n: t.encode("utf-8") if isinstance(t, str) else json.dumps(t).encode() for n, t in files.items()}
+        files.update({"data.win": game(more=[code], **options).build(), name + ".exe": b"MZ"})
+        for n, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, n)), exist_ok=True)
+            with open(os.path.join(folder, n), "wb") as f:
+                f.write(data)
+        return folder
+
+    def translated(folder, **options):
+        profile, _, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", silent, **options)
+        with open(profile, encoding="utf-8") as f:
+            items = json.load(f)["file"]
+        with open(os.path.join(folder, "data.win"), "rb") as f:
+            strings = {t for _, t in reread(f.read())[1]}
+        return profile, outcome["outcome"], [(e["path"], e["format"]) for e in items if "format" in e], strings
+
+    def read(folder, name):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            return f.read()
+
+    was_open, project.game_open = project.game_open, lambda _: False
+    table = "id,english,german\n" + "".join("k%d,%s,%s auf Deutsch\n" % (i, t, t) for i, t in enumerate(MENU))
+    folder = make("Table Game", {"translations.csv": table})
+    before = fingerprints(folder)
+    profile, result, entries, strings = translated(folder)
+    check("a small table and a story in the code: both are translated (%s, %d texts)" % (
+        result.code, result.translated_items), result.code == "OK"
+          and entries == [("translations.csv", "csv"), ("data.win", "gamemaker-code")]
+          and result.translated_items == len(MENU) + len(STORY) + len(TRANSLATED)
+          and {"[it] " + t for t in STORY} <= strings and "[it] New Game" in read(folder, "translations.csv"))
+    check("... and the player reads which language to keep", "language selected" in window(result)["text"])
+    check("... Check: nothing to say", checks.check(profile, log=silent, translator="fake", events=[]) == [])
+    now = fingerprints(folder)
+    check("... translated again and reapplied: the same files", translated(folder)[2] == entries
+          and fingerprints(folder) == now and automatic.reapply(folder, silent, test=True)
+          and fingerprints(folder) == now)
+    automatic.restore(folder, silent)
+    check("... Restore originals: folder identical to before", fingerprints(folder) == before)
+
+    names = {"k%d" % i: t for i, t in enumerate(MENU + ["Page number %d" % i for i in range(12)])}
+    files = {"lang/english.json": names, "lang/german.json": {k: t + " auf Deutsch" for k, t in names.items()}}
+    _, result, entries, strings = translated(make("Json Game", files))
+    check("a small language file and a story in the code: both are translated (%s, %d texts)" % (
+        result.code, result.translated_items), result.code == "OK" and ("data.win", "gamemaker-code") in entries
+          and "[it] " + STORY[0] in strings and result.translated_items == len(names) + len(STORY) + len(TRANSLATED))
+    _, result, entries, strings = translated(make("Whole Game", {"translations.csv": table}, STORY[:20]))
+    check("a table and only a few texts in the code: the table, as always", result.code == "OK"
+          and entries == [("translations.csv", "csv")] and STORY[0] in strings)
+    _, result, entries, _ = translated(make("Unknown Game", {"translations.csv": table}, version=14, major=1,
+                                            after=False))
+    check("a small table and a code that can't be read: the player reads it (%s)" % result.reason,
+          result.code == "PARTIAL" and result.reason == automatic.LEFT_IN_DATA
+          and entries == [("translations.csv", "csv")])
+
+    tips = {"tips.json": {"tips": [{"title": "Tip number %d" % i, "text": "Remember to look behind the waterfall, "
+                                    "there is a chest number %d." % i} for i in range(12)]}}
+    folder = make("Tips Game", tips)
+    _, result, entries, strings = translated(folder)
+    check("a file that PatchSmith does not know: the code is translated, and the player reads it (%s)" % result.reason,
+          result.code == "PARTIAL" and result.reason == automatic.LEFT_IN_OTHER_FILES
+          and entries == [("data.win", "gamemaker-code")] and "[it] " + STORY[0] in strings
+          and json.loads(read(folder, "tips.json")) == tips["tips.json"])
+    folder = make("Tips Game 2", tips)
+    for how in ({"force": True}, {}):  # (the second time without asking again)
+        _, result, entries, strings = translated(folder, **how)
+        check("the same, translated experimentally: both (%s, %d texts)" % (result.code, result.translated_items),
+              result.code == "OK" and ("data.win", "gamemaker-code") in entries and "[it] " + STORY[0] in strings
+              and "[it] Remember to look" in read(folder, "tips.json"))
+    folder = make("Tips Game 3", tips, [])
+    check("the same, with fewer texts in the code: as always", automatic.analyze_and_translate(
+        folder, "auto", "it", "fake", silent)[2]["outcome"].actions[0] == "experimental")
+    project.game_open = was_open
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -624,6 +708,7 @@ def main(base):
     refusals()
     writing()
     full_flow(base)
+    small_files(os.path.join(base, "small files"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

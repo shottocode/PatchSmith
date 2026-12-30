@@ -248,7 +248,11 @@ class Window:
             self.position_label.pack(side="left", padx=10)
             self.btn_next.pack(side="left")
         elif not self.shown:
-            self.position.set("No rows with this search" if self.search.get().strip() else "No rows")
+            searching = bool(self.search.get().strip())
+            self.position.set("No rows" if not searching else "No rows with this search" if self.filter_ != "all" else
+                              "No rows with this search: that text may be in an image, or in a part of the game that "
+                              "PatchSmith can't read")
+            self.position_label.configure(wraplength=max(300, self.tree.winfo_width()))
             self.position_label.pack(side="left")
         if multi_page or not self.shown:
             self.pages_row.grid()

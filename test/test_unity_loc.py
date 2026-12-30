@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,7 +30,7 @@ sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_unity, adapter_unity_assets, adapter_unity_loc,  # noqa: E402
                         auto as automatic, checks, detection, official_language, project)
-from patchsmith import unityfs  # noqa: E402
+from patchsmith import outcome as outcome_module, unityfs  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
 OUTCOMES = []
@@ -475,6 +476,51 @@ def test_catalog_bin(base):
     check("catalog.bin that does not name the bundle -> 'binary'", adapter_unity_loc.bundle_crc(bundle)[0] == "binary")
 
 
+def test_small_tables(base):
+    """Tables with only a few of the game's texts (e.g. those of the menu): XUnity is needed for the others."""
+    story = [t + "." for t in _lines(400)[0]]
+    others = {"Game_Data/resources.assets": fake.serialized_strings(story)}
+    readable = dict(others, **{  # (metadata of a version that BepInEx 6 reads: XUnity can start)
+        "Game_Data/il2cpp_data/Metadata/global-metadata.dat": struct.pack("<Ii", 0xFAB11BAF, 31)})
+    name = "localization-string-tables-%s_assets_all.bundle"
+    menu = {name % "english": table("UI_en", "en", EN), name % "german": table("UI_de", "de", EN[::-1])}
+
+    def prepared(folder, extra, bundles=None):
+        game = os.path.join(base, folder)
+        fake.il2cpp_game(game, bundles or menu, None, extra)
+        path, outcome = automatic.prepare(game, "auto", "it", "fake", silent)
+        code = outcome["outcome"].code if "outcome" in outcome else "ready"
+        return automatic._read_profile(path) if path else {}, code
+
+    game, folder, _profile, outcome, before = _flow(base, "small", menu, None, others)
+    e = outcome["outcome"]
+    check("small tables where XUnity can't start: translated, and the player reads that the rest isn't (%s)" % e.code,
+          (e.code, e.engine, e.written, e.reason) == ("PARTIAL", "unity-localization", True, automatic.LEFT_IN_UNITY))
+    text = outcome_module.window(e, "translate")["text"]
+    check("small tables: the window says that a part is translated and which language to keep",
+          text.startswith("Only a part of the game") and "keep the original language selected" in text)
+    automatic.restore(game, silent)
+    check("small tables: Restore originals", _unchanged(folder, before))
+
+    engine = ["Hidden/Nature/Tree Creator Bark %d" % i for i in range(200)] + [
+        "Legacy Shaders/Bumped Specular %d" % i for i in range(200)]
+    profile, _code = prepared("engine", {"Game_Data/resources.assets": fake.serialized_strings(engine)})
+    check("small tables that have all the texts: the names of the engine's objects are not texts left behind",
+          profile.get("engine") == "unity-localization" and "texts_left_in" not in profile)
+
+    profile, _code = prepared("both", readable)
+    check("small tables where XUnity can start: the tables and XUnity", profile.get("engine") == "unity" and
+          [(f["format"], f["path"].split("/")[-1]) for f in profile["file"]] == [("unity-tables", name % "english")]
+          and "texts_left_in" not in profile)
+    profile, code = prepared("not-english", readable, {name % "german": menu[name % "german"]})
+    check("small tables without the original language: XUnity alone (%s)" % code,
+          profile.get("engine") == "unity" and profile["file"] == [])
+    whole = {name % "english": table("UI_en", "en", _lines(320)[0])}
+    profile, _code = prepared("whole", readable, whole)
+    check("tables of the whole game: without XUnity, as always",
+          profile.get("engine") == "unity-localization" and "texts_left_in" not in profile)
+
+
 def _lines(n):
     """n different texts in English, Korean and Italian."""
     animals = ["wolf", "raven", "badger", "salmon", "spider", "falcon", "beetle", "turtle"]
@@ -605,6 +651,7 @@ def main(base, bundle=None):
     test_catalog_bin(_folder(base, "catalog-bin"))
     test_refusals(_folder(base, "refusals"))
     test_own_tables(_folder(base, "own-tables"))
+    test_small_tables(_folder(base, "small-tables"))
     if bundle:
         test_real_bundle(_folder(base, "real"), bundle)
     else:

@@ -5,7 +5,7 @@ import os
 import sys
 
 from . import (__version__, adapter_renpy, adapter_unity, adapter_unreal, adapter_xna, auto as automatic, language,
-               detection, scan)
+               detection, scan, web_names)
 from . import ai_service, components, dotnet, legacy, project, shared_translation, system, ui_language as ui, xnb
 from .backend import BACKEND, BackendError, create_backend, default
 from .project import Project
@@ -74,7 +74,9 @@ def cmd_scan(a):
     if own:
         _log("%s games have their own procedure:  python -I smith.py auto \"%s\"" % (own, folder))
         return 1
-    candidates, others = scan.scan_folder(folder, _log)
+    _, web = automatic.game_supported(outcome)
+    names = set() if web else None
+    candidates, others = scan.scan_folder(folder, _log, names=names)
     scan.print_summary(candidates, others, _log, detail=a.detail)
     existing = automatic.find_profile(folder)
     if a.name:
@@ -83,7 +85,6 @@ def cmd_scan(a):
         name = os.path.splitext(os.path.basename(existing))[0]
     else:
         name = automatic.name_for_folder(folder)
-    _, web = automatic.game_supported(outcome)
     profile = scan.create_profile(name, folder, candidates, a.src_lang, a.a, a.backend or default(),
                                      [p for p in outcome["web_roots"] if "!/" not in p] if web else (),
                                      engine=outcome.get("main_engine"),
@@ -91,6 +92,8 @@ def cmd_scan(a):
     if not profile["file"]:
         _log("\nNo file above threshold: profile not created.")
         return 1
+    if web:
+        web_names.protect(profile, lambda rel: os.path.join(folder, *rel.split("/")), names, _log)
     path = os.path.join(automatic.profiles_folder(), name + ".json")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:

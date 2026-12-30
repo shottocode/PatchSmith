@@ -414,6 +414,13 @@ def test_little(base):
           path is None and outcome["outcome"].code == "NOT_SUPPORTED"
           and outcome["outcome"].reason == unreal_texts.REASON_PLAIN and snapshot(folder) == before)
 
+    folder = os.path.join(base, "half-plain")
+    lines = ["The keeper of tower %d asks what the river took." % i for i in range(40)]
+    create(folder, game_files(lines) + asset("Proj/Content/Story", ["StoryAsset"], plain))
+    e = translate(folder)
+    check("more sentences as plain strings than those translated: translated in part, with the reason (%s)" % e.code,
+          e.written and e.code == "PARTIAL" and e.reason == automatic.LEFT_IN["plain"])
+
     folder = os.path.join(base, "patched")
     paks = create(folder, game_files())
     with open(os.path.join(paks, "Proj-WindowsNoEditor_0_P.pak"), "wb") as f:
@@ -441,6 +448,84 @@ def test_little(base):
            asset("Proj/Content/L10N/de/Voices/V_Talk", ["Voices"], b""))
     check("languages of a game with its own version of the assets with the texts",
           language_unreal.game_languages(folder) == ({"it"}, "Proj"))
+
+
+def translate(folder):
+    """Analyze and translate with the test translator: its Outcome."""
+    outcome = {"results": []}
+    path, _ = automatic._prepare_unreal(folder, automatic.find_profile(folder), "auto", "it", outcome, silent)
+    if path:
+        automatic.unreal_full(path, silent, backend="fake", outcome=outcome)
+    return outcome["outcome"]
+
+
+def test_small(base):
+    """Games with a small .locres: the other texts are added to it or, when that is not possible, the player knows."""
+    target = "Proj/Content/Localization/Game/"
+    name = target + "en/Game.locres"
+    menu = [("Menu", "M%d" % i, "Menu entry number %d" % i) for i in range(5)]
+    small = [(target + "Game.locmeta", unreal_texts.build_locmeta("en", "Game", 0)),
+             (name, unreal_texts.build_locres([e + (0x1234 + i,) for i, e in enumerate(menu)]))]
+    folder = os.path.join(base, "small-and-assets")
+    paks = create(folder, game_files() + small)
+    before = snapshot(folder)
+    e = translate(folder)
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    info = adapter_unreal.read_locres(pak.read_file(name))
+    hashes = {k[:2]: h for k, h in zip(info["keys"], info["hashes"])}
+    shown = {k[:2]: info["strings"][k[2]][0] for k in info["keys"]}
+    manifest = adapter_unreal.read_manifest(folder)
+    check("small .locres in the only folder of the texts: the same file with its texts (and their hashes) and those of "
+          "the assets", e.code == "OK" and list(pak.entries) == [name]
+          and all(hashes[k[:2]] == 0x1234 + i for i, k in enumerate(menu))
+          and hashes[("DT_Talk", "Row_0_Text")] == unreal_texts.source_hash(LINES[0])
+          and all("Menu entry" in shown[k[:2]] and shown[k[:2]] != k[2] for k in menu)
+          and shown[("DT_Talk", "Row_0_Text")] != LINES[0] and e.translated_items > 5 + len(LINES)
+          and adapter_unreal.current_sources(folder, manifest) == manifest["sources"])
+    adapter_unreal.uninstall(folder, silent)
+    check("small .locres: restored", snapshot(folder) == before)
+
+    folder = os.path.join(base, "small-regions")
+    paks = create(folder, game_files() + small[:1] + [(name.replace("/en/", "/%s/" % c), small[1][1])
+                                                     for c in ("en-US", "en-GB")])
+    translate(folder)
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    check("small .locres for two regions with the same texts: both filled", len(pak.entries) == 2
+          and len({pak.read_file(n) for n in pak.entries}) == 1)
+
+    story = b"".join(fs("This is the sentence number %d of the story." % i) + b"\x00" * 4 for i in range(60))
+    plain = asset("Proj/Content/Story", ["StoryAsset"], story)
+    folder = os.path.join(base, "small-plain")
+    create(folder, small + plain)
+    e = translate(folder)
+    check("small .locres and the story in plain strings: translated in part, with the reason", e.code == "PARTIAL"
+          and e.written and e.translated_items == 5 and e.reason == automatic.LEFT_IN["plain"])
+    folder = os.path.join(base, "small-complete")
+    many = [("Menu", "M%d" % i, "Menu entry number %d" % i) for i in range(80)]
+    create(folder, small[:1] + [(name, unreal_texts.build_locres(many))] + plain)
+    e = translate(folder)
+    check("more texts in the .locres than plain strings (notes): a plain OK", e.code == "OK" and e.extra == {})
+
+    folder = os.path.join(base, "small-nowhere")
+    create(folder, game_files() + small + [("Proj/Config/DefaultGame.ini",
+                                            b"[Internationalization]\n!LocalizationPaths=ClearArray\n")])
+    e = translate(folder)
+    check("small .locres and no folder for the other texts in the settings: translated in part, with the reason",
+          e.code == "PARTIAL" and e.translated_items == 5 and e.reason == automatic.LEFT_IN["plain"])
+
+    folder = os.path.join(base, "small-encrypted")
+    paks = create(folder, small)
+    data = bytearray(pak_v9(game_files()))
+    data[data.rfind(b"\xe1\x12\x6f\x5a") - 1] = 1  # its index is encrypted
+    with open(os.path.join(paks, "pakchunk1-WindowsNoEditor.pak"), "wb") as f:
+        f.write(data)
+    first, second = translate(folder), translate(folder)  # (the second time what was read is not read again)
+    check("few texts and an archive that cannot be read: translated in part, with the reason, every time",
+          [(x.code, x.translated_items, x.reason) for x in (first, second)]
+          == [("PARTIAL", 5, automatic.LEFT_IN["files"])] * 2)
+    os.remove(os.path.join(paks, "pakchunk1-WindowsNoEditor.pak"))
+    e = translate(folder)
+    check("a game that really has few texts: a plain OK", e.code == "OK" and e.extra == {})
 
 
 def test_iostore(base):
@@ -513,6 +598,7 @@ def main(base):
     test_game(base)
     test_whole(base)
     test_little(base)
+    test_small(base)
     test_iostore(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

@@ -659,9 +659,10 @@ def test_tables(base):
         loc = os.path.join(base, "loc-tables")
         bundle_folder = fake.il2cpp_game(loc, {
             "localization-string-tables-%s_assets_all.bundle" % name: fake.table_bundles(
-                [("UI_" + code, code, list(texts))])
-            for name, code, texts in (("english", "en", ("New game", "Welcome to the old mine")),
-                                      ("german", "de", ("Neues Spiel", "Willkommen in der alten Mine")))},
+                [("UI_" + code, code, [*texts, *(guards % k for k in range(320))])])  # (the texts of the whole game)
+            for name, code, guards, texts in (
+                ("english", "en", "The wolf guards %d gates", ("New game", "Welcome to the old mine")),
+                ("german", "de", "Der Wolf bewacht %d Tore", ("Neues Spiel", "Willkommen in der alten Mine")))},
             # (the only font of the game has no Arabic letters: Windows' one, given to XUnity, draws them)
             extra={"Game_Data/resources.assets": fake.font_file([("Texts SDF", string.printable, 0)], trees=False)})
         metadata = os.path.join(loc, "Game_Data", "il2cpp_data", "Metadata", "global-metadata.dat")
@@ -680,7 +681,7 @@ def test_tables(base):
                 with open(os.path.join(files, "localization-string-tables-english_assets_all.bundle"), "rb") as f:
                     texts = [t for _, t in adapter_unity.adapter_unity_loc.TablesFile(f.read()).texts()]
                 check("the tables have the Arabic as it is read, also with letters that the game's fonts lack (%s)"
-                      % texts, texts == list(ARABIC.values()))
+                      % texts[:2], texts[:2] == list(ARABIC.values()))
             then, _, _ = translate(game, "it")
             check("%s, then Italian: only the tables, the mod goes away (%s)" % (name, then),
                   then == ("OK", "unity-localization", False, False))

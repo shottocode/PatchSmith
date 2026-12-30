@@ -33,7 +33,7 @@ import weakref
 import zlib
 
 from . import __version__, interruption
-from .adapter_webjson import TMP_SUFFIX, write_atomic
+from .adapter_webjson import TMP_SUFFIX, replace, writable, write_atomic
 
 _INSIDE = re.compile(r"(.+?\.(?:asar|nw|exe))!/(.+)$", re.I)
 # the files PatchSmith may read (fonts included, to know their letters): the others stay in the archive
@@ -547,7 +547,7 @@ class Archive:
         info["patchsmith_version"] = __version__
         project.save_info(self.path, info)
         try:
-            os.replace(temp_file, self.path)
+            replace(temp_file, self.path)
         except OSError:
             if first and self.state == "original":  # in use: as if nothing had happened
                 project._remove_info(self.path)
@@ -603,7 +603,7 @@ def restore(path, info, log):
         if now == "ours":
             with open(backup, "rb") as f:
                 head = f.read()
-            with open(path, "r+b") as f:
+            with writable(path), open(path, "r+b") as f:
                 f.write(head)
                 f.flush()
                 os.fsync(f.fileno())

@@ -611,6 +611,7 @@ def main(base):
 
     test_recovery(base)
     test_memory(base)
+    test_quality_offer(base)
     test_apply(base)
     test_limited_redos(base)
     test_shared_installation(base)
@@ -743,6 +744,50 @@ def test_recovery(base):
                   and "Talk to the guard at the gate" in p.problems())
     finally:
         os.remove(manifest)
+
+
+def test_quality_offer(base):
+    """The translations of the Fast model are noted: with Quality chosen, the outcome offers to redo only those."""
+    from patchsmith import auto as automatic, corrections, outcome, shared_translation
+    texts = ["Open the old door number %s" % n for n in ("one", "two", "three", "four", "five", "six", "seven", "eight",
+                                                        "nine", "ten", "eleven", "twelve")]
+    twelve = ollama.MODELS["12b"]["name"]
+    server = ServerWithPrompt(lambda t, o, prompt, model: ("Quality: " if model == twelve else "Fast: ") + t)
+    path = profile_of(base, "quality-offer")
+    real = ollama.model_present, ollama.expected_seconds
+    ollama.model_present, ollama.expected_seconds = lambda key: True, lambda *a, **k: 240
+    try:
+        p = Project(path, silent)
+        p.translate_texts(texts[:11], backend.Local("4b", log=silent, server=server), "en", "it")
+        p = Project(path, silent)
+        p.translate_texts(texts, backend.Local("12b", log=silent, server=server), "en", "it")
+        p = Project(path, silent)
+        fast = p.fast_texts()
+        p.memory[texts[0]] = "Corrected by hand"
+        p._save_memory()
+        check("Fast model's translations: noted, not the ones of Quality nor those fixed by hand",
+              sorted(fast) == sorted(texts[:11]) and sorted(Project(path, silent).fast_texts()) == sorted(texts[1:11]))
+        notes = shared_translation._path(p.profile, False, shared_translation.FROM_SHARED)
+        with open(notes, "w", encoding="utf-8") as f:
+            json.dump({texts[1]: {"value": p.memory[texts[1]]}}, f)
+        check("Fast model's translations: not the ones that a shared translation replaced",
+              sorted(Project(path, silent).fast_texts()) == sorted(texts[2:11]))
+        os.remove(notes)
+        e = outcome.Outcome("OK", written=True)
+        automatic.offer_quality(path, e)
+        w = outcome.window(e, "translate")
+        check("Quality chosen on a game done with Fast: how many texts, the time and the button",
+              ("Redo with Quality", "quality") in w["buttons"] and "10 texts of this game" in w["text"]
+              and "4 minutes" in w["text"])
+        r = corrections.retranslate(path, None, backend.Local("12b", log=silent, server=server), silent, for_fast=True)
+        p = Project(path, silent)
+        e = outcome.Outcome("OK", written=True)
+        automatic.offer_quality(path, e)
+        check("...only those are redone, the fix stays, and it is not offered again",
+              r["texts"] == 10 and all(p.memory[t].startswith("Quality: ") for t in texts[1:])
+              and p.memory[texts[0]] == "Corrected by hand" and not p.fast_texts() and not e.actions)
+    finally:
+        ollama.model_present, ollama.expected_seconds = real
 
 
 def test_memory(base):

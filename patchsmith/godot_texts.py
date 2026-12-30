@@ -10,6 +10,8 @@ the engine asks for one of them:
 - the BBCode around a text ([center]...[/center]) is left out of the comparison;
 - a text that nobody foresaw stays as it is and goes into SEEN, in the game's folder: the next "Analyze and translate"
   translates it too.
+A game whose tables hold only a few of its texts (often those of a menu made by others: beside_tables) has both: the
+script also answers for the keys of the tables, with the translation of their texts.
 Since only what is shown is looked up, a word taken by mistake from the code (the name of an animation) changes
 nothing in the game.
 This is Godot 4; for what is different in Godot 3 see godot3, that has its own script.
@@ -19,10 +21,12 @@ import os
 import re
 import struct
 
-from . import godot3
+from . import adapter_gamemaker, adapter_godot, godot3, language
 from .adapter_godot import SEEN, Encrypted, GodotError, _DAMAGED, _Reader, _uncompressed, _zstd
 
 MAX_SEEN = 3000
+WHOLE_GAME = 300  # from this many texts on, the tables are those of the whole game (see beside_tables)
+BESIDE = 50  # with fewer texts than this next to them too: they are what is left from the development
 
 # --- binary resources (.scn, .res) -----------------------------------------------------------------------------------
 #
@@ -621,17 +625,35 @@ def _file_texts(name, data, names=frozenset()):
     return output
 
 
-def texts_of(pck, log=None):
+def _of_other_languages(pck, code):
+    """The data files (dialogue/fr.json) that are the translation of another one in the language 'code'
+    (dialogue/en.json), and their languages."""
+    versions = {}
+    for name in pck.file:
+        if name.lower().endswith(_DATA_FILES) and adapter_gamemaker.path_language(name):
+            versions.setdefault(adapter_gamemaker.family(name), {})[name] = adapter_gamemaker.path_language(name)
+    return {n: c for v in versions.values() if any(language.same_language(c, code) for c in v.values())
+            for n, c in v.items() if not language.same_language(c, code)}
+
+
+def translated_beside(pck, code, dest_lang):
+    """True if the game has data files in this language next to the same ones in the language 'code'."""
+    return any(language.same_language(c, dest_lang) for c in _of_other_languages(pck, code).values())
+
+
+def texts_of(pck, log=None, code=None):
     """The texts of the game, as templates, each one once; those of the add-ons only if they are in scenes. Files that
-    can't be read are left out (GodotError if none can: encrypted scripts)."""
+    can't be read are left out (GodotError if none can: encrypted scripts). code: the language of the game, to leave
+    out the files that are a translation of it."""
     if any(n.lower().endswith(".gde") for n in pck.file):  # (Godot 3; in Godot 4 the file itself says it)
         raise Encrypted("the game's scripts are encrypted")
     texts, names, problem, read = {}, set(), None, 0
+    others = _of_other_languages(pck, code) if code else ()
     # the scripts first: they say which properties of the scenes hold a text
     for name in sorted(pck.file, key=lambda n: (not n.lower().endswith((".gd", ".gdc")), n)):
         low = name.lower()
         if not low.endswith((".gd", ".gdc", ".scn", ".res", ".tscn", ".tres") + _DATA_FILES) \
-                or pck.file[name].size > MAX_FILE or low.startswith("addons/") or "license" in low \
+                or pck.file[name].size > MAX_FILE or low.startswith("addons/") or "license" in low or name in others \
                 or "credits" in low and low.endswith(".txt"):
             continue
         try:
@@ -744,9 +766,42 @@ def templates(texts, seen=()):
         m and not any(map(_LETTERS.search, m.groups())) for m in (r.search(t.text) for r in rules))}
 
 
-def dictionary(found, translations):
+def beside_tables(pck, names, tables, code=None):
+    """The texts of the scenes and scripts (see templates) of a game whose tables with these names have only a few of
+    its texts (often those of a menu made by others). Empty if the tables are those of the whole game: then the scenes
+    have their keys, and texts written only to try them. tables: those of every language {language: names}; code: the
+    language of the game."""
+    in_tables = len(texts_of_tables(pck, names))
+    if in_tables >= WHOLE_GAME:
+        return {}
+    found = outside_tables(templates(texts_of(pck, code=code)), pck, tables)
+    return found if len(found) >= max(BESIDE, in_tables) else {}
+
+
+def texts_of_tables(pck, names):
+    """The texts of the tables with these names; none if they are empty."""
+    try:
+        return adapter_godot.texts_of(pck, names)
+    except adapter_godot.NoTexts:
+        return []
+
+
+def outside_tables(found, pck, tables, texts=()):
+    """Without the templates that the tables {language: names} have, as a text (in any language: the scenes of a
+    Japanese game can have the Japanese ones) or as a key; texts: other ones to leave out."""
+    known = {_EDGES.match(t).group(2) for t in texts}
+    for names in tables.values():
+        try:
+            known.update(_EDGES.match(t).group(2) for t in texts_of_tables(pck, names))
+            known |= adapter_godot.keys_among(pck, names, [t.text for t in found.values()])
+        except GodotError:  # (whoever translates that table says it)
+            continue
+    return {s: t for s, t in found.items() if t.text not in known}
+
+
+def dictionary(found, translations, tables=()):
     """(what the script needs {"exact": {text: translation}, "templates": [[expression, translation, fixed part,
-    weak]]}, sources whose translation lost a code)."""
+    weak]]}, sources whose translation lost a code). tables: the texts of the game's tables, if it has those too."""
     exact, rules, lost = {}, [], []
     for source, t in found.items():
         translated = translations.get(source)
@@ -761,6 +816,18 @@ def dictionary(found, translations):
             rules.append([t.expression(), new, max(t.fixed, key=len), t.weak()])
         else:
             exact[t.text] = new
+    translated = {t: translations[t] for t in tables if isinstance(translations.get(t), str) and
+                  translations[t].strip()}
+    exact.update(translated)
+    for new in translated.values():  # what a script takes from a table comes back when a label shows it: already done
+        t = Template(new)
+        exact.setdefault(new, new)
+        if not _LETTERS.search("".join(t.fixed)):  # ("%d": it would recognize every text)
+            continue
+        if t.variable:
+            rules.append([t.expression(), t.filled(t.source), max(t.fixed, key=len), t.weak()])
+        else:
+            exact.setdefault(t.text, t.text)
     rules.sort(key=lambda r: (r[3], -len(r[2])))  # the most certain first
     return {"edges": EDGES, "tags": TAG, "numbers": _NUMBER, "exact": exact, "templates": rules}, lost
 
@@ -789,16 +856,27 @@ SCRIPT_GD = '''extends Node
 ## Patchsmith: translation of this game (added by Patchsmith: "Restore originals" in Patchsmith removes it).
 ## The game has no translation tables: this script answers when the engine looks for the translation of a text that it
 ## is about to show. "exact": the texts as the game writes them; "templates": those composed while playing. The texts
-## it does not know stay as they are and go into patchsmith-visti.json, for the next time. Only uses what every Godot
-## from 4.0 on has.
+## it does not know stay as they are and go into patchsmith-visti.json, for the next time. If the game also has a
+## small table ("table_language"), it gives the text of its keys. Only uses what every Godot from 4.0 on has.
 
 class Bridge extends Translation:
 	var main: Node
+	var originals: Array = []
 
-	func _get_message(src_message: StringName, _context: StringName) -> StringName:
+	func _get_message(src_message: StringName, context: StringName) -> StringName:
+		for i in originals.size():
+			var original: Translation = originals[i]
+			var source := String(original.get_message(src_message, context))
+			if not source.is_empty():
+				return StringName(main.translated(source))
 		return StringName(main.translated(String(src_message)))
 
-	func _get_plural_message(one: StringName, more: StringName, n: int, _context: StringName) -> StringName:
+	func _get_plural_message(one: StringName, more: StringName, n: int, context: StringName) -> StringName:
+		for i in originals.size():
+			var original: Translation = originals[i]
+			var source := String(original.get_plural_message(one, more, n, context))
+			if not source.is_empty():
+				return StringName(main.translated(source))
 		return StringName(main.translated(String(one if n == 1 else more)))
 
 const SEEN := "@SEEN@"
@@ -817,6 +895,7 @@ var _edges := RegEx.new()
 var _tags := RegEx.new()
 var _new_lines := RegEx.new()
 var _bridges: Array = []
+var _originals: Array = []
 var _shapes := {}
 var _sorted: Array = []
 var _labels := {}
@@ -860,14 +939,33 @@ func _enter_tree() -> void:
 	for l in data.get("languages", []):
 		if not locales.has(l):
 			locales.append(l)
+	var originals: Array = []
+	if data.has("table_language"):
+		originals = _take_tables(data["table_language"])
 	for l in locales:
+		if data.has("table_language"):
+			_take_tables(l)
 		var bridge := Bridge.new()
 		bridge.main = self
+		bridge.originals = originals
 		bridge.locale = l
 		TranslationServer.add_translation(bridge)
 		_bridges.append(bridge)
 	get_tree().node_added.connect(_node_added)
 	get_tree().node_removed.connect(_node_removed)
+
+## The tables of the game for this language, that no longer answer: the bridges do it in their place.
+func _take_tables(language: String) -> Array:
+	var taken: Array = []
+	var original := TranslationServer.get_translation_object(language)
+	while original != null and not (original is Bridge) and not taken.has(original):
+		if not taken.is_empty() and original.locale != taken[0].locale:
+			break
+		taken.append(original)
+		TranslationServer.remove_translation(original)
+		original = TranslationServer.get_translation_object(language)
+	_originals.append_array(taken)
+	return taken
 
 func _ready() -> void:
 	# (the texts prepared before this script starts)
@@ -915,7 +1013,10 @@ func _whole_text(id: int, label: Node) -> void:
 func _exit_tree() -> void:
 	for bridge in _bridges:
 		TranslationServer.remove_translation(bridge)
+	for original in _originals:
+		TranslationServer.add_translation(original)
 	_bridges.clear()
+	_originals.clear()
 	_save_seen()
 
 func translated(text: String) -> String:

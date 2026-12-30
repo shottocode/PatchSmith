@@ -941,6 +941,16 @@ def verify(before, after, replacements):
             raise GameMakerError("another string changed")
 
 
+def sentences(path):
+    """The sentences among the strings of a data.win whose code can't be read: how much text there is, more or less."""
+    with open(path, "rb") as f:
+        data = f.read()
+    start = pieces(data)["STRG"][0]
+    strings = (read_string(data, p + 4) for p in struct.unpack_from(
+        "<%dI" % struct.unpack_from("<I", data, start)[0], data, start + 4))
+    return {t for t in strings if sentence(t)}
+
+
 def read(path):
     with open(path, "rb") as f:
         return CodeTexts(f.read())

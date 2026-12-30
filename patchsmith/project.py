@@ -23,8 +23,8 @@ import shutil
 import stat
 import unicodedata
 
-from . import (__version__, adapter_csv, adapter_gamemaker, adapter_lines, adapter_rpgmaker, adapter_tyrano,
-               adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
+from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
+               adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
                interruption, language, legacy, names as game_names, progress)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
@@ -60,6 +60,7 @@ MAX_FINGERPRINTS = 50
 # translator passes for the same text (2 or 3 for each "Analyze and translate"): beyond that, a saved translation
 # that is suspect or unfit for the game stays as it is (it is not re-translated at every run)
 MAX_ATTEMPTS = 6
+FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_texts
 
 
 def data_folder(*parts):
@@ -627,6 +628,7 @@ class Project:
         self._problems = self._read_problems()
         self._problems_file = shared_file.MergingFile(self.problems_path, self._problems)
         self._machine = None  # read when needed (_read_machine)
+        self._fast = None  # (_read_fast)
         self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
@@ -706,6 +708,41 @@ class Project:
                 self._read_json(self._machine_path(), {}, "automatic translation file")
             self._machine_file = shared_file.MergingFile(self._machine_path(), self._machine)
         return self._machine
+
+    def _read_fast(self):
+        """{text: model} of the translations made by the local translator's Fast model (<memory>.fast.json): the
+        Quality model can redo them (fast_texts). Those of versions before 0.7.2 are not noted."""
+        if self._fast is None:
+            path = self.memory_path[:-len(".json")] + FAST_SUFFIX
+            self._fast = self._read_json(path, {}, "file of the Fast model's translations")
+            self._fast_file = shared_file.MergingFile(path, self._fast)
+        return self._fast
+
+    def _note_fast(self, texts):
+        """The texts just translated enter the Fast model's list, or leave it if another translator made them."""
+        b = getattr(self, "_current_backend", None)
+        b = getattr(b, "_backend", b)  # (as in _provenance)
+        model = getattr(b, "key", None) if getattr(b, "name", None) == "local" else None
+        fast = self._read_fast()
+        changed = [t for t in texts if t in self._succeeded and (t in fast) != (model == "4b")]
+        for t in changed:
+            if model == "4b":
+                fast[t] = model
+            else:
+                del fast[t]
+        if changed:
+            try:
+                self._fast_file.save(fast)
+            except OSError as e:
+                self.log("  ! Fast model's translations not recorded (%s)" % e)
+
+    def fast_texts(self):
+        """The texts of the game whose translation is the Fast model's: not those fixed by hand, nor those that came
+        from a shared translation, which someone may have fixed."""
+        from . import shared_translation
+        received = shared_translation.still_there(self.profile, self.memory, self.test)
+        return [t for t in self._read_fast() if t not in received and (
+            self.is_machine(t) or self.test and t in self.memory)]
 
     def is_machine(self, text):
         """True if the saved translation of the text is the machine translation (not fixed by hand)."""
@@ -809,7 +846,10 @@ class Project:
         if source is None:
             return None, None
         if entry.get("format", "json") == "web-ui":
-            return None, [(None, t) for t in adapter_webui.extract_texts(os.path.dirname(path), self._once)]
+            texts = adapter_webui.extract_texts(os.path.dirname(path), self._once)
+            known = set(texts)  # then the names that stay in the original in the JSON files (see web_names)
+            texts += [t for t in entry.get("names", ()) if adapter_webui.normalize(t) not in known]
+            return None, [(None, t) for t in texts]
         if entry.get("format") == "lines":
             f = adapter_lines.read_file(source)
             return f, f.texts()
@@ -864,9 +904,14 @@ class Project:
 
     @staticmethod
     def _raw_json(data, entry):
-        """[(position, text as it is in the file)]: in localization files every value with letters is a text."""
+        """[(position, text as it is in the file)]: in localization files every value with letters is a text. Without
+        the names that the game looks up (see web_names). In a story written in ink, the text of each string."""
+        if entry.get("ink"):
+            return adapter_ink.texts(data)
         readable = adapter_gamemaker.localization_text if entry.get("localization") else is_readable_text
-        return adapter_webjson.extract(data, entry["include"], readable)
+        keep = set(entry.get("keep", ()))
+        texts = adapter_webjson.extract(data, entry["include"], readable)
+        return [(p, t) for p, t in texts if t not in keep or p[-1:] == (t,)]  # ({"Start": "Start"} is never a name)
 
     @classmethod
     def _extract_json(cls, data, entry):
@@ -1259,6 +1304,7 @@ class Project:
             new_lines = [t for t in succeeded if self.memory.get(t) != before.get(t)]
             if not self.test:
                 self._update_machine(succeeded)
+            self._note_fast(succeeded)
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t)], before)
             failed, has_changed = set(self.last_failed), False
@@ -1400,6 +1446,7 @@ class Project:
                                 and self.memory.get(t) != before[t])
             if not getattr(self, "test", False):
                 self._update_machine(missing)
+            self._note_fast(missing)
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own], before)
             self._update_problems(missing, redo, still)
@@ -2027,9 +2074,11 @@ class Project:
     def apply(self):
         """Writes the translations in the translation memory to the game's files (does not use the network). The account
         stays in self.last_apply: texts translated (ok) and left untranslated (missing), the first originals left
-        (examples), translations rejected because the game would not show them well, files written, game open.
+        (examples), translations rejected because the game would not show them well, files written, game open, files
+        that could not be written (blocked: [(file, why)]; their translations stay saved).
         The rejected translations go into problemi.json with the reason (see _record_applied)."""
-        self.last_apply = {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0, "is_open": False}
+        self.last_apply = {"ok": 0, "missing": 0, "examples": [], "discarded": 0, "writes": 0, "is_open": False,
+                           "blocked": []}
         self._refused, self._applied = {}, set()
         if (self.profile.get("engine") in ("gamemaker", "rpgmaker", "tyrano") or archive.containers(self.profile)) and \
                 game_open(self.profile["game_folder"]):
@@ -2059,7 +2108,11 @@ class Project:
                     ok, missing = self._apply_tyrano(entry)
                 else:
                     ok, missing = self._apply_json(entry)
-            except (OSError, ValueError, UnicodeDecodeError) as e:
+            except OSError as e:  # in use, protected, disk full: the player is told which file and why
+                self.log("  ! %s skipped: %s" % (entry["path"], e))
+                self.last_apply["blocked"].append((entry["path"], e))
+                ok, missing = 0, 0
+            except (ValueError, UnicodeDecodeError) as e:
                 self.log("  ! %s skipped: %s" % (entry["path"], e))
                 ok, missing = 0, 1
             total_ok += ok
@@ -2068,20 +2121,21 @@ class Project:
                 count = in_archive.setdefault(archive.split(entry["path"])[0], [0, 0])
                 count[0] += ok
                 count[1] += self._writes - written_before
-        lost = self._write_archives(in_archive)
-        total_ok, total_missing = total_ok - lost, total_missing + lost
+        lost, blocked = self._write_archives(in_archive)
+        total_ok, total_missing = total_ok - lost - blocked, total_missing + lost
         self.log("Applied: %d texts translated%s, %d still untranslated." % (
             total_ok, ", %d left untranslated, as in the game's translations" % self._left_as_is
             if self._left_as_is else "", total_missing))
         self.last_apply.update(ok=total_ok, missing=total_missing, examples=list(self._examples),
                                    discarded=self._rejected, writes=self._writes)
         self._record_applied()
-        return total_missing == 0
+        return total_missing == 0 and not self.last_apply["blocked"]
 
     def _write_archives(self, in_archive):
         """Packed games: puts the translated files, so far only in the temporary folder, into their archive. Returns
-        how many texts are not in the game because the archive could not be written."""
-        lost = 0
+        how many texts are not in the game because the archive does not allow it, and because it could not be
+        written (last_apply["blocked"])."""
+        lost = blocked = 0
         for container, (translated, files) in in_archive.items():
             names = [archive.split(e["path"])[1] for e in self.profile["file"]
                      if (archive.split(e["path"]) or ("",))[0] == container]
@@ -2093,9 +2147,13 @@ class Project:
                     self.log("  %s: written again, with the translated files" % container)
             except (OSError, ValueError) as e:
                 self.log("  ! %s skipped: %s" % (container, e))
-                lost += translated
+                if isinstance(e, OSError):
+                    self.last_apply["blocked"].append((container, e))
+                    blocked += translated
+                else:
+                    lost += translated
                 self._writes, self._applied = self._writes - files, set()  # (nothing leaves the list of the problems)
-        return lost
+        return lost, blocked
 
     def _refuse(self, text, reason, entry, do_not_use="", width=None):
         """A saved translation that cannot be written to the game (the original stays): noted for problemi.json.
@@ -2230,6 +2288,9 @@ class Project:
         else:
             replacements = {p: self.memory[t] for p, t in units if t in self.memory}
         missing = len(units) - len(replacements) - originals
+        if entry.get("ink"):  # with what each string of the story has around its text
+            replacements = {p: adapter_ink.put_back(adapter_webjson.at_path(f.data, p), t, replacements[p])
+                            for p, t in units if p in replacements}
         new_items = adapter_webjson.apply(f.data, replacements)
         problems = adapter_webjson.verify_structure(f.data, new_items, set(replacements))
         if problems:
@@ -2769,7 +2830,8 @@ class Project:
             self.log("  ! %s: Tag insertion failed, interface NOT modified" % entry["path"])
             return 0, len(units)
         html_bytes = adapter_webui.encode_html(new_html, encoding)
-        script_bytes = adapter_webui.generate_script(dictionary).encode("utf-8")
+        script_bytes = adapter_webui.generate_script(
+            dictionary, adapter_webui.made_with_construct(os.path.dirname(index))).encode("utf-8")
         script = os.path.join(os.path.dirname(index), adapter_webui.SCRIPT_NAME)
 
         # 1) backup and record (fingerprint and created file) before any writing

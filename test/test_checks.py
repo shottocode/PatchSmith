@@ -540,6 +540,22 @@ def test_states(base):
           and "Inizia" not in read_file(os.path.join(game, *rel.split("/"))))
     os.remove(path)
 
+    # uninstalled by the store, which leaves the folder with the files it does not know: no longer in the list
+    game = os.path.join(base, "games", "Paper Planes")
+    fake_web_game.create(game)
+    open(os.path.join(game, "Paper Planes.exe"), "wb").write(b"MZ")
+    path, _ = automatic.prepare(game, "auto", "it", "google", silent)
+    with open(path, encoding="utf-8") as f:
+        write(project.memory_path(json.load(f)), json.dumps({"Start a new game": "Inizia una nuova partita"}))
+    automatic.reapply(game, silent)
+    checks.check(path, apply=True, log=silent, events=[])
+    states = [_state_of(path)]
+    os.remove(os.path.join(game, "Paper Planes.exe"))
+    states.append(_state_of(path))
+    check("state in the games list: nothing for a game without its program any more (%s)" % states,
+          states == ["translated", None])
+    os.remove(path)
+
 
 def test_file(base):
     game = os.path.join(base, "games", "Lantern Keeper")

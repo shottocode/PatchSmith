@@ -327,6 +327,22 @@ def test_vocab(base):
     check("Vocab: read back the same", words["Victory"] == 'Il "Re" #{x} %s \\ %d' and words["Quoted"].count('"') == 2)
 
 
+def test_script_sentences(base):
+    """Sentences written in the scripts, outside of Vocab: they stay as they are, and the player is told."""
+    quests = ["Go to the lighthouse and talk with the keeper number %d." % i for i in range(30)]
+    for name, code, told in (
+            ("quests", "module Quests\n  ALL = [\n%s  ]\nend\n" % "".join('    "%s",\n' % q for q in quests), True),
+            ("comments", "".join('# "%s"\n' % q for q in quests) + "=begin\n%s\n=end\n" % "\n".join(
+                "'%s'" % q for q in quests), False),
+            ("messages for the developers", "".join('raise "%s"\nmsgbox("%s")\n' % (q, q) for q in quests), False)):
+        folder = os.path.join(base, "Scripts " + name)
+        fake.game(folder, "VX Ace", files("VX Ace", ["Hello."], ["Hi."], ["Yes", "Go away"], code=ITEMS_CODE + code))
+        e = analyze(folder)[2]
+        check("sentences in the scripts, %s: %s" % (name, e.reason or e.code), e.written and not e.remaining
+              and (e.code, e.reason) == (("PARTIAL", automatic.LEFT_IN_CODE) if told else ("OK", ""))
+              and quests[0] in script_words(folder, ".rvdata2")[1])
+
+
 def test_pieces(base):
     """Details of a file, without the whole flow."""
     def one(name, value, version="VX Ace", **settings):
@@ -481,6 +497,7 @@ def main(base):
     for version in fake.EXTENSIONS:
         test_version(base, version)
     test_vocab(base)
+    test_script_sentences(base)
     test_fonts(os.path.join(base, "fonts"))
     test_refused(os.path.join(base, "refused"))
     failed = [n for n, ok in OUTCOMES if not ok]

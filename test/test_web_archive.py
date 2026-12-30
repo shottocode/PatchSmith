@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import stat
 import struct
 import sys
 import zipfile
@@ -303,6 +304,14 @@ def test_games(base):
               and all("!/" in v["path"] for v in profile["file"]))
         check("...restored", restored(folder, before))
 
+    os.chmod(os.path.join(folder, container), stat.S_IREAD)
+    e, _, _ = translate(folder)
+    changed = fingerprints(folder)[container] != before[container]
+    check("read-only archive: translated and restored all the same, and still read-only",
+          e.code == "OK" and changed and restored(folder, before)
+          and not os.stat(os.path.join(folder, container)).st_mode & stat.S_IWRITE)
+    os.chmod(os.path.join(folder, container), stat.S_IREAD | stat.S_IWRITE)
+
 
 def test_beside(base):
     """Files that Electron keeps out of the archive, in app.asar.unpacked: the index holds their size."""
@@ -425,7 +434,8 @@ def test_updates(base):
     finally:
         archive.os.replace = real
     check("archive in use: the outcome does not say that the game is translated (%s, %d left)" % (e.code, e.remaining),
-          e.code == "PARTIAL" and not e.written and not e.translated_items and read(app) == new
+          e.code == "PERMISSIONS" and "app.asar" in e.reason and not e.written and not e.translated_items
+          and not e.remaining and read(app) == new
           and sorted(os.listdir(os.path.dirname(app))) == ["app.asar"])
     e, _, _ = translate(folder)
     check("...and then it works", e.code == "OK" and read(app) == written)

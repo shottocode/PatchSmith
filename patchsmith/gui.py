@@ -33,7 +33,7 @@ from tkinter import filedialog, ttk
 
 from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, icon,
                interruption, language, outcome as outcomes, report, system, updater, xunity_service)
-from . import ui_language as ui, legacy, music, progress, project, sounds, theme
+from . import ui_language as ui, legacy, music, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
 from .project import data_folder
@@ -411,6 +411,9 @@ class App:
                                  "resumes from where it was. Close anyway?"):
                     return
             elif not theme.ask(self.root, self.colors, "Operation in progress",
+                               "PatchSmith is still translating.\nThe texts translated so far are saved: next time "
+                               '"Analyze and translate" resumes from there. Close anyway?'
+                               if self._operation in ("translate", "retranslate") else
                                "PatchSmith is still working on the game files.\nIf you close now, the operation is "
                                "left half-done. Close anyway?"):
                 return
@@ -1352,6 +1355,12 @@ class App:
             self._restore()
         elif action == "translate":
             self._translate()
+        elif action == "quality":
+            from . import ollama
+            if ollama.model_present("12b") or self._backend() == "fake":
+                self._retranslate_fixes(model="12b", for_fast=True)
+            else:  # (chosen in the menu, but never downloaded)
+                self._install_12b_and_retranslate(for_fast=True)
         elif action == "retranslate" and e is not None and e.extra.get("profile"):
             self._check([e.extra["profile"]], at_open=False, retranslate=True)
 
@@ -1458,6 +1467,7 @@ class App:
         if choices is None:
             return
         reuse = choices.get("reuse")
+        quality = backend == "local" and self._model_key() == "12b"  # (read here: tkinter is only for this thread)
 
         def _work(folder):
             """The outcome of Analyze and translate (outcome.Outcome), with the choices made so they can be repeated."""
@@ -1474,6 +1484,8 @@ class App:
                 translate_anyway=translate_anyway, consent=consent, reuse=reuse, shared=shared)
             e = outcome.get("outcome") or Outcome("OK" if completed else "PARTIAL", written=bool(path))
             e.extra.update(force=force, translate_anyway=translate_anyway)
+            if quality:
+                automatic.offer_quality(path, e, self._log)
             return e
 
         self._retry = repeat
@@ -1533,6 +1545,17 @@ class App:
         self._start("Creating the report", _work, needs_folder=False, operation="report", keep_log=False)
 
     # --- after-play check ----------------------------------------------------------------------
+
+    def say_taken(self, folder, games):
+        """The translations of another copy of PatchSmith are now here too (other_copy.take)."""
+        from . import ollama
+        self._log("Found the PatchSmith you used before, in %s: its settings and its translations (%s) are now here "
+                  "too." % (folder, _fixed_label(games, "game", "games")))
+        inside = os.path.normcase(os.path.abspath(ollama.folder())).startswith(
+            os.path.normcase(os.path.abspath(folder)) + os.sep)
+        if inside:
+            self._log("The local translator is still in that folder, and this copy uses it from there: if you delete "
+                      "the folder, it has to be downloaded again.")
 
     def _initial_check(self):
         """On opening: the games with new signals after the last session are looked for (in the background, file
@@ -1934,27 +1957,29 @@ class App:
         self.state.set("Corrections saved: writing them into the game…")
         self._reapply()
 
-    def _retranslate_fixes(self, texts=None, model=None, for_glossary=False):
+    def _retranslate_fixes(self, texts=None, model=None, for_glossary=False, for_fast=False):
         """From "Fix translations": re-translates the chosen texts (texts=None: "Re-translate everything";
-        for_glossary: those that do not respect the glossary) with the chosen translator or with the local translator
-        and the given model, then writes them to the game (automatic.retranslate)."""
+        for_glossary: those that do not respect the glossary; for_fast: those of the Fast model) with the chosen
+        translator or with the local translator and the given model, then writes them to the game
+        (automatic.retranslate)."""
         backend = self._backend()
         if model and backend != "fake":  # a chosen model is the local translator's
             backend = "local"
         test = backend == "fake"
-        if self._preflight("reapply", lambda: self._retranslate_fixes(texts, model, for_glossary)) is None:
+        repeat = lambda: self._retranslate_fixes(texts, model, for_glossary, for_fast)  # noqa: E731
+        if self._preflight("reapply", repeat) is None:
             return
 
         def _work(folder):
             outcome = {}
             done = automatic.retranslate(folder, texts, backend, self._log, test=test, outcome=outcome, model=model,
-                                         for_glossary=for_glossary)
+                                         for_glossary=for_glossary, for_fast=for_fast)
             return outcome.get("outcome") or Outcome("OK" if done else "PARTIAL")
 
         self._retry = self._reapply  # (the new translations are already saved: "Try again" writes them to the game)
         self._start("Re-translation", _work, stoppable=True, operation="retranslate")
 
-    def _install_12b_and_retranslate(self):
+    def _install_12b_and_retranslate(self, for_fast=False):
         """"Re-translate everything with Quality (12B)" without the model: the local translator's Quality model is
         chosen, installed (with the usual question) and then the re-translation starts on its own."""
         self.translator.set(TRANSLATORS["local"])
@@ -1962,7 +1987,8 @@ class App:
         self.local_model.set(LOCAL_MODELS["12b"])
         self._choose_model()
         self._last_folder = self.folder.get().strip().strip('"')
-        self._install_local(then=self._same_game(lambda: self._retranslate_fixes(None, "12b")), only="12b")
+        self._install_local(then=self._same_game(
+            lambda: self._retranslate_fixes(None, "12b", for_fast=for_fast)), only="12b")
 
 
 _TRANSLATORS_IT, _MODELS_IT = dict(TRANSLATORS), dict(LOCAL_MODELS)
@@ -1977,6 +2003,7 @@ def _translate_constants():
 
 def main():
     project.migrate_data()  # the data with the former Italian names (profiles, memory...) move to the English ones
+    taken = other_copy.take()  # (a new version extracted in another folder: the translations already made come here)
     if sys.platform.startswith("win"):
         try:  # on the taskbar PatchSmith with its own icon, not grouped under Python
             import ctypes
@@ -1988,5 +2015,8 @@ def main():
     # the music ready in advance, even if it is off: the button with the note starts it at once
     threading.Thread(target=music.prepare, daemon=True).start()
     root = tk.Tk()
-    App(root)  # the theme (light/dark like Windows) is applied by App
+    app = App(root)  # the theme (light/dark like Windows) is applied by App
+    if taken:
+        app.say_taken(*taken)
     root.mainloop()
+    other_copy.remember()

@@ -1,10 +1,10 @@
-# PatchSmith (v0.7.1)
+# PatchSmith (v0.7.2)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.7.1 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.1/PatchSmith-0.7.1-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.7.2 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.2/PatchSmith-0.7.2-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -22,7 +22,7 @@ Windows only. The interface is in English, Italian, Spanish, Brazilian Portugues
 
 ## Download and start
 
-1. Download [`PatchSmith-0.7.1-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.1/PatchSmith-0.7.1-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.7.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.2/PatchSmith-0.7.2-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
@@ -32,7 +32,9 @@ Windows only. The interface is in English, Italian, Spanish, Brazilian Portugues
 
 **Shared translation…** puts the translation of a game in one small file for whoever has the same game, or uses a file that someone gave you. The file has no game files and none of the game's original texts: PatchSmith recognizes them from a fingerprint, checks every translation before using it, and translates what the file doesn't have.
 
-**To update**, press **Update** when PatchSmith tells you that a newer version is out: it downloads the zip from this page, checks that it is the published one, closes and opens again updated. Your translations and settings stay, and if something goes wrong the version you have stays. (From 0.2.0 and 0.1.0, extract the new zip over the old folder: the result is the same.) To know about new versions, once a day PatchSmith asks GitHub for the number of the latest release, without sending anything about you or your games; nothing is downloaded until you press the button. **Don't check again** turns it off.
+**To update**, press **Update** when PatchSmith tells you that a newer version is out: it downloads the zip from this page, checks that it is the published one, closes and opens again updated. Your translations and settings stay, and if something goes wrong the version you have stays. (From 0.2.0 and 0.1.0, extract the new zip over the old folder: the result is the same.) If you extract a new version into another folder, at its first start it takes the translations and settings of the one you used before (if it doesn't find a version older than 0.7.2, extract the zip over the old folder). To know about new versions, once a day PatchSmith asks GitHub for the number of the latest release, without sending anything about you or your games; nothing is downloaded until you press the button. **Don't check again** turns it off.
+
+**To remove PatchSmith**, press **Restore originals** for each game you have translated, then delete PatchSmith's folder: the model it downloaded (several GB) and your translations are in there too. Windows has nothing to uninstall; only a small file saying where that folder was stays in `%LOCALAPPDATA%\PatchSmith` and, if you used the local translator, a small key that Ollama makes for itself in `%USERPROFILE%\.ollama`.
 
 From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `PatchSmith.pyw`, or `python -I smith.py gui`; `python -I smith.py -h` lists the command-line commands (for example `python -I smith.py auto "D:\Games\MyGame"`).
 
@@ -49,7 +51,7 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | GameMaker with the texts in its code (`data.win`) | **Supported** if the game is compiled for the virtual machine (VM): only the texts that surely appear on the screen are translated, with a backup of the file. The others stay in the original language, because the game may use them to work |
 | XNA / FNA / MonoGame with localized .NET resources | **Supported**: adds translated satellite assemblies. Tested on Rogue Legacy |
 | Godot 3 and 4 | **Supported** (4.0-4.8 and, **new**, 3.0-3.6), data pack in a `.pck` or inside the executable, without touching the game's files (`override.cfg` and a small script). With translation tables (**new**: also `.po` and `.mo` files) or without them: the texts are read from the game's scenes and scripts. Tested on You Know The Drill, Digseum (both Godot 4) |
-| Electron / NW.js / HTML5 | **Supported**: JSON data and menus. Tested on Sudoku Mansion |
+| Electron / NW.js / HTML5 | **Supported**: JSON data and menus, stories written in ink, Construct 2 and 3. Tested on Sudoku Mansion |
 | Web games packed in one archive (`app.asar`, `package.nw`, or inside the NW.js program) | **Supported (new)**: like the other web games and RPG Maker MV/MZ, without unpacking them. If the game checks its archive or its program is signed, PatchSmith says so and changes nothing |
 | Stories made with Twine | Not supported: the links between the passages are written inside the texts, and translating them would break them. PatchSmith says so and changes nothing |
 | Web games with encrypted files (e.g. GemShell) | **Translated while you play**, when the game has a readable `preload.js`. The encrypted file is never opened. Tested on Now That's a Big Dragon |
@@ -60,7 +62,7 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | Games with gettext catalogues (`.mo`, `.po`) | **Supported (new)**: PatchSmith adds a catalogue for the new language and also puts it in the place of the original one, with a backup |
 | Unity IL2CPP with its own text tables (JSON files inside the game's data, at least two languages) | **Supported**: translates them inside the game's data, without mods, also in 32-bit games. Tested on ForgeTax |
 | Unity IL2CPP (64-bit) without text tables | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |
-| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it |
+| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it. A game made with Unreal 5.6 or later may ignore the translation: PatchSmith tells you before starting |
 | Unreal Engine without `.locres` files | **Supported (new)**: PatchSmith reads the texts from the game's data and adds the translation in a new patch pak. Those that Unreal itself cannot translate stay in the original language |
 | Unity IL2CPP 32-bit without text tables, encrypted Unreal paks, GameMaker compiled with YYC without text files, RPG Maker 2000 and 2003, KiriKiri, Wolf | Detected, not supported yet |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |

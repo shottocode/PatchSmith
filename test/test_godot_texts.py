@@ -375,6 +375,112 @@ def check_flow(base):
           outcome["outcome"].code == "NOTHING_TO_DO" and not adapter_godot.manifest_present(folder))
 
 
+def key_hash(key, start=0x1000193):
+    for b in key.encode("utf-8"):
+        start = (start * 0x1000193 ^ (b if b < 128 else b - 256)) & 0xFFFFFFFF
+    return start
+
+
+def by_key(messages):
+    """An OptimizedTranslation with the keys in their real places (one bucket for each)."""
+    size = next(n for n in range(1, 9999) if len({key_hash(k) % n for k in messages}) == len(messages))
+    table, buckets, strings = [-1] * size, [], b""
+    for key, text in messages.items():
+        table[key_hash(key) % size] = len(buckets)
+        data = text.encode() + b"\0"
+        buckets += [1, 7, key_hash(key, 7), len(strings), len(data), len(data)]
+        strings += data
+    signed = [n - (1 << 32) if n >= 1 << 31 else n for n in buckets]
+    return {"hash_table": table, "bucket_table": signed, "strings": strings}
+
+
+MENU = {"PLAY": "Play now", "OPTIONS": "Options menu", "COINS": "You have %d coins", "NEXT_LAYER": "Next layer"}
+FRENCH = {"PLAY": "Jouer", "OPTIONS": "Menu des options", "COINS": "Vous avez %d pi\u00e8ces", "NEXT_LAYER": "Suivant"}
+STORY = ["The old keeper of lighthouse %s is waiting for you" % c * 2 for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"] + \
+        ["Bring the letter %s back to the harbour" % (a + b) for a in "ABCDEFG" for b in "ABCDEFG"]
+
+
+def check_small_table(base):
+    """A small table, often of a menu made by others, next to a story in scenes and scripts."""
+    def game(name, tables, story=STORY, add_on="addons/menu/", more=()):
+        files = {add_on + "menu.%s.translation" % c: godot.resource(
+            "OptimizedTranslation", dict(by_key(m), locale=c)) for c, m in tables.items()}
+        files["project.binary"] = godot.settings({"internationalization/locale/translations": [
+            "res://" + n for n in files]})
+        files["main.gd"] = ("extends Control\nfunc _ready():\n" + "".join(
+            '\t$Label.text = "%s"\n' % s for s in [*story, "NEXT_LAYER", "Play now"])).encode()
+        files.update(more)
+        return godot.write(os.path.join(base, name), {"game.exe": godot.executable(),
+                                                      "game.pck": godot.package(files, (4, 2, 2))})
+
+    def translated(folder, dest="it", **options):
+        path, _completed, outcome = automatic.analyze_and_translate(folder, "auto", dest, "fake", lines.append,
+                                                                    **options)
+        there = os.path.exists(os.path.join(folder, adapter_godot.DICTIONARY))
+        return path, outcome["outcome"], read_json(folder, adapter_godot.DICTIONARY) if there else {}
+
+    lines = []
+    folder = game("Small", {"en": MENU, "fr": FRENCH})
+    before = godot.fingerprints(folder)
+    path, e, data = translated(folder)
+    exact = data["exact"]
+    check("a small table and a story in the scripts: both are translated (%s, %d texts)" % (e.code, e.translated_items),
+          e.code == "OK" and e.translated_items == len(STORY) + len(MENU) and "as usual" in e.reason
+          and all(exact.get(t) == "[it] " + t for t in [*STORY, *MENU.values()]) and data["table_language"] == "en")
+    check("small table: its keys are not texts to translate", not set(MENU) & set(exact)
+          and "NEXT_LAYER" not in project.Project(path, lines.append).memory)
+    rule = next(r for r in data["templates"] if "coins" in r[0])
+    check("small table: what a script composes from it is known (%s)" % rule[1],
+          re.search(rule[0], "You have 5 coins") and rule[1] == "You have {0} coins"
+          and exact["[it] Play now"] == "[it] Play now")
+    check("small table: check after playing, nothing to say",
+          checks.check(path, log=lines.append, translator="fake", events=[]) == [])
+    os.remove(os.path.join(folder, adapter_godot.OVERRIDE))
+    automatic.reapply(folder, lines.append, test=True, outcome={})
+    check("small table: Reapply puts back the same translation",
+          read_json(folder, adapter_godot.DICTIONARY) == data and not adapter_godot.missing_files(folder))
+    automatic.restore(folder, lines.append, outcome={})
+    check("small table: Restore originals", godot.fingerprints(folder) == before)
+
+    _path, e, data = translated(folder, "fr")
+    check("a language that only the small table has is not an official translation (%s)" % e.code,
+          e.code == "OK" and data["exact"].get(STORY[0]) == "[fr] " + STORY[0]
+          and data["exact"].get("Play now") == "[fr] Play now")
+    _path, e, data = translated(game("Not English", {"de": FRENCH, "fr": FRENCH}))
+    check("a small table without the language of the story: the story is translated (%s)" % e.code,
+          e.code == "OK" and e.translated_items == len(STORY) + 1 and "table_language" not in data)
+
+    folder = game("Codes", {"en": dict(MENU, AMOUNT="%d", NAME="{name}", BOLD="[b]%s[/b]")})
+    _path, e, data = translated(folder)
+    check("a text of the table that is only a code (%s)" % e.code, e.code == "OK" and all(
+        re.search("[a-z]{3}", r[2]) for r in data["templates"]))
+    dialogues = {"dialogue/%s.json" % c: json.dumps({"t%d" % i: "%s %s" % (word, s) for i, s in enumerate(
+        STORY)}).encode() for c, word in (("en", "Sir,"), ("it", "Signore,"), ("fr", "Monsieur,"))}
+    folder = game("Dialogues", {"en": MENU, "it": FRENCH, "fr": FRENCH}, [], more=dialogues)
+    check("the menu in the tables and the dialogues in a file per language: the translation of the authors",
+          translated(folder)[1].code == "OFFICIAL")
+    _path, e, data = translated(folder, "de")
+    check("... and into another language only the original ones are translated (%s, %d texts)" % (
+        e.code, e.translated_items), e.code == "OK" and "[de] Sir, " + STORY[0] in data["exact"].values()
+        and not any("Signore" in t or "Monsieur" in t for t in data["exact"]))
+    japanese = {k: "\u3053\u3093\u306b\u3061\u306f " + str(i) for i, k in enumerate(STORY)}
+    folder = game("Placeholders", {"en": {k: k for k in STORY}, "ja": japanese}, [*japanese.values()])
+    _path, e, data = translated(folder)
+    check("the scenes have the texts of a table in another language: only the tables (%s)" % e.reason,
+          "keep the English" in e.reason and "exact" not in data)
+
+    # the tables of the whole game: as always
+    whole = {"KEY_%d" % i: "Sentence number %d of the whole game" % i for i in range(40)}
+    folder = game("Whole", {"en": dict(whole, **MENU), "fr": dict(whole, **FRENCH)})
+    check("a language of a table that is not so small is an official translation",
+          translated(folder, "fr")[1].code == "OFFICIAL")
+    folder = game("Keys", {"en": dict(whole, **MENU), "fr": dict(whole, **FRENCH)}, [*whole, *STORY[:30]])
+    _path, e, data = translated(folder)
+    check("tables of the whole game, their keys and some words in the scenes: only the tables (%s)" % e.reason,
+          e.code == "OK" and "keep the English" in e.reason and "exact" not in data
+          and len(data["texts"]) == len(whole) + len(MENU))
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -386,6 +492,7 @@ def main(base):
     check_templates()
     check_script()
     check_flow(base)
+    check_small_table(os.path.join(base, "small"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return 1 if failed else 0

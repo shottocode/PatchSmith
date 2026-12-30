@@ -3,10 +3,12 @@ RPG Maker MV/MZ and any game that keeps its texts in JSON).
 
 Fields are selected by "path schema", for example rooms[].rewards[].text.
 """
+import contextlib
 import copy
 import json
 import os
 import re
+import stat
 
 from .text import is_readable_text
 
@@ -121,7 +123,7 @@ def string_positions(text):
     return output
 
 
-def _at_path(data, path):
+def at_path(data, path):
     for step in path:
         data = data[step]
     return data
@@ -173,7 +175,7 @@ class JSONFile:
         for path, (start, end) in sorted(string_positions(without_comments(self._text)).items(),
                                                key=lambda x: x[1][0]):
             try:
-                before, after = _at_path(self.data, path), _at_path(data, path)
+                before, after = at_path(self.data, path), at_path(data, path)
             except (KeyError, IndexError, TypeError):
                 raise ValueError("structure changed in %s" % (path,)) from None
             if after == before:
@@ -285,6 +287,36 @@ def verify_structure(original, new, allowed, path=()):
     return problems[:20]
 
 
+def replace(temp_file, path):
+    """os.replace, also over a file marked as read-only (old copies of a game, some archives): Windows would refuse.
+    The new file is marked in the same way. For a file in use nothing changes: the error goes to the caller."""
+    try:
+        os.replace(temp_file, path)
+    except PermissionError:
+        with writable(path) as was_read_only:
+            if not was_read_only:
+                raise
+            os.replace(temp_file, path)
+
+
+@contextlib.contextmanager
+def writable(path):
+    """The file without its read-only mark, for as long as it is changed (True if it had it), and then again with it."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        mode = stat.S_IWRITE
+    if mode & stat.S_IWRITE:
+        yield False
+        return
+    os.chmod(path, mode | stat.S_IWRITE)
+    try:
+        yield True
+    finally:
+        with contextlib.suppress(OSError):
+            os.chmod(path, mode)
+
+
 def write_atomic(path, data_bytes):
     temp_file = path + TMP_SUFFIX
     try:
@@ -292,7 +324,7 @@ def write_atomic(path, data_bytes):
             f.write(data_bytes)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp_file, path)
+        replace(temp_file, path)
     except BaseException:  # no temporary file left next to the game's file
         if os.path.exists(temp_file):
             try:

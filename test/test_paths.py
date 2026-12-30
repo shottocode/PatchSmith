@@ -295,6 +295,73 @@ def web_path(app, root, base):
     return game
 
 
+class Fast(Translator):
+    """The local translator's Fast model."""
+    name, key = "local", "4b"
+
+
+class Quality(Translator):
+    name, key = "local", "12b"
+
+    def translate_lines(self, lines, origin, dest_lang, *_a, **_k):
+        return ["Ecco: " + pf.mock(r) for r in lines]
+
+
+def quality_path(app, root, base):
+    """A game translated with Fast, then "Analyze and translate" with Quality chosen: the button that redoes them."""
+    from patchsmith import corrections
+    game = os.path.join(base, "games", "Paper Boats")
+    fake_web_game.create(game)
+    folder, model = app.folder.get(), app.local_model.get()
+    app.folder.set(game)
+    app.local_model.set(gui.LOCAL_MODELS["4b"])
+    STATE["translator"] = Fast
+    real, real_estimate = corrections.create_translator, ollama.expected_seconds
+    corrections.create_translator = lambda name, model=None, log=print: Quality() if model == "12b" else Fast()
+    ollama.expected_seconds = lambda *_a, **_k: 240
+    try:
+        n = len(WINDOWS)
+        app._translate()
+        wait_for(app, root)
+        first = latest("Translation installed", n)
+        app.local_model.set(gui.LOCAL_MODELS["12b"])
+        STATE["translator"] = Quality
+        ANSWERS["Translation installed"] = ["quality"]
+        n = len(WINDOWS)
+        app._translate()
+        wait_for(app, root)
+        second = latest("Translation installed", n)
+        wait_for(app, root)
+        third = latest("Translations redone", n)
+        with open(os.path.join(game, *fake_web_game.TEXTS_FILE.split("/")), encoding="utf-8") as f:
+            text = f.read()
+        ANSWERS.pop("Translation installed", None)
+        n = len(WINDOWS)
+        app._translate()
+        wait_for(app, root)
+        fourth = latest("Translation installed", n)
+        asked, install, present = [], app._install_local, ollama.model_present
+        app._install_local, ollama.model_present = lambda then=None, only=None: asked.append((only, then)), \
+            lambda key=None: key != "12b"
+        try:
+            app._action("quality", None)
+        finally:
+            app._install_local, ollama.model_present = install, present
+        check("Quality chosen but never downloaded: it is installed first, then the texts are redone",
+              [(only, callable(then)) for only, then in asked] == [("12b", True)])
+        check("Fast, then Quality chosen: the final dialog offers to redo those texts (with the time), it does, and "
+              "then does not offer it again (%s)" % [[b for b in buttons(x) if b] for x in (first, second, fourth)],
+              first[1] and "quality" not in buttons(first) and "quality" in buttons(second)
+              and "translated with the Fast model" in second[2] and third[1] and text.count("Ecco: ") > 10
+              and fourth[1] and "quality" not in buttons(fourth))
+    finally:
+        corrections.create_translator, ollama.expected_seconds = real, real_estimate
+        STATE["translator"] = Translator
+        ANSWERS.pop("Translation installed", None)
+        app.local_model.set(model)
+        app.folder.set(folder)
+
+
 # --- 2. game open, translator paused or blocked, local one not installed, texts left untranslated -------------
 
 def unexpected_path(app, root, base):
@@ -659,6 +726,7 @@ def main(base):
         web_path(app, root, base)
         unexpected_path(app, root, base)
         gamemaker_path(app, root, base)
+        quality_path(app, root, base)  # (its short texts enter the shared memory: after the others)
         game, name, path = unity_path(app, root, base)
         root.destroy()  # PatchSmith closed, the player plays; then it is reopened
         root, app = open_window()

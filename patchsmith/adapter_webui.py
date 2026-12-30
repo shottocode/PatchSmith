@@ -10,6 +10,9 @@ code:
      texts (text nodes, title/placeholder/aria-label/alt, text drawn on canvas) that exactly
      match a dictionary entry.
 A string extracted by mistake does no harm: it is replaced only if it appears on screen.
+
+The dictionary also has the texts of the stories written in ink that are inside the JavaScript (see adapter_ink.py) and
+those of a Construct game: its data.json (names the game looks up, never changed) and its events (scripts/c3runtime.js).
 """
 import collections
 import html as html_lib
@@ -19,6 +22,7 @@ import re
 import shutil
 import subprocess
 
+from . import adapter_ink
 from .adapter_webjson import MARKER
 from .text import _CJK, is_readable_text
 
@@ -28,6 +32,7 @@ SCRIPT_NAME = "patchsmith-traduzione.js"
 TAG = '<script src="%s" data-patchsmith="1"></script>' % SCRIPT_NAME
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__"}
 MAX_SIZE = 10 * 1024 * 1024
+MAX_BUNDLE = 300 * 1024 * 1024  # read only to take out the pictures and the sounds written inside
 MAX_REGEX = 400  # beyond this length a "regex" is almost certainly a misread division
 
 _WORDS_BEFORE_REGEX = {"return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await",
@@ -339,7 +344,7 @@ def encode_html(text, encoding):
     return (b"\xef\xbb\xbf" + data) if bom else data
 
 
-def _web_files(root):
+def web_files(root):
     for folder, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d.lower() not in EXCLUDED_FOLDERS)
         for f in sorted(files):
@@ -351,37 +356,213 @@ def _web_files(root):
                 yield os.path.join(folder, f)
 
 
-def extract_texts(root, log=None):
-    """Ordered list, without duplicates, of the interface texts found in the .js/.html files of the root. With 'log':
-    the files skipped because they are too large (over MAX_SIZE)."""
-    found, large = {}, []
-    for path in _web_files(root):
+_BASE64 = re.compile(rb"[A-Za-z0-9+/]{1000,}={0,2}")
+
+
+def read(path):
+    """The bytes of a web file, or None if it is too large. Over MAX_SIZE, without the pictures, sounds and fonts
+    written inside it as base64: they are almost all the weight of the large ones."""
+    size = os.path.getsize(path)
+    if size > MAX_BUNDLE:
+        return None
+    with open(path, "rb") as f:
+        data = f.read()
+    if size > MAX_SIZE:
+        data = _BASE64.sub(b"", data)
+    return data if len(data) <= MAX_SIZE else None
+
+
+def source(data):
+    """The text of a JavaScript file, with the line ends that JavaScript itself reads in a string: only "\\n"."""
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+# --- the texts of a Construct game (2 and 3) ---
+# data.json is {"project": [name, first layout, plugins, object types, families, layouts, event sheets, sounds...]}.
+# An object placed in a layout is [[x, y, z, width, height...], type, number, variables, behaviors, properties, ...]:
+# the properties of the objects that show a text (Text, Sprite Font, Text Input) start with it, those of a button have
+# it after a number. Everything else is names. The texts written by the events are in scripts/c3runtime.js, in a list of
+# functions, after the code of the engine (whose messages the player never sees); in the older exports, in the event
+# sheets of data.json ([2, "text"]).
+_EVENTS = re.compile(r"self\.C3_ExpressionFuncs\s*=\s*\[")
+_ENGINE_FILES = {"scripts/" + n for n in (
+    "main.js", "c3main.js", "dispatchworker.js", "jobworker.js", "offlineclient.js", "supportcheck.js",
+    "modernjscheck.js", "register-sw.js", "objreftable.js", "proptable.js")} | {
+        "workermain.js", "sw.js", "offlineclient.js", "register-sw.js", "c2runtime.js", "data.js"}
+
+
+def _construct_project(root):
+    """The project data of a Construct game with this root, or None."""
+    from .scan import engine_data
+    for name in ("data.json", "data.js"):  # (.js: JSON all the same, in the exports of Construct 2)
         try:
-            size = os.path.getsize(path)
-            if size > MAX_SIZE:
-                large.append("%s (%d MB)" % (os.path.relpath(path, root).replace(os.sep, "/"),
-                                              size // (1024 * 1024)))
-                continue
-            if path.lower().endswith((".html", ".htm")):
+            with open(os.path.join(root, name), encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if engine_data(data) == "Construct":
+            return data["project"]
+    return None
+
+
+def _number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _sentence(text):
+    """True for a text that cannot be a name of the project: at least three words, or two with a final mark."""
+    words = len(text.split())
+    return is_ui_text(text) and (words >= 3 or words == 2 and text.rstrip()[-1:] in ".!?\u2026")
+
+
+def _picture_font(properties):
+    """True for the properties of a Sprite Font: they have all the characters of the picture it draws them from."""
+    return any(isinstance(x, str) and len(x) >= 20 and len(set(x)) > 0.9 * len(x) for x in properties[1:6])
+
+
+def construct_texts(project, pictures=None):
+    """The texts of the project data of a Construct game, in the order of the game. pictures: list that receives those
+    drawn with the pictures of the letters, which the script in the page never sees."""
+    names, found = set(), []  # names: of the objects, their animations and behaviors, layouts, event sheets, sounds
+
+    def name(node, depth):
+        if isinstance(node, list) and node:
+            if isinstance(node[0], str):
+                names.add(node[0])
+            for x in node if depth else ():
+                name(x, depth - 1)
+
+    def visit(node, events):
+        if isinstance(node, str):
+            if node not in names and _sentence(node):  # a variable, or a text of the events
+                found.append(node)
+            return
+        if not isinstance(node, list):
+            return
+        if events and len(node) == 2 and node[0] == 2 and isinstance(node[1], str):
+            if node[1] not in names and is_ui_text(node[1]):
+                found.append(node[1])
+            return
+        properties = node[5] if not events and len(node) > 5 and isinstance(node[0], list) and len(node[0]) > 4 and \
+            all(map(_number, node[0][:5])) else None
+        if isinstance(properties, list) and properties:
+            strings = [isinstance(x, str) for x in properties[:3]] + [False]
+            shown = properties[:strings.index(False)] if strings[0] else \
+                properties[1:3] if _number(properties[0]) and strings[1:3] == [True, True] else []
+            shown = [t for t in shown if is_shown_text(t)]
+            if not _picture_font(properties):
+                found.extend(shown)
+            elif pictures is not None:
+                pictures.extend(shown)
+            node = node[1:5] + node[6:]
+        elif not events and len(node) > 1 and isinstance(node[0], str) and _number(node[1]):
+            node = node[1:]  # a layout or a layer, with its name
+        for x in node:
+            visit(x, events)
+
+    for n, part in enumerate(project):
+        name(part, 9 if n == 3 else 1)
+    parts = [p if isinstance(p, list) else [] for p in project[5:7]]
+    visit(parts[0], False)
+    if len(parts) > 1:
+        visit(parts[1], True)
+    return found
+
+
+# --- the texts a game draws one line at a time ---
+# Phaser, PixiJS and Construct draw each line of a text by itself: the script in the page, which knows whole texts,
+# finds only those of one line. Phaser and PixiJS wrap a long one only where the game asks for it.
+_DRAWING = re.compile(r"\b(?:add|make)\.(?:text|bitmapText|dynamicBitmapText|rexBBCodeText)\("
+                      r"|\bnew\s+(?:PIXI|Phaser\.GameObjects)\.(?:Text|BitmapText|HTMLText)\(")
+_WRAPPING = re.compile(r"\bwordWrap\s*:\s*(?:\{|true\b|!0)|\.(?:setWordWrapWidth|setMaxWidth)\(\s*\d")
+_LIBRARY = re.compile(r"(?:^|/)(?:phaser|pixi)[\w.-]*\.js$", re.I)
+_ENDED = re.compile(r"[.!?\u2026]['\"\u201d\u2019)*]*$")
+# the messages of the libraries inside the game's code
+_LIBRARY_WORDS = re.compile(
+    r"\w[._#(:]\w|[`{}<>=]|\b(?:webgl|texture|shader|canvas|browser|functions?|methods?|class|parameters?|arguments?|"
+    r"constructor|constructing|deprecated|documentation|polyfill|modules?|promises?|undefined|null|api|gpu|library|"
+    r"properties|property|callback|json|javascript|runtime|event|instance)\b", re.I)
+LONG_TEXT, LONG_TEXTS = 50, 3  # characters, and how many of these texts before saying it
+
+
+def _long(text):
+    """True for a sentence of the game that is almost certainly drawn on more than one line, if the game wraps it."""
+    return ("\n" in text.strip() or len(text) > LONG_TEXT) and bool(_ENDED.search(text.strip())) and \
+        not _LIBRARY_WORDS.search(text)
+
+
+def _drawn_by_lines(texts, wrapped):
+    """True if enough of these long texts are drawn line by line; not wrapped: only those that the author divided."""
+    return sum(wrapped or "\n" in t.strip() for t in texts) >= LONG_TEXTS
+
+
+def extract_texts(root, log=None, report=None):
+    """Ordered list, without duplicates, of the interface texts found in the .js/.html files of the root. With 'log':
+    the files skipped because they are too large. report: dictionary that receives what the script in the page cannot
+    translate: "large" (the files not read), "drawn" (True if the game draws long sentences line by line) and "letters"
+    (the texts drawn with the pictures of the letters)."""
+    found, large, long, letters, drawing, wrapping = {}, [], set(), [], False, False
+    construct = _construct_project(root)
+    for path in web_files(root):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if construct and rel.lower() in _ENGINE_FILES:
+            continue
+        try:
+            is_page = path.lower().endswith((".html", ".htm"))
+            if is_page:
                 # the html must be read from the original: our tag must not end up among the texts
                 original = path + BACKUP_SUFFIX
-                with open(original if os.path.exists(original) else path, "rb") as f:
-                    content, _ = decode_html(f.read())
+                data = read(original if os.path.exists(original) else path)
+                if data is None:
+                    large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
+                    continue
+                content, _ = decode_html(data)
                 content = re.sub(r"<(script|style)\b.*?</\1\s*>", " ", content, flags=re.S | re.I)
                 content = re.sub(r"<!--.*?-->", " ", content, flags=re.S)
                 # visible text and attributes: single words too (PLAY, OK)
                 raw_texts = [(html_lib.unescape(g), True) for g in _HTML_TEXT.findall(content)]
                 raw_texts += [(html_lib.unescape(a or b), True) for a, b in _HTML_ATTR.findall(content)]
             else:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    content = f.read()
-                raw_texts = [(_decode(s), ui) for s, ui in js_literals(content, context=True)
-                          if 1 <= len(s) <= 600]
+                data = read(path)
+                if data is None:
+                    large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
+                    continue
+                content, raw_texts = source(data), []
+                if not _LIBRARY.search(rel):
+                    drawing = drawing or bool(_DRAWING.search(content))
+                    wrapping = wrapping or bool(_WRAPPING.search(content))
+                if construct:
+                    events = _EVENTS.search(content)
+                    content = content[events.start():] if events else content
+                ink = adapter_ink.written_in(content)
+                if ink:
+                    stories, content = adapter_ink.stories(content, _string_end, _decode)
+                    for story in stories:
+                        for _, t in adapter_ink.texts(story, whole=True):
+                            found.setdefault(normalize(t), None)
+                            if _long(t):
+                                long.add(t)
+                        raw_texts += [(t, False) for t in adapter_ink.other_texts(story)]
+                for s, ui in js_literals(content, context=True):
+                    if not 1 <= len(s) <= 600:
+                        continue
+                    s = _decode(s)
+                    # ("^" before a text: a story that could not be read as a whole)
+                    raw_texts.append((s[1:], True) if ink and s[:1] == "^" else (s, ui))
         except OSError:
             continue
         for g, is_shown in raw_texts:
             if is_shown_text(g) if is_shown else is_ui_text(g):
                 found.setdefault(normalize(g), None)
+                if not is_page and not _LIBRARY.search(rel) and _long(g):
+                    long.add(g)
+    for g in construct_texts(construct, letters) if construct else ():
+        found.setdefault(normalize(g), None)
+        if _long(g):
+            long.add(g)
+    if report is not None:
+        report.update(large=large, letters=letters if len(set(letters)) > 1 else [],
+                      drawn=(drawing or construct is not None) and _drawn_by_lines(long, construct or wrapping))
     if log and large:
         log("  ! %d web game files too large, not read for the menus (over %d MB): %s" % (
             len(large), MAX_SIZE // (1024 * 1024), ", ".join(large[:3])))
@@ -390,13 +571,20 @@ def extract_texts(root, log=None):
 
 # --- writing --------------------------------------------------------------------------------
 
-def generate_script(dictionary):
+def generate_script(dictionary, construct=False):
+    """The script with the dictionary. construct: for a game made with Construct (see injector.js)."""
     template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "injector.js")
     with open(template_path, encoding="utf-8") as f:
         model = f.read()
     entries = {normalize(k): v for k, v in dictionary.items() if v and normalize(k) != v}
     # ensure_ascii: the dictionary becomes a safe JavaScript literal (no raw U+2028)
+    if construct:
+        model = model.replace("/*__CONSTRUCT__*/false", "true")
     return model.replace("/*__DICTIONARY__*/{}", json.dumps(entries, ensure_ascii=True, sort_keys=True))
+
+
+def made_with_construct(root):
+    return _construct_project(root) is not None
 
 
 def _mask(html):

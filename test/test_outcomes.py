@@ -7,9 +7,11 @@ all in the test folder.
 """
 import base64
 import contextlib
+import errno
 import io
 import json
 import os
+import stat
 import sys
 import time
 import tokenize
@@ -168,6 +170,79 @@ def test_web(base):
               in outcome.remaining_text(e) and "- " in outcome.remaining_text(e))
     automatic.restore(game, silent)
     return game
+
+
+def test_blocked_files(base):
+    """Files of the game marked as read-only (written anyway, and marked again), in use or without space: which ones,
+    why and what to do, and nothing counted as "texts to translate"."""
+    game = os.path.join(base, "web-blocked", "Lantern Keeper")
+    fake_web_game.create(game)
+    every = [os.path.join(r, f) for r, _, names in os.walk(game) for f in names]
+
+    def contents():
+        return {p: open(p, "rb").read() for p in (os.path.join(r, f) for r, _, n in os.walk(game) for f in n)}
+
+    before = contents()
+    for p in every:
+        os.chmod(p, stat.S_IREAD)
+    path, completed, d = automatic.analyze_and_translate(game, "auto", "it", "fake", silent)
+    e = outcome_of(d)
+    with open(path, encoding="utf-8") as f:
+        written = [os.path.join(game, *v["path"].split("/")) for v in json.load(f)["file"]]
+    check("read-only files: translated all the same, and still read-only",
+          completed and e.code == "OK" and e.translated_items > 10 and written
+          and all(not os.stat(p).st_mode & stat.S_IWRITE for p in every if os.path.exists(p)))
+    d = {}
+    restored = automatic.restore(game, silent, outcome=d)
+    check("read-only files: Restore originals puts back the same files, still read-only",
+          restored and outcome_of(d).code == "OK" and contents() == before
+          and all(not os.stat(p).st_mode & stat.S_IWRITE for p in every))
+    for p in every:
+        os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+
+    in_use = [open(p, "rb") for p in written]  # (Windows does not replace a file that a program keeps open)
+    try:
+        d = {}
+        done = automatic.reapply(game, silent, test=True, outcome=d)
+    finally:
+        for f in in_use:
+            f.close()
+    e = outcome_of(d)
+    f = outcome.window(e, "reapply")
+    check("every file in use: PERMISSIONS, with the file and 'Reapply', no text counted as to translate",
+          not done and e.code == "PERMISSIONS" and not e.written and e.remaining == 0
+          and os.path.basename(written[0]) in f["text"] and ("Reapply", "reapply") in f["buttons"]
+          and "antivirus" in f["text"] and all(contents()[p] == before[p] for p in every))
+
+    if len(written) > 1:
+        with open(written[0], "rb"):
+            d = {}
+            done = automatic.reapply(game, silent, test=True, outcome=d)
+        e = outcome_of(d)
+        f = outcome.window(e, "reapply")
+        check("one file in use: PARTIAL, only that one named, nothing left to translate",
+              not done and e.code == "PARTIAL" and e.written and e.remaining == 0 and e.translated_items > 0
+              and os.path.basename(written[0]) in f["text"] and "left untranslated" not in f["text"]
+              and ("Reapply", "reapply") in f["buttons"])
+        automatic.restore(game, silent)
+
+    def full(*_a):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    real, project.adapter_webjson.write_atomic = project.adapter_webjson.write_atomic, full
+    try:
+        d = {}
+        automatic.reapply(game, silent, test=True, outcome=d)
+    finally:
+        project.adapter_webjson.write_atomic = real
+    e = outcome_of(d)
+    text = outcome.window(e, "reapply")["text"] if e else ""
+    check("disk full: it says so, not to close the game", e and e.code == "PERMISSIONS" and "disk is full" in text
+          and "Free up some space" in text and "antivirus" not in text)
+    d = {}
+    check("then Reapply writes everything", automatic.reapply(game, silent, test=True, outcome=d)
+          and outcome_of(d).code == "OK")
+    automatic.restore(game, silent)
 
 
 def test_google_blocked(base, game):
@@ -719,6 +794,7 @@ def main(base):
         os.environ.pop(v, None)
     report.desktop_folder = lambda: os.path.join(base, "Desktop")  # never the real Desktop
     game = test_web(base)
+    test_blocked_files(base)
     test_google_blocked(base, game)
     test_gamemaker_open(base)
     test_anticheat(base)

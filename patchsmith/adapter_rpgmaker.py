@@ -865,7 +865,8 @@ def _shortened(rows, limit, width, ruler):
 
 # --- what is learned from the whole game (once, when preparing the translation) --------------------------------------
 
-Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts plugins")
+Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts plugins in_code",
+                                  defaults=(0,))
 
 
 def analyse(folder, root, version, old=None):
@@ -873,7 +874,8 @@ def analyse(folder, root, version, old=None):
     settings: widths of the messages, font, names to leave as they are... (kept in the game profile);
     files: [(path from 'folder', number of texts)] of the files with something to translate;
     unreadable: [(path, reason)]; kept: the names left in the original because the game looks them up;
-    fonts: what is known of the font, for the log; plugins: how many texts are shown by the plugins.
+    fonts: what is known of the font, for the log; plugins: how many texts are shown by the plugins; in_code: how
+    many sentences are written in the scripts (XP, VX and VX Ace), which stay as they are.
     old: the settings of the previous time: the way the lines are joined must not change, or the translations already
     made (saved by text) would no longer be found."""
     paths = data_files(root)
@@ -1034,6 +1036,41 @@ def _message_plugins(plugins):
             m = re.search(r'"MessageRows:num":\s*"(\d+)"', value)
             output["message_rows"] = number(m.group(1), 1, 20) if m else None
     return {k: v for k, v in output.items() if v is not None}
+
+
+_NOT_GAME_TEXTS = re.compile(r"read.?me|licen[sc]e|credits|changelog|requirements|copying|notice", re.I)
+_FULL_STOP = re.compile("[.!?\u2026:\u3002\uff01\uff1f]")
+ENOUGH_LEFT = 20  # sentences that stay in the original language, to tell the player
+
+
+def is_sentence(text):
+    """True for a line that looks like something to read: at least four words with a full stop, or ideograms."""
+    return bool(text.count(" ") >= 3 and _FULL_STOP.search(text) and _has_words(text) or
+                ideographic(text) and len(text) > 5)
+
+
+def external_texts(root, known=()):
+    """How many sentences there are in the .csv, .tsv and .txt files that only a plugin of the game reads: those that
+    the plugins, or their parameters, name (in the data folder, without the extension too). known: the paths of those
+    that are translated."""
+    code, sentences = None, set()
+    known = {os.path.normcase(os.path.abspath(p)) for p in known}
+    for at, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in (
+            "js", "node_modules", "locales", "img", "audio", "movies", "fonts", "icon", "save", "swiftshader"))
+        for name in files:
+            path = os.path.join(at, name)
+            if not name.lower().endswith((".csv", ".tsv", ".txt")) or _NOT_GAME_TEXTS.search(name) or \
+                    os.path.normcase(os.path.abspath(path)) in known or os.path.getsize(path) > 20_000_000:
+                continue
+            code = "\n".join(_plugin_code(root)).lower() if code is None else code
+            name = name.lower()
+            if name not in code and not (os.path.basename(at).lower() == "data" and re.search(
+                    r"[\"'`/\\]%s\\*[\"'`]" % re.escape(name.rpartition(".")[0]), code)):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                sentences.update(line for line in f.read().split("\n") if is_sentence(line))
+    return len(sentences)
 
 
 def _plugins(root):

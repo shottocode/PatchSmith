@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import adapter_csv, adapter_gamemaker, adapter_webjson, interruption
+from . import adapter_csv, adapter_gamemaker, adapter_ink, adapter_webjson, interruption, web_names
 from .text import is_readable_text
 
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader",
@@ -46,7 +46,11 @@ def engine_data(data):
 def _json_candidate(rel, data):
     """The candidate of a JSON file: readable texts by the generic rules and, if the file is a {key: text}
     dictionary (with sections too), also by the rules of localization files (where a single word is a text: 'wood',
-    'OK')."""
+    'OK'). A story written in ink has its own rules (see adapter_ink)."""
+    if adapter_ink.is_story(data):
+        texts = adapter_ink.texts(data)
+        return {"path": rel, "ink": True, "readable_strings": len(texts), "chars": sum(len(t) for _, t in texts),
+                "stats": {}}
     stat = adapter_webjson.schema_stats(data)
     include, _ = adapter_webjson.suggest_schemas(stat)
     c = {"path": rel, "readable_strings": sum(stat[s]["readable"] for s in include),
@@ -96,15 +100,16 @@ def _mark_localization(candidates):
             c["readable_strings"], c["chars"] = c["localization_texts"]
 
 
-def scan_folder(folder, log=print, engine_files=None):
+def scan_folder(folder, log=print, engine_files=None, names=None):
     """Returns (candidates, others).
 
     candidates: [{"path": rel, "readable_strings": n, "chars": c, "stats": {...}}], plus
     "localization" for {key: text} files and "format": "csv" for tables with one column per language.
     The skipped files (too large, unreadable JSON, engine project data) go to the log with how many they are.
     engine_files: list that receives the paths of the engine project data files (see engine_data).
+    names: set that receives the names written in the JSON data (see web_names), except those of the language files.
     """
-    candidates, others, large, unreadable, engines = [], {}, [], [], {}
+    candidates, others, large, unreadable, engines, named = [], {}, [], [], {}, {}
     for path in _game_files(folder):
         interruption.check()
         rel = os.path.relpath(path, folder).replace(os.sep, "/")
@@ -126,6 +131,11 @@ def scan_folder(folder, log=print, engine_files=None):
                     engine_files.append(rel)
                 continue
             c = _json_candidate(rel, f.data)
+            if names is not None and not c.get("ink"):
+                original = adapter_gamemaker.read_original(path, adapter_webjson.JSONFile).data
+                named[rel] = web_names.in_data(original)
+                if c.get("table") and web_names.names_its_objects(original):
+                    c["table"], c["names_inside"] = False, True
             if c["readable_strings"] or c.get("localization_texts", [0])[0]:
                 candidates.append(c)
         elif extension in adapter_csv.EXTENSIONS:
@@ -139,6 +149,9 @@ def scan_folder(folder, log=print, engine_files=None):
         elif OTHER_FORMATS.get(extension):
             others.setdefault(OTHER_FORMATS[extension], []).append(rel)
     _mark_localization(candidates)
+    if names is not None:
+        names.update(*[found for rel, found in named.items()
+                       if not any(c["path"] == rel and c.get("localization") for c in candidates)])
     candidates = [c for c in candidates if c["readable_strings"]]
     candidates.sort(key=lambda c: -c["chars"])
     if large:
@@ -155,9 +168,9 @@ def scan_folder(folder, log=print, engine_files=None):
 
 def above_threshold(c):
     """True if the candidate has enough texts to enter the game profile. A CSV table with one column per language
-    always enters (it is surely a translation table: see adapter_csv.CSVFile.table); for localization files the
-    number of texts is enough (one-word labels are short)."""
-    if c.get("format") == "csv":
+    always enters (it is surely a translation table: see adapter_csv.CSVFile.table), and so does a story written in
+    ink; for localization files the number of texts is enough (one-word labels are short)."""
+    if c.get("format") == "csv" or c.get("ink"):
         return True
     if c.get("localization"):
         return c["readable_strings"] >= STRINGS_THRESHOLD
@@ -182,6 +195,9 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
         if c.get("format") == "csv":
             file.append({"path": c["path"], "format": "csv", "column": c["column"], "localization": True})
             continue
+        if c.get("ink"):
+            file.append({"path": c["path"], "format": "json", "ink": True, "include": ["root"], "exclude": []})
+            continue
         if c.get("localization"):
             file.append({"path": c["path"], "format": "json", "localization": True,
                          "include": c["localization_patterns"], "exclude": []})
@@ -192,6 +208,7 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
             "format": "json",
             "include": include,
             "exclude": exclude,
+            **({"names_inside": True} if c.get("names_inside") else {}),
         })
     if log and excluded:
         log("  %d files with little text not included (fewer than %d texts or %d characters): %s" % (

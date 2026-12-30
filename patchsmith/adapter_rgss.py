@@ -351,6 +351,22 @@ def vocab(source):
     return [v for v in output if times[v[0]] == 1]
 
 
+_BLOCK_COMMENT = re.compile(r"(?ms)^=begin\b.*?^=end\b")
+_STRING_OR_COMMENT = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|#[^\n]*")
+_FOR_DEVELOPERS = re.compile(r"\b(?:raise|print|puts|p|msgbox|msgbox_p|warn|fail)\b[ (]*$")
+
+
+def sentences(source):
+    """The sentences written in a script, which stay in the original language: not those of the comments, nor the
+    messages for the developers."""
+    source, output = _BLOCK_COMMENT.sub("", source), set()
+    for m in _STRING_OR_COMMENT.finditer(source):
+        text = m.group(1) or m.group(2) or ""
+        if rpg.is_sentence(text) and not _FOR_DEVELOPERS.search(source[max(0, m.start() - 20):m.start()]):
+            output.add(text)
+    return output
+
+
 def _unquoted(literal):
     """The text of a Ruby string, or None if it has something more than quotes and backslashes written with one."""
     body, double = literal[1:-1], literal[0] == '"'
@@ -590,7 +606,8 @@ def analyse(folder, root, version, old=None):
         settings["vocab_leave"] = sorted({u.text for u in scripts.units.values() if u.text.strip() in others})
         files.append((full, scripts))
     output, _plugins = rpg.counted(folder, files, settings)
-    return rpg.Analysis(settings, output, unreadable, kept, settings["font_name"] if font else None, 0)
+    in_code = len({s for source in code for s in sentences(source)})
+    return rpg.Analysis(settings, output, unreadable, kept, settings["font_name"] if font else None, 0, in_code)
 
 
 def _fitted(settings, version, root, folder, sources):

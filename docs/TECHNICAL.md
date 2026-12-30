@@ -23,7 +23,7 @@ Double-click **`PatchSmith.exe`** (or `PatchSmith.pyw`, or run `python -I smith.
 
 The window's icon (a hammer over a folder, the game's) is drawn by `patchsmith/icon.py`, with no downloaded files: `python -I patchsmith/icon.py` rebuilds the images in `patchsmith/icon/` (a PNG for every size and `PatchSmith.ico`) and `PatchSmith.exe`.
 
-1. **Browse…**: choose the game's folder (the one containing its executable). Or **Installed games…**: a small window with the games installed by the stores, in alphabetical order, each with its store, and a search field (it also finds the store and the state: "gog", "translated"); double click, Enter or **Choose** puts the game's folder in the field. The third column says which games are translated (**Translated**), which got new files after the translation (**Game updated**) and which lost it because the game put its files back or was installed again (**Translation lost**): in the last two cases press **Analyze and translate**. It is read from the results of the after-play check, without writing anything; the translated games that no store lists are there too ("Other folder"). The field can only be filled in these two ways: it cannot be typed into, so no wrong paths.
+1. **Browse…**: choose the game's folder (the one containing its executable). Or **Installed games…**: a small window with the games installed by the stores, in alphabetical order, each with its store, and a search field (it also finds the store and the state: "gog", "translated"); double click, Enter or **Choose** puts the game's folder in the field. The third column says which games are translated (**Translated**), which got new files after the translation (**Game updated**) and which lost it because the game put its files back or was installed again (**Translation lost**): in the last two cases press **Analyze and translate**. It is read from the results of the after-play check, without writing anything; the translated games that no store lists are there too ("Other folder"), and those uninstalled (their program is gone, only PatchSmith's files are left) are not. The field can only be filled in these two ways: it cannot be typed into, so no wrong paths.
    - The list (`patchsmith/gui_games.py`, `patchsmith/stores.py`) comes from what the stores write on the PC, read only and without network:
 
      | Store | Where it is read |
@@ -78,6 +78,7 @@ Only the program's files are replaced: profiles, translations, settings, logs, d
 | Partly translated | How many texts stayed untranslated and why; what PatchSmith already retried on its own (see "Discarded texts and translations to redo") and the corrections made by hand that the game cannot display | Show remaining, Fix translations (with the right list already chosen), Use/Install the local translator |
 | Translation interrupted | The translator stopped (for example Google paused after a block): the translations made so far stay | Use/Install the local translator, Show remaining |
 | The game is open | Nothing was touched, or the translations are ready but not written yet | Try again, Reapply |
+| Some files could not be written | Which files and why (in use by another program, protected, disk full): the translations are saved, only the writing is missing. A file marked as read-only is written all the same, and stays read-only | Reapply |
 | Game not supported yet | The reason in plain words (for example a 32-bit Unity IL2CPP game without text tables, tables without the source language, a binary catalog or a file checksum that cannot be removed) and that nothing was changed | Create report |
 | Official language | The game already has Italian: choose it in its menu | Translate anyway (where possible) |
 | Anti-cheat, translator not ready, locked files, wrong folder, nothing to do, already original | The reason and what to do | Install the local translator, Try again, Create report (where useful) |
@@ -97,6 +98,7 @@ Before "Analyze and translate", "Restore originals" and "Reapply" (offered by th
 | The From/To languages | Analyze and translate | Language not recognized, or From and To are the same: choose from the list. A code outside the list can be used | OK, or Continue anyway / Cancel |
 | The game folder is writable (a test file, removed right away) | always | Windows denies access: with the game in "Program Files" it explains how to move it (Steam: Move install folder) or to reopen PatchSmith as administrator; otherwise "Controlled folder access" or the antivirus. Nothing is touched | OK |
 | Free space: at least 500 MB on the game's disk (for a packed web game, room for a copy of its archive) and 100 MB on the one with PatchSmith's data | Analyze and translate, Reapply | With a full disk the operation would stop halfway | Cancel, Continue anyway |
+| An Unreal game that may ignore the translation (5.6 or later with IoStore) | Analyze and translate, the first time | The texts may stay in the original language; the game's files are not changed | Cancel, Continue anyway |
 | The chosen online translator is paused after a block | Analyze and translate | Until when, and that the local translator has no blocks | Use the local translator (or Install the local translator), Continue anyway (only the translations already saved), Cancel |
 | The same game is already translated in another folder (see below) | Analyze and translate, folder without translations | Which game it is and how many texts it has saved | Yes, reuse them; No, translate from scratch; Cancel |
 
@@ -279,7 +281,7 @@ Useful options:
 
 Messages talk about the interface's buttons; when there is a command to fix something (for example installing the local translator), the command line writes it under the error. The exit codes stay the usual ones: 0 done (also when the game already has the official language), 2 partly done, nothing to do or not possible, 1 error.
 
-**Where your data lives.** Profiles (`profiles/`), translation memories (`memory/`, with the machine translations, the texts with problems, the origin of the shared memory, the corrections to write into XUnity's cache, your glossaries, the shared translations you received and, in `memory/unreal/`, the texts found in the data of the Unreal games), settings (`settings.json`), translators' state (`services.json`), languages that were set (`languages/`, `configurations/`), copies of saves (`save-backups/`), logs of the operations done from the interface (`logs/`) and the result of the after-play check (`profiles/<game>.controllo.json`) live next to the program. With the environment variable `PATCHSMITH_DATA` they go into another folder; the program and the downloaded components (`components/`) stay where they are. The automatic tests use it so they never touch the real data. The Unity games' live translator is started by the game, which normally does not have the variable: it uses the data next to the program. Development versions before 0.1.0 used Italian names (`profili`, `memoria`, `registri`, `salvataggi`, `configurazioni`, `lingue`, `componenti`, `impostazioni.json`, `stato_servizi.json`): at startup PatchSmith moves them to the new names on its own, without copying or deleting anything (a folder in use stays where it is and is used until it can be moved), and a game translated earlier that asks for the profile with the old path finds it.
+**Where your data lives.** Profiles (`profiles/`), translation memories (`memory/`, with the machine translations, the texts with problems, the origin of the shared memory, the corrections to write into XUnity's cache, your glossaries, the shared translations you received and, in `memory/unreal/`, the texts found in the data of the Unreal games), settings (`settings.json`), translators' state (`services.json`), languages that were set (`languages/`, `configurations/`), copies of saves (`save-backups/`), logs of the operations done from the interface (`logs/`) and the result of the after-play check (`profiles/<game>.controllo.json`) live next to the program. With the environment variable `PATCHSMITH_DATA` they go into another folder; the program and the downloaded components (`components/`) stay where they are. The automatic tests use it so they never touch the real data. **A new version extracted into another folder** starts without data: at its first start it copies there the data of the copy used last, logs excluded, and says so in the window (`patchsmith/other_copy.py`). Nothing in the other folder changes. Each copy with translations notes its folder in `%LOCALAPPDATA%\PatchSmith\local-translator.json`; the versions before 0.7.2 are found through their local translator, whose folder is noted there too, or in the folders next to the new one whose name starts with "PatchSmith". The copy used last is the one whose profiles or translation memories were written last. The Unity games' live translator is started by the game, which normally does not have the variable: it uses the data next to the program. Development versions before 0.1.0 used Italian names (`profili`, `memoria`, `registri`, `salvataggi`, `configurazioni`, `lingue`, `componenti`, `impostazioni.json`, `stato_servizi.json`): at startup PatchSmith moves them to the new names on its own, without copying or deleting anything (a folder in use stays where it is and is used until it can be moved), and a game translated earlier that asks for the profile with the old path finds it.
 
 ## How it works
 
@@ -303,6 +305,14 @@ Messages talk about the interface's buttons; when there is a command to fix some
    While you play, the injector only replaces **displayed** texts that exactly match a dictionary entry: on-screen texts, tooltips, placeholders, the window title, text drawn on a canvas. A string extracted by mistake does no harm, because it never appears on screen.
 
    **One-word buttons** (`PLAY`, `OK`, `quit`) also enter the dictionary, when they are surely visible: the text and the visible attributes of the HTML and, in the JavaScript, the strings given to `textContent`, `innerText`, `title`…, drawn with `fillText` or `add.text`, or written as `label:` or `text:`. Code, CSS, camelCase names or names with an underscore, keys and fonts stay out.
+
+   **Names the game looks up** (`patchsmith/web_names.py`). A value of the JSON data that is also the key of an object, the value of a technical key (`id`, `type`…) or a string in the game's code stays in the original in the file: translated, the game would no longer find its room or its item. It goes into the dictionary (`keep` and `names` in the profile), and is translated where it is shown. The language files are not affected.
+
+   **Stories written in ink** (`patchsmith/adapter_ink.py`): `{"inkVersion": …, "root": […]}` in a `.json` file or inside the JavaScript. The lines and the choices are translated; tags, variables, comparisons and orders for the game stay as they are, and so does the name of who speaks. The `^` before each text never reaches the translator.
+
+   **Construct 2 and 3.** `data.json` is never changed: the texts of the objects and of the events go into the dictionary. The injector hides `OffscreenCanvas`, so the game runs in the page and not in a worker that the injector cannot reach.
+
+   **What stays in the original language** is said at the end (`auto.LEFT_IN`): a JavaScript file still over 10 MB without the pictures and sounds written inside it (`large`), the texts drawn with pictures of the letters, like Construct's Sprite Font (`letters`), and the long sentences of the games that draw them one line at a time, like those made with Phaser, PixiJS or Construct (`drawn`).
 4. **The game's language.** With "From" on automatic it is recognized from the extracted texts:
    - first from the script: kana → Japanese, hangul → Korean, ideograms → Chinese, then Cyrillic, Greek, Arabic and others;
    - for the Latin script, from the most frequent words (English, Italian, French, German, Spanish, Portuguese, Dutch, Polish, Turkish, Swedish; and, when their words are clearly more, Indonesian, Vietnamese, Danish, Norwegian, Finnish, Czech, Hungarian, Romanian).
@@ -315,6 +325,7 @@ Messages talk about the interface's buttons; when there is a command to fix some
 6. **Translation memory.** The file `memory/<game>.it.json` contains `{"original": "translation"}`. It can be edited by hand, and sentences already translated are not sent again. Next to it there are:
    - `<game>.it.automatiche.json`: the translations as PatchSmith wrote them. A memory entry different from this one is your correction, and PatchSmith never touches it; an entry missing here (translated by a version that did not keep this file) counts as automatic;
    - `<game>.it.problemi.json`: the texts with a problem, with the reason (see "Discarded texts and translations to redo"), also labels too long for their room;
+   - `<game>.it.fast.json`: the texts translated by the local translator's Fast model. When "Analyze and translate" is pressed with Quality chosen, the final dialog says how many there are and in how long Quality can redo them (**Redo with Quality**); the ones you corrected are not among them. The translations of versions before 0.7.2 are not noted;
    - `<game>.it.da_scrivere.json` (Unity only): the XUnity cache lines to change with the corrections made in "Fix translations", until the game is closed;
    - `<game>.unity/font.json` (Unity Localization): the letters the game's fonts can draw, until the game's files change. The letters the game said it lacks are kept in the profile instead (`"missing_chars"`): removing them from there, PatchSmith writes them again;
    - `<game>.it.glossary.json`: the terms of your glossary (see "The glossary");
@@ -352,6 +363,8 @@ The menu injector also recognizes entries of 1–2 characters.
 - keeps the verified backup of the original and puts it back with "Restore originals".
 
 Each bundle's language is recognized even when the name lacks the code in parentheses: from the content (the language code written in the tables, for example `localization-string-tables-english_assets_all.bundle`, `localization_en_assets_all.bundle` or `chinese(simplified)`) and, if the bundle cannot be read, from the language's name. The asset tables (images and sounds) are not touched. If the source language has several bundles, they are all translated. Without tables in the source language PatchSmith says so, with the languages the game has: choosing one of them in "From:" and retrying translates that one.
+
+With fewer than 300 texts the tables may be only a part of the game (its menu, for example): the tables are translated, and BepInEx and XUnity are installed for the rest. If they cannot start in the game, and its files clearly have more texts than the tables, the outcome is "Translation partially installed" and says so.
 
 **Checksum (CRC).** Some games write in their catalog (`StreamingAssets/aa/catalog.json`) the checksum of each bundle and refuse a changed bundle. Then PatchSmith, before rewriting the bundle, sets to 0 the checksum **of that bundle only** in the catalog: the file keeps the same length and the rest is identical. The catalog has its backup like the other files: "Restore originals" puts it back, and if the game puts it back on its own (update, Steam file verification) the after-play check reapplies the translation. PatchSmith changes nothing and explains why when:
 - the catalog is binary (`catalog.bin`, in the most recent Unity games) and the bundle's record cannot be found with certainty. Usually it is found: each bundle has a record with checksum, name, CRC and size, and only the CRC's 4 bytes are zeroed;
@@ -449,13 +462,15 @@ For Unreal games (UE4, classic `.pak` archives) PatchSmith **does not change the
 
 - **Texts:** it reads the game's `.pak` files read-only and finds the `.locres` localization files of the original language. The language comes from the `.locmeta` file (even if it is in another pak), for example `DDS/Content/Localization/Game/en/Game.locres`. Small paks "mounted" in a deeper folder also count (in Remnant `pakchunk1` starts from `Remnant/Content/`): the patch pak always uses full paths.
 - **Regional languages:** if the `.locmeta` says `en` and the paks only have `en-US` and `en-GB`, PatchSmith translates `en-US` (then `en-GB`, then the others; the same for the other languages: `fr-FR` before `fr-CA`). The other regions with the same keys get the same translation, because which one the game loads depends on the PC; a region with different keys stays as it is. If the native language is not in the paks at all, the English `.locres` is translated.
+- **Which language is replaced:** the one chosen in "From", if the game has it. With "Detect automatically", in a game whose native language is not English: English, if its `.locres` have at least 90% of the native texts (and are not mostly a copy of them), otherwise the native language. Unreal starts a game in English when it does not have the language of the PC. The final dialog names the language to select; the choice is kept in the profile (`replaced_language`) and in `patchsmith-unreal.json` (`culture`).
 - **Translation:** it translates the sentences with the chosen translator, protecting:
   - placeholders such as `{count}`;
   - style tags such as `<Bold>…</>`;
   - separators such as `;-;`.
 - **Fonts:** the letters the game's official translations in Latin-script languages use, the font can draw; if they use accented ones, the font has all the common accented letters (also `ì` and `ò`). A character that no language of the game uses becomes the closest one (`—` → `-`); if that is not possible (for example `★`) the sentence stays in the original, goes into the "Not written to the game" list and at the next translation PatchSmith redoes it without it. Without official translations with accented letters there is no limit. On Dungeon Defenders: Awakened (French, German, Spanish, Portuguese) nothing changes.
 - **Patch pak:** it writes a new pak, `Content/Paks/zz_Patchsmith_<language>_999_P.pak`, with the translated `.locres` files **at the same path** as the originals. The `_P` suffix and the high number make Unreal load it with a higher priority than all the others, official patches included. So the game shows the translation instead of the English.
-  - **In the game the original language must stay selected**, usually English.
+  - Like Unreal, PatchSmith gives the patches (`_P`) precedence over the other paks, and orders them by number: `_10_P` wins over `_2_P`.
+  - **In the game the language that was replaced must be selected**, usually English.
 - **Checks:**
   - the translated `.locres` is read back and must have keys and header identical to the original;
   - the written pak is read back and must contain exactly the expected files.
@@ -465,12 +480,14 @@ For Unreal games (UE4, classic `.pak` archives) PatchSmith **does not change the
   - reads the assets of the paks and of the IoStore containers, never changing them, and collects namespace, key and source text from the widgets, the data tables, the string tables and the code of the Blueprints (`unreal_assets.py`, `unreal_iostore.py`);
   - puts in the patch pak a `.locres` with the translations and the `.locmeta` that the game lacks (`unreal_texts.py`). The language to keep in the game stays the original one.
   - Left in the original language: the texts without a key or fixed by the developer (Unreal never looks them up; PatchSmith counts them), the names of the enumerations (a Blueprint can compare them), what looks like an identifier or a note of the developers, the texts of the engine, those written in the game's program (`.exe`).
-  - Refused with the reason: a game that keeps its texts as plain strings in a format of its own (The Devil in Me), one whose settings leave no folder for the translations, one with almost no texts, encrypted containers.
+  - If the only folder in the game's settings already has a `.locres` with a few texts, the patch pak has the same file with its entries (and their hashes) plus the texts of the assets. If the other texts cannot be translated, or some archives cannot be read, the outcome is "partially installed", with the reason.
+  - Refused with the reason: a game that keeps its texts as plain strings in a format of its own (The Devil in Me), one without `.locres` whose settings leave no folder for the translations, one with almost no texts, encrypted containers.
   - On a big game the reading takes from a few seconds to some minutes; it shows the progress and can be stopped. What was found is saved in `memory/unreal/` and used again as long as the archives of the game stay the same (their sizes and indexes are compared).
   - If the `.locres` files exist but outside the archives, or some archives cannot be read, PatchSmith says so. An unreadable pak is skipped, without stopping the search in the others.
 - **Updates:** `status` reports whether the game was updated. In that case press "Analyze and translate": only the new sentences are translated.
 - **Safety:** it does not install if the game is open, if there is an anti-cheat or if the paks are signed (`.sig`), because an added pak would be refused.
 - **Unreal 4.26+ and 5:** the paks of version 10–12 (encoded entries and directory index) are read, and the patch pak is written in the same version as the game's pak. Version 12 (recent versions of Unreal 5) is like 11, but the names of the files in the directory index are in UTF-8 and without a terminator. In UE5 games with IoStore (`.utoc`/`.ucas`) the `.locres` files stay in the `.pak`, so they are translated in the same way.
+- **Unreal 5.6+ with IoStore:** these versions have an error for a `.pak` without its `.utoc`, so the game may ignore the translation. PatchSmith recognizes them from the text `utoc not found` in the game's program, together with the `.utoc` files, and says so before and after translating. Games built in modules (the engine in separate DLLs) are not recognized.
 - **Oodle:** many of these games compress their files with Oodle, a proprietary format that PatchSmith cannot read by itself and **never downloads or distributes**. It uses an Oodle library already on the PC (`oo2core_<n>_win64.dll`, the newest found): the game's own, if it ships it as a separate file, or one you put in `components/oodle/`, taken from a game you own. Without it PatchSmith stops before creating the profile and says where to put it. The patch pak it writes is not compressed, so writing never needs Oodle.
 - **Limits:**
   - unencrypted pak versions 3–12 (Unreal 4.x and 5), with uncompressed, zlib or Oodle files (Oodle only as above);
@@ -578,7 +595,7 @@ Not translated: games compiled with **YYC** (the texts are in the executable) an
 
 **Limits:**
 - Italian is longer than English: some texts may go slightly beyond their room (the log lists them);
-- if the game has text files, only those are translated: the few texts it also has in its code stay in the original, and so do all the texts in the code of a game compiled with YYC;
+- if the text files have fewer than 300 texts, and the code (`data.win`) has at least 50 others and no fewer than the files, both are translated. With more texts in the files, the few in the code stay in the original, and so do all the texts in the code of a game compiled with YYC;
 - other localization formats (INI, UTF-16 JSON files) are not handled yet.
 
 ## Ren'Py games
@@ -660,7 +677,7 @@ The game's folder is the one with its program, even when the texts are some fold
 If the sentences are in a file for each language or in a CSV table (some plugins do so), PatchSmith translates the original language's one along with the rest, and if your language is already there it says so.
 
 **Limits:**
-- names written with a plugin code inside the message (`\n<Name>`) stay in the original; so do the texts of the plugins that PatchSmith is not sure about (no header, unclear parameter, a word that the code also uses), the plugin commands of MV other than the two above, and the plugins' files that are not JSON (`.txt`, `.yaml`);
+- names written with a plugin code inside the message (`\n<Name>`) stay in the original; so do the texts of the plugins that PatchSmith is not sure about (no header, unclear parameter, a word that the code also uses), the plugin commands of MV other than the two above, and the plugins' files that are not JSON (`.txt`, `.csv`, `.yaml`). With 20 sentences or more in the `.csv`, `.tsv` and `.txt` files that the plugins read, the outcome is "Translation partially installed" and says so;
 - **saved games** keep the names, nicknames and profiles of the characters as they were when saving: they appear translated in a new game. The rest comes from the game's files, so it is translated in the old saves too;
 - games whose data is encrypted are not translated: PatchSmith says so without touching anything. Those packed in `package.nw`, `app.asar` or the NW.js program are translated inside the archive (see "Packed web games"); not those packed by other programs (Enigma Virtual Box);
 - games made with RPG Maker 2000 and 2003 keep their texts in another format and are not supported. For XP, VX and VX Ace see the next section.
@@ -678,7 +695,7 @@ What is different:
 **Encrypted archives.** With the engine's option to encrypt the data the game has a single `Game.rgssad`, `.rgss2a` or `.rgss3a`. PatchSmith does not open it: it says so and changes nothing, also when a folder `Data` lies next to it.
 
 **Limits:**
-- texts written inside the other scripts (menus made by the author, messages of a custom battle system) stay in the original;
+- texts written inside the other scripts (menus made by the author, messages of a custom battle system) stay in the original: with 20 sentences or more, the outcome is "Translation partially installed" and says so;
 - texts of XP and VX that are not UTF-8 (written by other tools) stay as they are;
 - **saved games** keep the map where the game was saved and the names of the characters: the dialogues of that map appear translated once you leave it and come back, the names in a new game;
 - the widths come from the engine and from the game's own lines; a message window redrawn by a script with other sizes is only known through those lines.
@@ -707,11 +724,11 @@ Translated: the sentences, the names shown with them (`#name`, `jname` of `chara
 - Word wrap: the engine does not cut words, except with the effects that move the letters one by one; in a Japanese game translated into a language with spaces those effects of `font` and `deffont` become `fadeIn`. If the game's settings (`WordBreak`, `defaultChEffect`) still cut words, the log says so.
 - Versions before 2022 delete the spaces in the values of the tags: tabs are written in their place.
 - Fonts: letters that the game's own font (`tyrano/css/font.css`) lacks are listed in the log; the engine, a browser, draws them with another font.
-- Left in the original: texts written in the scripts (the outcome is then "partial" and says so), texts in pictures, the title of the window, encrypted scenarios. Games of version 6 with the authors' own translation in the chosen language are left alone.
+- Left in the original: texts written in the scripts, or given to a macro whose script uses them (the outcome is then "partial" and says so), texts in pictures, the title of the window, encrypted scenarios. Games of version 6 with the authors' own translation in the chosen language are left alone.
 
 ## Godot 3 and 4 games
 
-PatchSmith only reads the game's data pack (`.pck`, also inside the executable) and never changes it. It puts next to the executable `override.cfg` (Godot's intended way to change the project's settings), a small script that Godot starts with the game, and the translations. There are two cases.
+PatchSmith only reads the game's data pack (`.pck`, also inside the executable) and never changes it. It puts next to the executable `override.cfg` (Godot's intended way to change the project's settings), a small script that Godot starts with the game, and the translations. There are three cases.
 
 **The game has translation tables** (`.translation`, or gettext files `.po` and `.mo`): the script replaces the tables of the original language with a bridge to the translation. In gettext files the messages are often the English texts themselves, with no English table: the script then adds one. If the messages are names (`MENU_START`) and there is no table in the original language, PatchSmith says so and changes nothing. A Godot 3 `.po` file with plural forms is skipped by the engine itself, up to 3.6.
 
@@ -721,6 +738,8 @@ PatchSmith only reads the game's data pack (`.pck`, also inside the executable) 
 - **Texts composed while playing.** `"Pay %s to dig at %s?"` becomes `Pay {0} to dig at {1}?` for the translator, and an expression that recognizes the finished sentence for the script. What fills the gaps is translated too if it is a text of the game ("Mud Pit"). BBCode, numbers and capital letters are left out of the comparison.
 - **Texts written one letter at a time.** If the game stops at the length of its own text, the script shows the rest of a longer translation too.
 - **Texts nobody foresaw** stay in the original language and are noted in `patchsmith-visti.json`, next to the executable. The check after playing translates them, and so does the next "Analyze and translate". "Restore originals" removes that file with the others.
+
+**The game has small tables next to its own texts** (often those of a menu made by others): with fewer than 300 texts in the tables, and at least 50 others in the scenes and scripts, no fewer than those of the tables, both are translated. The script also answers for the keys of the tables. A language that only the small tables have does not count as a translation of the game.
 
 **Godot 3** (3.0-3.6, `patchsmith/godot3.py`) works in the same way, with these differences:
 
@@ -813,7 +832,7 @@ Coming with the same framework: resolution, windowed/fullscreen mode and FPS lim
 
 | Engine | Status |
 |---|---|
-| Electron / NW.js / HTML5 | **Supported**: JSON data + menus (injector). Tested on Sudoku Mansion |
+| Electron / NW.js / HTML5 | **Supported**: JSON data + menus (injector), stories written in ink, Construct 2 and 3. Tested on Sudoku Mansion |
 | RPG Maker MV/MZ | **Supported**: dialogs, choices, menus and database in the game's data files, wrapped to the game's windows; **new**: the texts that the plugins show (parameters, command arguments, their JSON files) when it is certain that they are for the player. Names that plugins look up and scripts stay as they are. Tested on the data files of public projects |
 | RPG Maker XP, VX, VX Ace | **Supported (new)**: dialogs, choices, menus, database and the script `Vocab`. Encrypted archives (`.rgssad`, `.rgss2a`, `.rgss3a`) are refused. Tested on the data files of public projects of the three versions |
 | Unity (Mono, 32/64-bit) | **Supported**: automatically installs and configures BepInEx + XUnity.AutoTranslator, which translate the texts inside the game while you play. Tested on Rubinite (Unity 6) |
@@ -1007,6 +1026,7 @@ The individual tests:
   - "Installed games…" with a fake list: names, stores and states (which arrive after the list), search (also by store and state), keyboard, double click, the folder in the field as with "Browse…", a disk that has to wake up, no games; and the main window that fits at its minimum size in every language.
 
   Without `PATCHSMITH_DATA` profile and settings go into `data-gui-test`, next to the copy. The settings that were already in that folder go back to how they were at the end.
+- `python -I test/test_web_stories.py <empty-folder>`: web games: the names the game looks up, stories written in ink, Construct, files that are too large, sentences drawn one line at a time.
 - `python -I test/test_web.py <empty-folder>`: the web page (`web/`), built as GitHub publishes it: version and download link, links and pictures that exist, the same content in the two languages, engines and tested games as in the README, the scenes of the comparison, nothing loaded from other sites; also the pictures of the two READMEs.
 - `python -I test/test_package.py <empty-folder>`: the release package (about 40 seconds): program, `PatchSmith.exe` and portable Python with Tkinter, without any user's data or downloaded components; the zip with only the `PatchSmith` folder; `smith.py` with the portable Python; `PatchSmith.exe` choosing the portable Python even with an installed Python; a package with data inside that is not deleted.
 - `python -I test/test_paths.py <empty-folder>`: the complete paths of someone using only the interface, from start to end, with fake games and fake translators (no network, no Ollama, no real game); PatchSmith's window opens for a few seconds, and halfway it closes and reopens. Covers:

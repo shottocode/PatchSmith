@@ -8,6 +8,7 @@ Covers:
   PROJECT_FOLDER;
 - command line: `smith auto`, `status` and `restore` on a fake web game with the data in the test folder;
 - the translator command for XUnity written into the game always uses smith.py and the program's folder;
+- another copy of PatchSmith in a new folder takes the data of the one used before;
 - the interface settings are saved even if the data folder does not exist yet.
 The child processes only compute paths, except the command line, which runs only if the variable is honored.
 """
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import fake_web_game  # noqa: E402
-from patchsmith import adapter_unity, gui, project  # noqa: E402
+from patchsmith import adapter_unity, gui, ollama, other_copy, project  # noqa: E402
 
 OUTCOMES = []
 SMITH = os.path.join(project.PROJECT_FOLDER, "smith.py")
@@ -246,6 +247,111 @@ def test_english_names(base):
         project.PROJECT_FOLDER, project.DATA_ROOT = saved_items
 
 
+def test_other_copy(base):
+    """A new version extracted in another folder, with no data: it takes those of the copy used last, once."""
+    saved = project.PROJECT_FOLDER, project.DATA_ROOT, os.environ.get("LOCALAPPDATA")
+    root = os.path.join(base, "copies")
+    first, second, third, moved = (os.path.join(root, n) for n in ("first", "second", "third", "moved-data"))
+    os.environ["LOCALAPPDATA"] = os.path.join(root, "localappdata")
+
+    def put(folder, **files):
+        for name, text in files.items():
+            path = os.path.join(folder, *name.split("|"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def contents(folder):
+        return {os.path.relpath(os.path.join(r, n), folder).replace(os.sep, "/"):
+                open(os.path.join(r, n), encoding="utf-8").read() for r, _, names in os.walk(folder) for n in names}
+
+    data = {"profiles|a.json": "{}", "profiles|b.json": "{}", "profiles|a.controllo.json": "{}",
+            "memory|a.it.json": '{"Door": "Porta"}', "memory|copies|old.json": "{}",
+            "settings.json": '{"theme": "dark"}'}
+    try:
+        project.DATA_ROOT = None
+        put(first, **data, **{"logs|op.log": "log", "memory|a.it.json.lock": ""})
+        os.makedirs(second)
+        project.PROJECT_FOLDER = second
+        nothing = other_copy.take()  # (nobody remembered: as for whoever has only this one)
+        other_copy.remember()
+        check("other copy: without another one nothing happens, and an empty copy is not remembered",
+              nothing is None and not contents(root).keys() - {"first/" + n.replace("|", "/") for n in
+                                                               [*data, "logs|op.log", "memory|a.it.json.lock"]})
+        project.PROJECT_FOLDER = first
+        other_copy.remember()
+        before = contents(first)
+        project.PROJECT_FOLDER = second
+        put(second, **{"settings.json": '{"theme": "light"}'})
+        taken = other_copy.take()
+        check("other copy: translations and settings arrive (not the logs), what is already here stays, the other copy "
+              "is untouched (%s)" % (taken,), taken == (first, 2) and contents(first) == before
+              and contents(second) == {**{n.replace("|", "/"): t for n, t in data.items()},
+                                       "settings.json": '{"theme": "light"}'})
+        check("other copy: only once", other_copy.take() is None)
+
+        # a copy from before 0.7.2 is known only through its local translator; the most recently used one wins
+        os.remove(ollama._remembered_path())
+        ollama._write_remembered(folder=os.path.join(first, "components", "ollama"))
+        os.makedirs(third)
+        project.PROJECT_FOLDER = third
+        old_version = other_copy._known()
+        ollama._write_remembered(copies=[second])
+        put(second, **{"profiles|c.json": "{}"})
+        os.utime(os.path.join(first, "profiles", "a.json"), (1e9, 1e9))
+        os.utime(os.path.join(first, "profiles", "b.json"), (1e9, 1e9))
+        check("other copy: found also through the translator of an earlier version; the last one used is taken",
+              old_version == [first] and other_copy.take() == (second, 3))
+
+        # a fix made by hand changes the memory, not the profile: that copy is the last one used
+        for folder in (first, second):
+            for name in os.listdir(os.path.join(folder, "profiles")):
+                os.utime(os.path.join(folder, "profiles", name), (1e9, 1e9))
+            os.utime(os.path.join(folder, "memory", "a.it.json"), (1e9, 1e9))
+        fourth = os.path.join(root, "fourth")
+        os.makedirs(fourth)
+        project.PROJECT_FOLDER = fourth
+        ollama._write_remembered(copies=[first, second])
+        put(second, **{"memory|a.it.json": '{"Door": "Portone"}'})
+        real = other_copy.shutil.copy2
+
+        def in_use(source, dest):
+            if os.path.basename(source) == "b.json":
+                raise PermissionError(13, "in use")
+            return real(source, dest)
+        other_copy.shutil.copy2 = in_use
+        try:
+            stopped = other_copy.take(), other_copy._games(fourth)
+        finally:
+            other_copy.shutil.copy2 = real
+        check("other copy: a game that can't be copied, none arrives and the next start tries again (%s)" % (stopped,),
+              stopped == (None, {}) and other_copy.take() == (second, 3))
+        with open(os.path.join(fourth, "memory", "a.it.json"), encoding="utf-8") as f:
+            check("other copy: the one with the last fixes wins", "Portone" in f.read())
+
+        # versions before 0.7.2 that never installed the local translator: in the folders next to this one
+        os.remove(ollama._remembered_path())
+        old = os.path.join(root, "Downloads", "PatchSmith-0.7.1-windows", "PatchSmith")
+        new = os.path.join(root, "Downloads", "PatchSmith-0.7.2-windows", "PatchSmith")
+        put(os.path.join(root, "Downloads", "patchsmith-notes"), **{"profiles|x.json": "{}"})  # (not a copy of it)
+        put(old, **data, **{"patchsmith|__init__.py": ""})
+        put(new, **{"patchsmith|__init__.py": ""})
+        project.PROJECT_FOLDER = new
+        near = other_copy._known()
+        check("other copy: an earlier version next to this one is found (%s)" % near,
+              near == [old] and other_copy.take() == (old, 2))
+
+        project.PROJECT_FOLDER, project.DATA_ROOT = os.path.join(root, "fifth"), moved
+        check("other copy: not with the data moved elsewhere (PATCHSMITH_DATA)", other_copy.take() is None
+              and not os.path.exists(moved))
+    finally:
+        project.PROJECT_FOLDER, project.DATA_ROOT = saved[:2]
+        if saved[2] is None:
+            del os.environ["LOCALAPPDATA"]
+        else:
+            os.environ["LOCALAPPDATA"] = saved[2]
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -259,6 +365,7 @@ def main(base):
     test_xunity_service(base)
     test_gui_settings(base)
     test_english_names(base)
+    test_other_copy(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

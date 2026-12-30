@@ -275,7 +275,7 @@ def test_regions(base):
     check("the other region with the same texts gets the translation too: which one is loaded depends on the PC",
           sorted(pak.entries) == [root + "en-GB/Game.locres", root + "en-US/Game.locres"]
           and pak.read_file(root + "en-GB/Game.locres") == pak.read_file(root + "en-US/Game.locres")
-          and manifest["cultures"] == ["en-GB", "en-US"] and list(manifest["sources"]) == [root + "en-US/Game.locres"]
+          and manifest["cultures"] == ["en-US", "en-GB"] and list(manifest["sources"]) == [root + "en-US/Game.locres"]
           and adapter_unreal.current_sources(game, manifest) == manifest["sources"])
     adapter_unreal.uninstall(game, silent)
     check("regions: restored", sorted(os.listdir(paks)) + sorted(os.listdir(game)) == before)
@@ -304,6 +304,196 @@ def test_regions(base):
     adapter_unreal.uninstall(game, silent)
 
 
+JAPANESE = ["\u6751\u306e\u9580\u306f\u9589\u307e\u3063\u3066\u3044\u308b\u3002%d" % i for i in range(20)]
+ENGLISH = ["The village gate is closed now, number %d." % i for i in range(20)]
+FRENCH = ["La porte du village est ferm\u00e9e, num\u00e9ro %d." % i for i in range(20)]
+ROOT = "Proj/Content/Localization/Game/"
+
+
+def game_in(folder, native, languages, program=None, containers=False):
+    """A game with a .locres for each of the languages {culture: texts} and, if given, its program."""
+    paks = os.path.join(folder, "Proj", "Content", "Paks")
+    os.makedirs(paks)
+    os.makedirs(os.path.join(folder, "Engine", "Binaries"))
+    files = [(ROOT + "Game.locmeta", locmeta(native))] if native else []
+    files += [("%s%s/Game.locres" % (ROOT, c), locres_v2([("Talk", "K%d" % i, s) for i, s in enumerate(texts)]))
+              for c, texts in languages.items()]
+    open(os.path.join(paks, "Proj-Windows.pak"), "wb").write(pak_v9(files))
+    if containers:
+        open(os.path.join(paks, "Proj-Windows.utoc"), "wb").write(b"iostore")
+    if program is not None:
+        path = os.path.join(folder, "Proj", "Binaries", "Win64")
+        os.makedirs(path)
+        open(os.path.join(path, "Proj-Win64-Shipping.exe"), "wb").write(b"MZ" + b"\x00" * 5000 + program)
+        open(os.path.join(path, "Launcher.exe"), "wb").write(b"MZ")
+    return paks
+
+
+def translated_files(paks):
+    """{name of a .locres in the patch pak: its texts}."""
+    pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    return {n: [s for s, _ in adapter_unreal.read_locres(pak.read_file(n))["strings"]] for n in pak.entries
+            if n.endswith(".locres")}
+
+
+def test_priority(base):
+    """The patches of the game in the order of their numbers, as Unreal mounts them."""
+    paks = game_in(os.path.join(base, "priority"), "en", {"en": ENGLISH})
+    names = ["Proj-Windows_10_P.pak", "Proj-Windows_2_P.pak", "Proj-Windows_P.pak", "Proj-Windows_0_P.pak",
+             "pakchunk1-Windows.pak", "ZZ-Windows.pak"]
+    for name in names:
+        open(os.path.join(paks, name), "wb").write(pak_v9([(ROOT + "en/Game.locres", locres_v2(
+            [("Talk", "K0", "From " + name)]))]))
+    game = os.path.join(base, "priority")
+    order = [os.path.basename(p) for p in adapter_unreal._paks(game)]
+    source = adapter_unreal.find_locres(game)[0]
+    check("order of the paks: patches after the others, by number (_10_P after _2_P; _0_P like _P)",
+          order == ["pakchunk1-Windows.pak", "Proj-Windows.pak", "ZZ-Windows.pak", "Proj-Windows_0_P.pak",
+                    "Proj-Windows_P.pak", "Proj-Windows_2_P.pak", "Proj-Windows_10_P.pak"]
+          and os.path.basename(source[0].path) == "Proj-Windows_10_P.pak"
+          and adapter_unreal.priority(adapter_unreal.pak_name("it")) > adapter_unreal.priority(names[0]))
+
+
+def translate(folder, origin="auto", dest="it", log=silent):
+    """Analyze and translate with the test translator: (profile path, Outcome)."""
+    from patchsmith import auto as automatic
+    outcome = {"results": []}
+    path, _ = automatic._prepare_unreal(folder, automatic.find_profile(folder), origin, dest, outcome, log, "fake")
+    if path:
+        automatic.unreal_full(path, log, backend="fake", outcome=outcome)
+    return path, outcome["outcome"]
+
+
+def test_native(base):
+    """Games whose native language is not English: which language gives way to the translation, and what is said."""
+    from patchsmith import auto as automatic, checks, outcome
+    game = os.path.join(base, "japanese")
+    languages = {"ja": JAPANESE, "en": ENGLISH, "fr": FRENCH}
+    paks = game_in(game, "ja", languages)
+    choose = adapter_unreal.culture_to_replace
+    check("Japanese game with all of its texts in English too: English, or the language chosen by the player if the "
+          "game has it", [choose(game), choose(game, "en"), choose(game, "ja"), choose(game, "fr"), choose(game, "de")]
+          == ["en", "en", "ja", "fr", "en"] and [choose(game, "auto", x) for x in ("ja", "en", "fr")]
+          == ["ja", "ja", "en"])
+    cases = {"partial": {"ja": JAPANESE, "en": ENGLISH[:10]}, "none": {"ja": JAPANESE, "fr": FRENCH},
+             "copied": {"ja": JAPANESE, "en": JAPANESE[:15] + ENGLISH[15:]}, "lost": {"en": ENGLISH, "fr": FRENCH}}
+    for name, items in cases.items():
+        game_in(os.path.join(base, name), "ja", items)
+    check("English with half of the texts, missing, or with most of them still in Japanese: the native language",
+          [choose(os.path.join(base, n)) for n in ("partial", "none", "copied", "lost")] == ["ja", "ja", "ja", "en"])
+
+    before = {f: open(os.path.join(paks, f), "rb").read() for f in os.listdir(paks)}
+    lines = []
+    path, e = translate(game, log=lines.append)
+    text = outcome.window(e, "translate")["text"]
+    manifest = adapter_unreal.read_manifest(game)
+    check("translated in the place of English, and the window names the language to select",
+          list(translated_files(paks)) == [ROOT + "en/Game.locres"] and e.code == "OK"
+          and e.extra["original_language"] == "English (en)" and "select English (en)" in text
+          and "usually" not in text and any("English" in x for x in lines))
+    check("the language replaced is remembered: the game is not taken for an updated one, and Reapply keeps it",
+          adapter_unreal.current_sources(game, manifest) == manifest["sources"]
+          and [p.code for p in checks.check(path, apply=False, log=silent, events=[])] == []
+          and automatic.unreal_full(path, silent, network=False, backend="fake", outcome={})
+          and list(translated_files(paks)) == [ROOT + "en/Game.locres"])
+    _, e = translate(game, "ja")
+    check("From: Japanese: that one is replaced, and it is the one to select",
+          list(translated_files(paks)) == [ROOT + "ja/Game.locres"] and e.extra["original_language"] == "Japanese (ja)")
+    # a profile and a translation made up to version 0.7.1: Reapply does not change language on its own
+    profile = json.load(open(path, encoding="utf-8"))
+    json.dump({k: v for k, v in profile.items() if k != "replaced_language"}, open(path, "w", encoding="utf-8"))
+    said = {}
+    automatic.unreal_full(path, silent, network=False, backend="fake", outcome=said)
+    manifest = adapter_unreal.read_manifest(game)
+    old = {k: v for k, v in manifest.items() if k != "culture"}
+    check("translated by an earlier version: Reapply leaves it where it was, and says which language it is",
+          list(translated_files(paks)) == [ROOT + "ja/Game.locres"] and said["outcome"].code == "OK"
+          and said["outcome"].extra["original_language"] == "Japanese (ja)"
+          and adapter_unreal.current_sources(game, old) == old["sources"])
+    # ...and so does "Analyze and translate", or the saved translations and the fixes would be of no use
+    path, _ = translate(game)
+    json.dump({k: v for k, v in json.load(open(path, encoding="utf-8")).items() if k != "replaced_language"},
+              open(path, "w", encoding="utf-8"))
+    adapter_unreal.uninstall(game, silent)
+    automatic.unreal_full(path, silent, network=False, backend="fake", outcome={})
+    kept = translate(game)[1].extra, list(translated_files(paks))
+    memory = automatic.memory_path(json.load(open(path, encoding="utf-8")), True)
+    os.replace(memory, memory + ".old")
+    again = translate(game)[1].extra, list(translated_files(paks))
+    check("Analyze and translate too keeps the language already replaced; without saved translations it chooses (%s)"
+          % (kept,), kept == ({"original_language": "Japanese (ja)"}, [ROOT + "ja/Game.locres"])
+          and again == ({"original_language": "English (en)"}, [ROOT + "en/Game.locres"]))
+    adapter_unreal.uninstall(game, silent)
+    check("Japanese game: restored", {f: open(os.path.join(paks, f), "rb").read() for f in os.listdir(paks)} == before)
+
+    # two folders of texts with different languages: the window names the language of most texts
+    game = os.path.join(base, "two-folders")
+    paks = game_in(game, "en", {"en": ENGLISH})
+    addon = ROOT.replace("/Game/", "/Addon/")
+    open(os.path.join(paks, "Addon-Windows.pak"), "wb").write(pak_v9([
+        (addon + "Addon.locmeta", locmeta("de")),
+        (addon + "de/Addon.locres", locres_v2([("Talk", "A%d" % i, "Das Tor ist zu %d" % i) for i in range(3)]))]))
+    path, e = translate(game)
+    logs = os.path.join(os.environ["LOCALAPPDATA"], "Proj", "Saved", "Logs", "Proj.log")
+    check("a small folder of texts in German and the game in English: English is the one to select",
+          adapter_unreal.read_manifest(game)["cultures"] == ["en", "de"] and not os.path.exists(logs)
+          and e.extra["original_language"] == "English (en)")
+
+    game = os.path.join(base, "english")
+    paks = game_in(game, "en", {"en": ENGLISH, "ja": JAPANESE, "fr": FRENCH})
+    path, e = translate(game)
+    profile = json.load(open(path, encoding="utf-8"))
+    check("game in English: as always, also if English is chosen", choose(game) is None and choose(game, "en") is None
+          and choose(game, "de") is None and "replaced_language" not in profile and e.extra == {} and e.code == "OK"
+          and "usually English" in outcome.window(e, "translate")["text"]
+          and list(translated_files(paks)) == [ROOT + "en/Game.locres"])
+    _, e = translate(game, "fr", "es")
+    check("game in English translated from French: French is the one replaced",
+          e.extra["original_language"] == "French (fr)" and adapter_unreal.read_manifest(game)["cultures"] == ["fr"])
+
+
+def test_ignored(base):
+    """Unreal 5.6 or later with IoStore: the game may refuse a pak without its container."""
+    from patchsmith import auto as automatic, outcome
+    words = adapter_unreal.MISSING_CONTAINER_WORDS.encode("utf-16-le")
+    may = adapter_unreal.may_ignore_pak
+    games = {"new": (words, True), "allowed": (words + "pak.AllowMissingUToc".encode("utf-16-le"), True),
+             "older": (b"", True), "no-containers": (words, False), "no-program": (None, True)}
+    for name, (program, containers) in games.items():
+        game_in(os.path.join(base, "[%s] game" % name), "en", {"en": [
+            "The village gate is closed now, number %d." % i for i in range(adapter_unreal.FEW_TEXTS)]}, program,
+            containers)
+    folders = {n: os.path.join(base, "[%s] game" % n) for n in games}
+    check("recognized only with both the containers and the error in the program, whatever its settings",
+          {n: may(f) for n, f in folders.items()} == {"new": True, "allowed": True, "older": False,
+                                                       "no-containers": False, "no-program": False}
+          and may(os.path.join(folders["new"], "Proj")) and not may(os.path.join(base, "missing")))
+    game = folders["new"]
+    asked = [p for p in automatic.preflight_checks(game, "fake", "translate", "auto", "it")
+             if p.code == "MAY_BE_IGNORED"]
+    check("asked before a long translation, not for the other games", len(asked) == 1 and asked[0].action == "continue"
+          and asked[0].message == automatic.MAY_BE_IGNORED and not any(
+              p.code == "MAY_BE_IGNORED" for f in (folders["older"], folders["no-containers"])
+              for p in automatic.preflight_checks(f, "fake", "translate", "auto", "it")))
+    lines = []
+    path, e = translate(game, log=lines.append)
+    text = outcome.window(e, "translate")["text"]
+    check("said again at the end: not a plain OK, how to see it and what to do", e.code == "PARTIAL" and e.written
+          and e.translated_items == adapter_unreal.FEW_TEXTS and e.reason == automatic.LEFT_IN["ignored"]
+          and e.reason in text
+          and "usually English" in text and any(automatic.MAY_BE_IGNORED in x for x in lines))
+    check("once the translation is there it is not asked again, and only the .pak was added",
+          not any(p.code == "MAY_BE_IGNORED" for p in automatic.preflight_checks(game, "fake", "translate", "auto",
+                                                                                 "it"))
+          and sorted(os.listdir(os.path.join(game, "Proj", "Content", "Paks")))
+          == ["Proj-Windows.pak", "Proj-Windows.utoc", adapter_unreal.pak_name("it")])
+    said = {}
+    automatic.unreal_full(path, silent, network=False, backend="fake", outcome=said)
+    check("Reapply says it too", said["outcome"].code == "PARTIAL" and said["outcome"].reason == e.reason)
+    _, e = translate(folders["older"])
+    check("an older Unreal with containers: a plain OK as always", e.code == "OK" and e.extra == {})
+
+
 def create_game(base):
     paks = os.path.join(base, "Proj", "Content", "Paks")
     os.makedirs(paks)
@@ -326,6 +516,7 @@ def main(base):
         raise SystemExit("The test folder must be empty: %s" % base)
     adapter_unreal.game_open = lambda c: False
     from patchsmith import project
+    os.environ["LOCALAPPDATA"] = os.path.join(base, "appdata")
     project.DATA_ROOT = os.path.join(base, "data_folder")  # (these games have few texts: their assets are read too)
     game = os.path.join(base, "game")
     paks = create_game(game)
@@ -451,6 +642,9 @@ def main(base):
     test_v11(base)
     test_v12(base)
     test_regions(base)
+    test_priority(base)
+    test_native(base)
+    test_ignored(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

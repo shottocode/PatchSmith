@@ -1176,7 +1176,8 @@ def _verify_unreal(c):
                                               "send to whoever is helping you with PatchSmith.",
                 signal="pak:%d" % int(t), action="create_report"))
         # (the culture of the translated texts: with the language chosen as "Automatic" the profile does not say it, and
-        # up to version 0.4.0 it is only in the names of the files: <target>/en/<target>.locres)
+        # up to version 0.4.0 it is only in the names of the files: <target>/en/<target>.locres; the first one is that
+        # of most texts)
         cultures = manifest.get("cultures") or sorted(
             n.split("/")[-2] for n in manifest.get("sources") or () if "/" in n)
         origin = (cultures or [c.profile.get("source_language") or "en"])[0].split("-")[0]
@@ -1604,7 +1605,7 @@ def translation_state(profile_path, profile):
     back, or was installed again) or None (not translated, or "Restore originals" was pressed). Read only, and quick:
     the rest of the check only if something changed since the last one."""
     folder, state = profile.get("game_folder"), read_state(profile_path)
-    if not folder or not os.path.isdir(folder) or profile.get("backend") == "fake":
+    if not folder or not os.path.isdir(folder) or profile.get("backend") == "fake" or _uninstalled(folder, profile):
         return None
     now = signals(profile_path, profile)
     if not now:
@@ -1617,6 +1618,13 @@ def translation_state(profile_path, profile):
         codes = [p.code for p in check(profile_path, False, lambda _m: None, events=[], retranslate=False)]
     found = {_STATES[code] for code in codes if code in _STATES}
     return next((s for s in STATE_ORDER if s in found), "translated")
+
+
+def _uninstalled(folder, profile):
+    """True if the game's programs are gone: the store removed its files and left those it does not know (ours)."""
+    from . import auto as automatic
+    before = (profile.get("identity") or {}).get("exe")
+    return bool(before) and not set(before) & set(automatic.identity(folder, steam=False).get("exe") or ())
 
 
 def translated_games():

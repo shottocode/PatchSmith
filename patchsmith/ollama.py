@@ -50,7 +50,7 @@ class LocalError(Exception):
 
 # where the local translator was installed, for the other copies of PatchSmith on this PC (and the next versions,
 # extracted in another folder): %LOCALAPPDATA%\PatchSmith\local-translator.json, {"folder": ...,
-# "pace": {model: seconds for a line}}
+# "pace": {model: seconds for a line}, "copies": [folders of the copies with translations, see other_copy]}
 REMEMBERED = ("PatchSmith", "local-translator.json")
 
 

@@ -486,6 +486,7 @@ class Engine3:
         exec(compile(as_python(script), "script", "exec"), self.names)
         this = Node()
         this.translated = lambda text: self.names["translated"](text)
+        this._tables = self.names["_tables"]
         self.names["self"] = this
         self.names["_init"]()
         self.names["_ready"]()
@@ -749,6 +750,51 @@ def check_engine_texts(base):
         os.remove(os.path.join(folder, adapter_godot.SEEN))
 
 
+def check_small_table(base):
+    """A game with a small table, of a menu made by others, and its story in the scripts."""
+    story = ["The old keeper number %d is waiting for you at the harbour" % i for i in range(60)]
+    menu = Translation()
+    for key, text in (("PLAY", "Play now"), ("COINS", "You have %d coins")):
+        menu.add_message(key, text)
+    script = "extends Node\nfunc _ready():\n" + "".join('\tshow_message("%s")\n' % s for s in story)
+    for name, data, table, keys in (
+            ("texts", resource("Translation", {"messages": plain.Strings(
+                ["PLAY", "Play now", "COINS", "You have %d coins"])}), menu, ("PLAY", "COINS")),
+            ("hashes", hashed([["Play now"], ["You have %d coins"]]), None, ((0, 0), (1, 0)))):
+        files = {"project.binary": settings({"locale/translations": ["res://addons/menu/ui.en.translation"]}),
+                 "addons/menu/ui.en.translation": data, "main.gdc": compiled(script)}
+        folder = godot.write(os.path.join(base, name), {"drill.exe": godot.executable(), "drill.pck": package(files)})
+        before, lines = godot.fingerprints(folder), []
+        path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", lines.append)
+        e, contents = outcome["outcome"], read_json(folder, adapter_godot.DICTIONARY)
+        check("Godot 3, a small table (%s) next to the texts of the scripts: both (%s, %d texts)" % (
+            name, e.code, e.translated_items), completed and e.code == "OK" and e.translated_items == len(story) + 2
+            and "as usual" in e.reason and contents["exact"][story[7]] == "[it] " + story[7]
+            and contents["exact"]["Play now"] == "[it] Play now")
+        with open(os.path.join(folder, adapter_godot.SCRIPT), encoding="utf-8") as f:
+            script_there = f.read()
+        shown = {}
+        for minor in (0, 3, 5):
+            for local in ("en_US", "it"):
+                if table is None:
+                    kind, properties = adapter_godot.read_resource(data)
+                    there = PHashTranslation(dict(properties, locale="en"))
+                else:
+                    there = Translation()
+                    there.messages = dict(menu.messages)
+                there.locale = "en"
+                game = Engine3(folder, script_there, minor, {"res://addons/menu/ui.en.translation": there},
+                               locale=local)
+                shown[minor, local] = [game.translate(k) for k in keys + (story[7],)]
+                if table is not None:  # (whichever table the engine asks first)
+                    game.translations.reverse()
+                    shown[minor, local, "reversed"] = [game.translate(k) for k in keys + (story[7],)]
+        check("Godot 3: the texts of the table and those of the scripts appear translated (%s)" % shown[0, "it"],
+              all(x == ["[it] Play now", "[it] You have %d coins", "[it] " + story[7]] for x in shown.values()))
+        automatic.restore(folder, lines.append, outcome={})
+        check("Godot 3, small table: Restore originals", godot.fingerprints(folder) == before)
+
+
 def check_flow(base):
     """A game without tables and one with them, from Analyze to Restore originals."""
     def drill(folder, script=SCRIPT):
@@ -881,6 +927,7 @@ def main(base):
     check_script_words()
     check_engine_tables(base)
     check_engine_texts(base)
+    check_small_table(os.path.join(base, "small"))
     check_flow(os.path.join(base, "flow"))
     check_catalogues(os.path.join(base, "catalogues"))
     failed = [n for n, ok in OUTCOMES if not ok]

@@ -10,14 +10,17 @@ The original paks are never modified: to go back, removing the added pak is enou
 
 Current limits: pak version 3-12 (UE 4.x and 5) with an unencrypted index and uncompressed, zlib or Oodle files
 (Oodle only with an Oodle library already on the PC, see oodle.py); the patch pak has the format of the game's pak;
-the original language (usually English) must be selected in the game. In UE5 games with IoStore (.utoc/.ucas) the
-.locres files stay in the .pak, so they are translated in the same way. A game without .locres files is translated too,
+the language that was replaced (usually English, see culture_to_replace) must be selected in the game. In UE5 games
+with IoStore (.utoc/.ucas) the .locres files stay in the .pak, so they are translated in the same way: but from Unreal
+5.6 the game may refuse a pak without its .utoc (see may_ignore_pak). A game without .locres files is translated too,
 if Unreal can look up the texts of its assets: see unreal_texts.
 """
 import contextlib
 import datetime
+import glob
 import hashlib
 import json
+import mmap
 import os
 import re
 import struct
@@ -405,7 +408,8 @@ def write_pak(path, model, file, mount=None):
 # --- .locres / .locmeta -------------------------------------------------------------------------
 
 def read_locres(data):
-    """Structure of a .locres (versions 1-3). The translated strings are at the end of the file."""
+    """Structure of a .locres (versions 1-3). The translated strings are at the end of the file. "hashes": for each of
+    the "keys", the hash of its source text (see unreal_texts.source_hash)."""
     if data[:16] != MAGIC_LOCRES:
         raise UnrealError("'Legacy' .locres format (no header): not yet supported")
     version = data[16]
@@ -418,7 +422,7 @@ def read_locres(data):
         pos += 4  # number of entries
     nns = struct.unpack_from("<I", data, pos)[0]
     pos += 4
-    keys = []
+    keys, hashes = [], []
     for _ in range(nns):
         if version >= 2:
             pos += 4
@@ -429,10 +433,10 @@ def read_locres(data):
             if version >= 2:
                 pos += 4
             key, pos = _read_fstring(data, pos)
-            pos += 4  # hash of the source text
-            idx = struct.unpack_from("<i", data, pos)[0]
-            pos += 4
+            source_hash, idx = struct.unpack_from("<Ii", data, pos)
+            pos += 8
             keys.append((ns, key, idx))
+            hashes.append(source_hash)
     if pos != strings_offset:
         raise UnrealError(".locres inconsistent (key section)")
     n = struct.unpack_from("<i", data, pos)[0]
@@ -449,7 +453,7 @@ def read_locres(data):
         raise UnrealError(".locres inconsistent (strings)")
     if any(not 0 <= i < n for _, _, i in keys):
         raise UnrealError(".locres inconsistent (string indices)")
-    return {"version": version, "head": data[:strings_offset], "keys": keys, "strings": strings}
+    return {"version": version, "head": data[:strings_offset], "keys": keys, "hashes": hashes, "strings": strings}
 
 
 def write_locres(info, new_lines):
@@ -473,8 +477,17 @@ def native_culture(locmeta_data):
 
 # --- game analysis ------------------------------------------------------------------------------
 
+def priority(path):
+    """The order in which an archive of the game (.pak or .utoc) counts, the last one wins. Unreal gives the patches
+    ("..._P") 100 more for their number: 1 without a number, N + 1 for "..._N_P", so that _10_P comes after _2_P
+    (FPakPlatformFile, "ChunkVersionNumber"); archives with the same number are in alphabetical order."""
+    name = os.path.basename(path).lower()
+    patch = re.search(r"(?:_([0-9]+))?_p\.\w+$", name)
+    return 1 + int(patch.group(1) or 0) if patch else 0, name
+
+
 def _paks(folder):
-    """Paks of the projects (not those of Engine/Programs), ours excluded."""
+    """Paks of the projects (not those of Engine/Programs), ours excluded, those with a lower priority first."""
     found = []
     for root, dirs, files in os.walk(folder):
         rel = os.path.relpath(root, folder).replace(os.sep, "/")
@@ -484,8 +497,36 @@ def _paks(folder):
         for f in files:
             if f.lower().endswith(".pak") and not f.startswith(PAK_PREFIX):
                 found.append(os.path.join(root, f))
-    # like Unreal: patch paks (_P) have a higher priority, then alphabetical order
-    return sorted(found, key=lambda p: (os.path.basename(p).lower().endswith("_p.pak"), os.path.basename(p).lower()))
+    return sorted(found, key=priority)
+
+
+MISSING_CONTAINER_WORDS = "utoc not found"  # an error of the programs made with Unreal 5.6 or later
+MAX_PROGRAM = 1 << 30  # a bigger program is not read
+
+
+def may_ignore_pak(folder):
+    """True if the game may refuse an added pak: its paks have their IoStore container (.utoc), and its program is of
+    an Unreal (5.6 or later) that has an error for a pak without one. It only reads the game's program, in an instant:
+    the version written in the paks does not say it. (The setting pak.AllowMissingUToc of these versions is off if the
+    game does not say otherwise, so finding its name in the program changes nothing.)"""
+    root = glob.escape(os.path.abspath(folder))
+    projects = {os.path.dirname(os.path.dirname(os.path.dirname(path))) for depth in ("", "*", os.path.join("*", "*"))
+                for path in glob.glob(os.path.join(root, depth, "Content", "Paks", "*.utoc"))
+                if os.path.exists(path[:-5] + ".pak")}
+    return any(_refuses_missing_container(project) for project in sorted(projects))
+
+
+def _refuses_missing_container(project):
+    programs = [p for pattern in ("Binaries/Win64/*.exe", "Binaries/WinGDK/*.exe")
+                for p in glob.glob(os.path.join(glob.escape(project), *pattern.split("/")))]
+    try:
+        program = max(programs, key=os.path.getsize, default=None)
+        if program is None or os.path.getsize(program) > MAX_PROGRAM:
+            return False
+        with open(program, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return data.find(MISSING_CONTAINER_WORDS.encode("utf-16-le")) >= 0
+    except (OSError, ValueError):  # (an empty file cannot be mapped)
+        return False
 
 
 def present_cultures(folder):
@@ -527,13 +568,9 @@ def same_language_culture(native, cultures):
     return min((c for c in cultures if language.same_language(c, native)), key=rank, default=None)
 
 
-def find_locres(folder, skipped=None, regions=None):
-    """[(pak, full name, target, culture)] of the .locres files of the original language (highest-priority
-    version), with full names also from paks with a deeper mount point (see full_name: Pak.read_file accepts them).
-    A pak that cannot be read (newer format, encrypted, corrupted) is skipped, without stopping the others: 'skipped'
-    (a list) receives 'name: reason'. If the paks do not have the native culture, the .locres are those of a region of
-    the same language (see same_language_culture) or, lacking that too, of English; 'regions' (a dictionary) then
-    receives {full name: [(pak, full name) of the other regions]}: which one the game loads depends on the player."""
+def _localizations(folder, skipped=None):
+    """({folder of a target: {culture: (pak, full name, target, culture)}}, {folder of a target: its native culture})
+    of the game's .locres files (highest-priority version) and .locmeta files. skipped: see find_locres."""
     read_items = []
     for path in _paks(folder):
         try:
@@ -559,9 +596,78 @@ def find_locres(folder, skipped=None, regions=None):
             m = re.match(r"^(.*/Localization/([^/]+))/([^/]+)/\2\.locres$", name)
             if m and not name.startswith("Engine/"):
                 present.setdefault(m.group(1), {})[m.group(3)] = (pak, name, m.group(2), m.group(3))
+    return present, native_lang
+
+
+COMPLETE = 0.9  # part of the native texts that the English ones must have to take their place
+
+
+def culture_to_replace(folder, origin="auto", target_lang=None):
+    """The language whose .locres files give way to the translation, if it is not simply the native one of a game in
+    English (None: see find_locres). origin: the language chosen by the player ("From"), which counts if the game has
+    it. Otherwise, in a game whose native language is another one: English, if it has (almost) all of the native texts,
+    or else the native language. English is the language in which Unreal starts the game when it does not have the one
+    of the PC ("No localization for 'it' exists, so 'en' will be used": this is why there is something to translate),
+    and the one from which the translators work best."""
+    present, native_lang = _localizations(folder)
+    if origin and origin != language.AUTO:
+        if any(same_language_culture(origin, cultures) for cultures in present.values()):
+            natives = {native_lang.get(root) or "en" for root in present}
+            return None if all(language.same_language(n, "en") and language.same_language(n, origin)
+                               for n in natives) else origin
+    foreign = {root: native_lang[root] for root in present
+               if not language.same_language(native_lang.get(root) or "en", "en")}
+    if not foreign:
+        return None
+    try:
+        texts = {(root, culture): _locres_texts(cultures[culture]) for root, cultures in present.items()
+                 for culture in (same_language_culture(native_lang.get(root) or "en", cultures),
+                                 same_language_culture("en", cultures)) if culture}
+    except (UnrealError, OSError, struct.error, ValueError):  # (whoever reads them next says why)
+        return next(iter(foreign.values()))
+    totals = {}  # {native language: its texts}: the language of the game is that of most of its texts
+    for root in present:
+        native = native_lang.get(root) or "en"
+        culture = same_language_culture(native, present[root])
+        totals[native] = totals.get(native, 0) + len(texts.get((root, culture), ()))
+    main = max(sorted(foreign.values()), key=totals.get)
+    if any(n > totals[main] for native, n in totals.items() if language.same_language(native, "en")):
+        return None
+    if target_lang and any(language.same_language(x, target_lang) for x in (main, "en")):
+        return main  # (into English although the game has it, "Translate anyway": not from its own English)
+    all_items = found = same = 0
+    for root, native in foreign.items():
+        original = texts.get((root, same_language_culture(native, present[root])), {})
+        english = texts.get((root, same_language_culture("en", present[root])), {})
+        all_items += len(original)
+        found += len(original.keys() & english.keys())
+        same += sum(1 for k in original.keys() & english.keys() if original[k] == english[k])
+    has_english = any(same_language_culture("en", present[root]) for root in foreign)
+    return "en" if has_english and found >= COMPLETE * all_items and 2 * same <= found else main
+
+
+def _locres_texts(source):
+    """{(namespace, key): text} of a .locres (see find_locres), without those that have no letters."""
+    info = read_locres(source[0].read_file(source[1]))
+    texts = {(namespace, key): info["strings"][i][0] for namespace, key, i in info["keys"]}
+    return {k: s for k, s in texts.items() if any(c.isalpha() for c in s)}
+
+
+def find_locres(folder, skipped=None, regions=None, wanted=None):
+    """[(pak, full name, target, culture)] of the .locres files of the original language (highest-priority
+    version), with full names also from paks with a deeper mount point (see full_name: Pak.read_file accepts them).
+    A pak that cannot be read (newer format, encrypted, corrupted) is skipped, without stopping the others: 'skipped'
+    (a list) receives 'name: reason'. The original language is 'wanted' (see culture_to_replace) or, without it or in a
+    folder that does not have it, the native culture. If the paks do not have that culture, the .locres are those of a
+    region of the same language (see same_language_culture) or, lacking that too, of English; 'regions' (a dictionary)
+    then receives {full name: [(pak, full name) of the other regions]}: which one the game loads depends on the
+    player."""
+    present, native_lang = _localizations(folder, skipped)
     sources = []
     for target_root, cultures in present.items():
         native = native_lang.get(target_root) or "en"
+        if wanted and same_language_culture(wanted, cultures):
+            native = wanted
         culture = same_language_culture(native, cultures) or same_language_culture("en", cultures)
         if culture is None:
             continue
@@ -575,29 +681,43 @@ def find_locres(folder, skipped=None, regions=None):
 FEW_TEXTS = 500  # with fewer texts in the .locres files, the assets are looked at too
 
 
-def find_sources(folder, log=print, skipped=None, regions=None):
+def find_sources(folder, log=print, skipped=None, regions=None, wanted=None, left_in=None):
     """find_locres, plus the texts of the assets in the same form (see unreal_texts) if the game has no .locres files,
     or if they hold so little that most of the texts must be elsewhere (files left there from an old version, or empty
-    ones: Bloodstained, Palworld)."""
-    sources = find_locres(folder, skipped, regions)
+    ones: Bloodstained, Palworld). left_in (a list) receives where the texts that cannot be translated are, if the ones
+    found are few: "plain" (kept in a way that Unreal does not translate), "files" (in archives that cannot be read)."""
+    skipped = [] if skipped is None else skipped
+    sources = find_locres(folder, skipped, regions, wanted)
     texts = {s for pak, name, _, _ in sources for s, _ in read_locres(pak.read_file(name))["strings"]
              if any(c.isalpha() for c in s)}
     if len(texts) >= FEW_TEXTS:
         return sources
     from . import unreal_texts
+    why = ""
     try:
-        return unreal_texts.sources(folder, sources, len(texts), log, skipped)
-    except UnrealError:
-        if texts:
-            return sources
-        raise
+        sources = unreal_texts.sources(folder, sources, len(texts), log, skipped)
+    except UnrealError as e:
+        if not texts:
+            raise
+        why = str(e)
+    unread = why and why not in unreal_texts.REASONS  # the assets are compressed with Oodle: it says what is missing
+    if unread:
+        log("  ! " + why)
+    if left_in is not None:
+        if (skipped or unread) and len(texts) + sum(getattr(pak, "count", 0) for pak, _, _, _ in sources) < FEW_TEXTS:
+            left_in.append("files")
+        elif why in (unreal_texts.REASON_PLAIN, unreal_texts.REASON_NO_PATH):
+            left_in.append("plain")
+        elif not why and unreal_texts.mostly_plain(sources):
+            left_in.append("plain")
+    return sources
 
 
 def current_sources(folder, manifest):
     """The "sources" of the manifest as they are now in the game: if they are different, it has been updated. For the
     texts taken from the assets it only looks at the game's archives, without reading the assets again."""
     regions = {}
-    found = find_locres(folder, regions=regions)
+    found = find_locres(folder, regions=regions, wanted=manifest.get("culture"))
     if "cultures" not in manifest:  # (made up to version 0.4.0, which only looked for the native culture itself)
         found = [x for x in found if x[1] not in regions]
     current = {n: hashlib.sha1(pak.read_file(n)).hexdigest() for pak, n, _, _ in found}
@@ -671,9 +791,9 @@ def _checks(folder):
                            % ", ".join(names), "ANTICHEAT")
 
 
-def texts_to_translate(folder, log=print):
-    """(sources, unique texts to translate, original language)."""
-    sources = find_sources(folder, log)
+def texts_to_translate(folder, log=print, wanted=None):
+    """(sources, unique texts to translate, original language). wanted: see find_locres."""
+    sources = find_sources(folder, log, wanted=wanted)
     if not sources:
         raise UnrealError("I haven't found any localization files (.locres) within the game's PAK files.",
                           "NOT_SUPPORTED")
@@ -755,24 +875,24 @@ def _adapt(translation, present, allowed=None, target_lang="it"):
     return ready_text
 
 
-def _same_keys(info, pak, name):
+def _same_keys(keys, pak, name):
     """True if another region of the same language has the same texts: the translation can take its place too."""
     try:
         other = read_locres(pak.read_file(name))
     except (UnrealError, OSError, struct.error, ValueError):
         return False
-    return {k[:2] for k in info["keys"]} == {k[:2] for k in other["keys"]}
+    return {k[:2] for k in keys} == {k[:2] for k in other["keys"]}
 
 
-def install(folder, a, profile_name, memory, log=print, refused=None):
+def install(folder, a, profile_name, memory, log=print, refused=None, wanted=None):
     """Writes the patch pak with the translated .locres files using the translations in 'memory' {original:
     translated}. Returns the number of translated lines inserted. Characters the game's fonts probably lack are
     adapted (see allowed_chars: è -> e'); a translation that cannot be adapted stays in the original and goes into
-    'refused' (if given), {original: chars}, for problemi.json."""
+    'refused' (if given), {original: chars}, for problemi.json. wanted: see find_locres."""
     folder = os.path.abspath(folder)
     _checks(folder)
     regions = {}
-    sources = find_sources(folder, log, regions=regions)
+    sources = find_sources(folder, log, regions=regions, wanted=wanted)
     if not sources:
         raise UnrealError("I haven't found any localization files (.locres) within the game's PAK files.",
                           "NOT_SUPPORTED")
@@ -804,7 +924,8 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
             raise UnrealError("Check of the translated .locres failed for %s: not writing anything" % name)
         file = by_pak.setdefault(os.path.dirname(pak.path), (pak, []))[1]
         file.append((name, new, original))
-        added = [(n, new) for p, n in regions.get(name, ()) if _same_keys(info, p, n)]
+        own_keys = getattr(pak, "own_keys", None) or info["keys"]  # (without the texts of the assets)
+        added = [(n, new) for p, n in regions.get(name, ()) if _same_keys(own_keys, p, n)]
         file += [(n, d, None) for n, d in added + list(getattr(pak, "extra", {}).items())]
     if adapted:
         log("  %d phrases adapted to the game's font characters (letters that its languages don't use, e.g., \"è\")"
@@ -816,7 +937,13 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
         if refused is not None:
             refused.update(rejected)
 
-    cultures = sorted({n.rsplit("/", 2)[1] for _, f in by_pak.values() for n, _, _ in f if n.endswith(".locres")})
+    # the languages that give way to the translation, first the one of most texts: the one to select in the game
+    weights = {}
+    for _, name, _, info in read_items:
+        culture = name.rsplit("/", 2)[1]
+        weights[culture] = weights.get(culture, 0) + len(info["strings"])
+    cultures = sorted({n.rsplit("/", 2)[1] for _, f in by_pak.values() for n, _, _ in f if n.endswith(".locres")},
+                      key=lambda c: (-weights.get(c, 0), c))
 
     # 1) each new pak is written alongside with a temporary name (Unreal only loads .pak files) and verified
     ready, old_files = {}, (manifest or {}).get("file", {})
@@ -850,7 +977,8 @@ def install(folder, a, profile_name, memory, log=print, refused=None):
             "file": file, "prior": prior,
             "sources": {name: getattr(pak, "fingerprint", None) or hashlib.sha1(original).hexdigest()
                         for pak, name, original, _ in read_items},
-            "cultures": cultures, "assets": [name for pak, name, _, _ in read_items if hasattr(pak, "extra")],
+            "cultures": cultures, "culture": wanted,
+            "assets": [name for pak, name, _, _ in read_items if hasattr(pak, "extra")],
         }, ensure_ascii=False, indent=2).encode("utf-8"))
 
     new_files = {rel: fingerprint for rel, (_, _, fingerprint) in ready.items()}

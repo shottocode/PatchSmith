@@ -11,7 +11,8 @@ CODES = ("OK", "PARTIAL", "NOTHING_TO_DO", "OFFICIAL", "NOT_SUPPORTED", "ANTICHE
           "TRANSLATOR_BLOCKED", "TRANSLATOR_MISSING", "ALREADY_ORIGINAL", "PERMISSIONS", "WRONG_FOLDER", "ERROR")
 # actions proposed after an outcome (each becomes a button, except choose_language which is an instruction)
 ACTIONS = ("close_game", "use_local", "install_local", "show_remaining", "create_report", "reapply",
-          "choose_language", "translate_anyway", "experimental", "restore", "translate", "retranslate", "fix")
+          "choose_language", "translate_anyway", "experimental", "restore", "translate", "retranslate", "fix",
+          "quality")
 MAX_EXAMPLES = 20  # texts left untranslated to show (the first ones)
 LIVE = {"local": "PatchSmith, with the local translator (on your PC)",
             "online": "PatchSmith, with the online translator (with pauses that avoid getting blocked)",
@@ -44,7 +45,8 @@ class Outcome:
     PatchSmith has already redone on its own (retried, redone, cache_fixed, hand_fixes_discarded, font_adapted,
     shortened, too_long, received: see automatic._extra_attempts). left_in: where the texts PatchSmith cannot read are
     (an archive, or ".ks"), when only the files next to them were translated; "code" for the texts of a GameMaker game
-    left as they are in its code. in_code: the translated texts are in the game's code (GameMaker's data.win)."""
+    left as they are in its code (all of them: automatic.LEFT_IN). in_code: the translated texts are in the game's code
+    (GameMaker's data.win)."""
     code: str
     reason: str = ""
     engine: str = None
@@ -185,7 +187,8 @@ BUTTONS = {"show_remaining": "Show remaining", "create_report": "Create report",
             "use_local": "Use the local translator", "install_local": "Install the local translator",
             "translate_anyway": "Translate anyway", "close_game": "Try again",
             "experimental": "Try it out experimentally", "restore": "Restore originals",
-            "translate": "Analyze and translate", "retranslate": "Re-translate the phrases", "fix": "Fix translations"}
+            "translate": "Analyze and translate", "retranslate": "Re-translate the phrases", "fix": "Fix translations",
+            "quality": "Redo with Quality"}
 OPERATION_NAMES = {"translate": "Analyze and translate", "reapply": "Reapply",
                    "restore": "Restore originals", "check": "Check after playing",
                    "retranslate": "Re-translate"}
@@ -233,12 +236,16 @@ def _how_to_see_it(e):
                     if added_lang.get("is_set") else
                     'In the game, open Options > Language and select "%s" using the arrows.'
                     % added_lang["name"].upper()))
-    if e.extra.get("left_in"):  # (automatic._out_of_reach: most of the game's texts could not even be read)
-        return ('Only a part of the game is translated (the originals are saved and can be put back with "Restore '
-                'originals").\n\nStart the game as usual.')
-    original = e.extra.get("original_language")  # (Ren'Py: the game has a language menu, and may start in another one)
+    original = e.extra.get("original_language")  # (the game has a language menu, and may start in another one)
+    if e.engine == "unreal" and original:
+        return ("The translation is installed as an additional patch pak (the original files have not been modified)."
+                "\n\nIn the game's language menu, select %s: the translation takes its place." % original)
     # (GameMaker with the texts in its code: there are no files of a language, nor one to select)
     text = HOW_TO_SEE_IT.get(None if e.extra.get("in_code") else e.engine, HOW_TO_SEE_IT[None])
+    if e.extra.get("left_in") and e.engine != "unreal":  # (automatic.LEFT_IN: the reason says which texts they are)
+        partly = ('Only a part of the game is translated (the originals are saved and can be put back with "Restore '
+                  'originals").\n\nStart the game as usual.')
+        return "\n\n".join(partly.split("\n\n")[:1] + text.split("\n\n")[1:])
     if original and e.extra.get("start_language"):  # (it gives way too, see adapter_renpy.START_SCRIPT_WORDS)
         text += ("\n\nIn the game's language menu, the translation takes the place of %s and of %s." % (
             original, e.extra["start_language"]))
@@ -363,6 +370,12 @@ def _written_text(e, op, other=True):
     lines.append(e.extra.get("writing", ""))  # (adapter_unity.writing_note)
     if e.code == "PARTIAL" and e.reason:
         lines.append(e.reason)
+    lines.append(AFTER_BLOCKED.get(e.extra.get("blocked"), ""))
+    if e.extra.get("fast"):  # (see automatic.offer_quality)
+        from .limiter import describe_duration
+        lines.append("%d texts of this game were translated with the Fast model: they stay as they are, unless you "
+                     "want to redo them with Quality (estimated time: %s). Your corrections aren't touched." % (
+                         e.extra["fast"]["texts"], describe_duration(e.extra["fast"]["seconds"])))
     lines += _attempts_text(e)
     if e.remaining and e.code in ("PARTIAL", "TRANSLATOR_BLOCKED"):
         if other:
@@ -474,6 +487,14 @@ STILL_IN_THE_GAME = ('PatchSmith\'s translation is still in the game: press "Res
                      "you play.")
 
 
+# some files of the game could not be written (Project.last_apply["blocked"]): what to do
+AFTER_BLOCKED = {
+    "disk": 'Free up some space on the disk, then press "Reapply": the translations are already done, no need to '
+            "translate them again.",
+    "files": 'Close the game and any programs that might use its files (including your antivirus), then press '
+             '"Reapply": the translations are already done, no need to translate them again.'}
+
+
 def _problem_text(e, op, other=True):
     """Nothing (or not everything) was written: the reason and the next step."""
     reason = e.reason
@@ -517,7 +538,8 @@ def _problem_text(e, op, other=True):
             lines.append('You can try another translator (the local translator has no blocks) and press "Analyze and '
                          'translate" again.')
     elif e.code == "PERMISSIONS":
-        lines.append("Close the game and any programs that might use its files (including your antivirus), then try "
+        lines.append(AFTER_BLOCKED.get(e.extra.get("blocked")) or
+                     "Close the game and any programs that might use its files (including your antivirus), then try "
                      "again. If the game is in the Program Files folder, Windows might be protecting it.")
     elif e.code == "ERROR":
         lines.append("You can create a report to send to anyone who helps you with PatchSmith.")

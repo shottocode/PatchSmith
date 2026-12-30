@@ -1398,14 +1398,19 @@ def il2cpp_problem(info):
     return None
 
 
+def xunity_can_start(folder):
+    """False if this is an IL2CPP game where BepInEx, which loads XUnity, can't start."""
+    info = analyze(folder)
+    return info["backend"] != "il2cpp" or info["architecture"] == "x64" and il2cpp_problem(info) is None
+
+
 def whole_game_tables(folder, texts):
     """True if the game's own text tables (adapter_unity_assets), with this number of texts, are to be taken as the
     texts of the whole game. With few texts they could be only a part of them (e.g. those of an online service): then
     XUnity is needed too, if it can start in this game."""
     if texts >= adapter_unity_assets.WHOLE_GAME or texts < adapter_unity_assets.MIN_TEXTS:
         return texts >= adapter_unity_assets.WHOLE_GAME
-    info = analyze(folder)
-    return info["backend"] == "il2cpp" and (info["architecture"] != "x64" or il2cpp_problem(info) is not None)
+    return not xunity_can_start(folder)
 
 
 def _packages(info, log, **options):
