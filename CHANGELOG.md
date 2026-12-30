@@ -2,6 +2,16 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.8.3
+
+**Choosing the game**
+- You can drag the game's folder onto the window. A shortcut on the Desktop works too, also Steam's, and so does the game's executable: PatchSmith finds the folder.
+
+**More games**
+- Language files that have a `key=text` on each line, such as `en_US.lang`, are now translated, with a backup. Colors, icons and values inside the texts stay as they are.
+- If the game already has your language in files like these, as Minecraft for Windows does, PatchSmith tells you to choose it in the game. Before, it didn't see them.
+- Games made with Unreal Engine 3 or older, such as Dishonored: PatchSmith says whether the game already has your language and, if it doesn't, that this version of Unreal is not supported. Before, it said that it couldn't find files that these games don't have.
+
 ## 0.8.2
 
 **Unity games**

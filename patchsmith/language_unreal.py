@@ -4,7 +4,8 @@ Detection: the folders <Project>/Content/Localization/<Target>/<language>/ in th
 of the engine and of plugins do not count), with the pak's mount point in front of the names, and the languages that
 have their own version of the assets with the texts (<Project>/Content/L10N/<language>/, also in the IoStore
 containers). Paks v3-9 with the adapter_unreal reader; v10-v12 (UE 4.26+, UE5) from the directory index, if it is not
-encrypted.
+encrypted. The games made with Unreal 3 or an older one have no paks: their files of texts end with three letters for
+the language (<Project>/Localization/ITA/x.ita).
 
 Setting: Unreal reads the language at startup from the command line, then from GameUserSettings.ini
 (%LOCALAPPDATA%/<Project>/Saved/Config/<Platform>/, sometimes in the game's folder), section
@@ -34,6 +35,16 @@ _LOCALIZATION = re.compile(r"^([^/]+)/Content/Localization/([^/]+)/([^/]+)/\2\.l
 # assets made for a language: only those that surely hold texts (the others can be voices, or images with words)
 _LOCALIZED_TEXTS = re.compile(r"^([^/]+)/Content/L10N/([^/]+)/(?:.*/)?(?:\w*text\w*|\w*string_?tables?|localization|"
                               r"subtitles?|dialogues?)/.*\.uasset$", re.I)
+
+
+# the languages of Unreal 1-3, as they call their files and folders ("INT": international, that is English)
+_OLD_LANGUAGES = {
+    "int": "en", "ita": "it", "itt": "it", "deu": "de", "det": "de", "fra": "fr", "frt": "fr", "esn": "es", "est": "es",
+    "esm": "es-419", "ptb": "pt-BR", "bra": "pt-BR", "por": "pt", "rus": "ru", "pol": "pl", "cze": "cs", "hun": "hu",
+    "tur": "tr", "dut": "nl", "jpn": "ja", "kor": "ko", "chn": "zh-CN", "chs": "zh-CN", "cht": "zh-TW", "twn": "zh-TW"}
+_OLD_FILES = re.compile(r"\.(?:upk|u|utx|uax)$", re.I)
+# the engine's own messages, which Unreal 1 and 2 keep next to those of the game
+_OLD_ENGINE_WORDS = re.compile(r"(?:core|engine|editor|window|render|setup|startup|unrealed|ucc|\w+drv)\.", re.I)
 
 
 class UnrealLanguageError(ValueError):
@@ -151,6 +162,34 @@ def game_languages(folder):
     if project is None:
         project = _project_from_folders(folder)
     return (languages if read_items else None), project
+
+
+def old_engine(folder):
+    """True for a game made with Unreal 1, 2 or 3: its packages (.upk, .u) and no paks (those of a browser inside the
+    game, locales/en-US.pak, are something else)."""
+    old = False
+    for root, _dirs, files in os.walk(folder):
+        paks = os.path.basename(root).lower() == "paks"
+        if any(f.lower().endswith(".uasset") or paks and f.lower().endswith(".pak") for f in files):
+            return False
+        old = old or any(_OLD_FILES.search(f) for f in files)
+    return old
+
+
+def old_game_languages(folder):
+    """The languages of a game made with an old Unreal (see old_engine): those with at least half as many files of
+    texts as the one with the most. Their files end with the name of the language (Localization/ITA/x.ita with Unreal
+    3, System/x.itt before); the engine's own messages do not count."""
+    count = {}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d.lower() != "engine"]
+        parts = os.path.relpath(root, folder).lower().split(os.sep)
+        if "localization" in parts or parts[-1] == "system":
+            for f in files:
+                code = _OLD_LANGUAGES.get(os.path.splitext(f)[1][1:].lower())
+                if code and not _OLD_ENGINE_WORDS.match(f):
+                    count[code] = count.get(code, 0) + 1
+    return {code for code, n in count.items() if n >= max(count.values()) / 2}
 
 
 def loose_files(folder):

@@ -219,6 +219,47 @@ def main(base):
         except OSError:
             pass
 
+    # --- Unreal 3 and older: no paks, the files of texts end with their language
+    old = os.path.join(base, "Old Unreal")
+
+    def add(path, count=1):
+        for i in range(count):
+            p = os.path.join(old, *path.replace("#", str(i)).split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "wb").write(b'[Menu]\r\nPlay="Play the game"\r\n')
+    add("Game/CookedPC/Map_#.upk", 3)
+    add("Game/CookedPC/Voices_#.INT", 40)
+    add("Game/Localization/INT/Text_#.int", 10)
+    add("Game/Localization/ITA/Text_#.ita", 9)
+    add("Game/Localization/DEU/Text_#.deu", 1)
+    add("Engine/Localization/FRA/Core_#.fra", 10)
+    check("Unreal 3: its languages, without the unfinished ones, the engine's and the voices",
+          language_unreal.old_engine(old) and language_unreal.old_game_languages(old) == {"en", "it"})
+    there = official_language.detect(old, "it", "Unreal")
+    missing = official_language.detect(old, "de", "Unreal")
+    check("Unreal 3: the official language is recognized, and the player is told where to choose it",
+          there["present"] is True and missing["present"] is False
+          and any("in the game options" in r for r in official_language.message(there, "it")))
+    for language_, code in (("it", "OFFICIAL"), ("de", "NOT_SUPPORTED")):
+        path, _, outcome = automatic.analyze_and_translate(old, "auto", language_, "fake", silent)
+        reason = outcome["outcome"].reason
+        check("Unreal 3, language %s: %s (%s)" % (language_, code, reason[:60]),
+              path is None and outcome["outcome"].code == code
+              and ("old version of Unreal" in reason) == (code == "NOT_SUPPORTED"))
+    older = os.path.join(base, "Older Unreal")
+    old = older
+    add("System/Core.u")
+    add("System/Text_#.int", 5)
+    add("System/Text_#.itt", 5)
+    for name in ("Core", "Engine", "Editor", "Window", "WinDrv", "D3DDrv", "Setup", "Startup", "IpDrv", "UnrealEd"):
+        add("System/%s.det" % name)
+    add("Browser/locales/en-US.pak")
+    check("Unreal 1 and 2: the files next to the program, not the engine's; the paks of a browser do not count",
+          language_unreal.old_engine(older)
+          and language_unreal.old_game_languages(older) == {"en", "it"})
+    add("Proj/Content/Paks/Proj.pak")
+    check("a game with paks is not an old one", not language_unreal.old_engine(older))
+
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

@@ -1,6 +1,6 @@
 """Localization files "in lines with an id" (e.g. Dokimon/GameMaker: Localization/english_ui.txt).
 
-Two kinds of file, recognized by their content:
+Three kinds of file, recognized by their content:
 
   LINES (ui, scene...)                   BLOCKS (npc, char, trainer...)
     // comment: left untouched             12                <- line with only the id
@@ -10,6 +10,10 @@ Two kinds of file, recognized by their content:
                                            Second part...    <- another section of the same entry
                                            .                    (e.g. trainer: before/after the battle)
 
+  PAIRS (Minecraft: texts/en_US.lang; also .txt, .ini and .loc files, with [sections] and "quoted texts")
+    ## comment, also with one '#', ';' or '//'
+    menu.play=Play the game    ## comment after a tab
+
 Only the text is translated: ids, separators, comments, empty lines, section ends and line breaks (CRLF)
 stay identical byte for byte. Lines the format does not allow for (errors in the original files)
 are left untouched. Each translation is checked on its own (is_valid): one that would change the way
@@ -18,9 +22,18 @@ is read back and its structure compared.
 """
 import re
 
+from .text import _COLOR, _FILE, _PLACEHOLDER
+
 _SEPARATORS = " \t\u3000"
 _ID_TEXT = re.compile(r"^(\d+(?:\.\d+)*)([ \t\u3000])(.*)$", re.S)
 _ID_ALONE = re.compile(r"^\d+(?:\.\d+)*[ \t\u3000]*$")
+# key=text: the quotes around the text, the comment after it and the ';' or ',' after the quotes are not part of it
+_PAIR = re.compile(r"""^([\w$][^=\t"]{0,199}?[ \t]*=[ \t]*(?P<quote>")?)(.*?)"""
+                   r"""((?(quote)(?<!\\)"[ \t]*[;,]?[ \t]*(?:(?:\#|//).*)?|[ \t]*(?:\t[ \t]*(?:\#|//).*)?))$""")
+_PAIR_COMMENT = re.compile(r"\s*(?:\#|;|//|\[[^\]=]*\]\s*$)|\s*$")
+# a name or a value for the game, not a text
+_CODE_VALUE = re.compile(r"^(?:[A-Za-z]+://\S+|(?!.*\\n[A-Z])\w+(?:(?:[._:\\]|::)\w+)+|\w+(?:/\w+){2,}|"
+                         r"true|false|null)$", re.A)
 _CLOSERS = {".", "\uff0e"}  # '.' and the full-width period (also with spaces around it)
 # numeric prefix that games compare with the id they look for (e.g. Dokimon: every line is a candidate id)
 _NUMBER_PREFIX = re.compile(r"^[\s\u3000\ufeff]*[-+]?(?:\d{0,30}\.)?\d{1,30}")
@@ -65,8 +78,12 @@ def _number_prefix(s):
 
 
 def mode(lines):
-    """'blocks' if the file is made of multi-line entries closed by '.', otherwise 'lines'."""
+    """'pairs' if (almost) every line is key=text, 'blocks' if the file is made of multi-line entries closed by '.',
+    otherwise 'lines'."""
     bodies = [_split_end(r)[0] for r in lines]
+    used = [c for c in bodies if not _PAIR_COMMENT.match(c)]
+    if used and sum(1 for c in used if "=" in c and _PAIR.match(c)) >= 0.95 * len(used):
+        return "pairs"
     periods = sum(1 for c in bodies if _is_closer(c))
     line_entries = sum(1 for c in bodies if _ID_TEXT.match(c) and _ID_TEXT.match(c).group(3).strip())
     return "blocks" if periods >= 3 and periods >= line_entries else "lines"
@@ -76,6 +93,11 @@ def is_valid(pos, original, translated):
     """True if the translation can replace the original without changing how the game reads the file."""
     if "\r" in translated or any(c in _CONTROL_CHARS for c in translated):
         return False
+    if pos[0] in ("pair", "quoted"):  # (the spaces around the text are not part of it: see _analyze_pairs)
+        return ("\n" not in translated and _is_text(translated) and translated == translated.strip()
+                and not re.search(r"\t|(?:^|\s)##", translated)
+                and translated.count('\\"') == original.count('\\"') and (
+                    translated.count('"') == original.count('"') if pos[0] == "quoted" or original[0] == '"' else True))
     if pos[0] == "line":
         return ("\n" not in translated and _is_text(translated) and translated.strip(_SEPARATORS) != ""
                 and not translated.lstrip(_SEPARATORS).startswith("//"))
@@ -105,17 +127,25 @@ class LinesFile:
             text = text[1:]
         self.lines = _split(text)
         self.mode = mode(self.lines)
-        self.units, self.shape, self.anomalies = (_analyze_blocks if self.mode == "blocks"
-                                                else _analyze_lines)(self.lines)
+        self.units, self.shape, self.anomalies = {
+            "blocks": _analyze_blocks, "pairs": _analyze_pairs, "lines": _analyze_lines}[self.mode](self.lines)
 
     def texts(self):
-        """[(position, text)]: position = ('line', i) or ('block', i, j) for lines i..j-1."""
+        """[(position, text)]: position = ('line', i), ('pair', i), ('quoted', i) or
+        ('block', i, j) for lines i..j-1."""
         return list(self.units)
 
     def _write(self, replacements):
         lines = list(self.lines)
         for pos, new in replacements.items():
-            if pos[0] == "line":
+            if pos[0] in ("pair", "quoted"):
+                i = pos[1]
+                body, end = _split_end(lines[i])
+                m = _PAIR.match(body)
+                if not m or "\n" in new or "\r" in new:
+                    raise LinesError("translation not valid for row %d" % (i + 1))
+                lines[i] = m.group(1) + new + m.group(4) + end
+            elif pos[0] == "line":
                 i = pos[1]
                 body, end = _split_end(lines[i])
                 m = _ID_TEXT.match(body)
@@ -149,14 +179,19 @@ class LinesFile:
             return self._write(good_ones), rejected
         except LinesError:
             pass
-        # rare case: check one translation at a time
-        kept = {}
-        for p, t in good_ones.items():
+        # rare case: look for the ones to blame, by halves (a file can have thousands of texts)
+        kept, groups = {}, [list(good_ones)]
+        while groups:
+            group = groups.pop()
             try:
-                self._write({p: t})
-                kept[p] = t
+                self._write({p: good_ones[p] for p in group})
+                kept.update((p, good_ones[p]) for p in group)
             except LinesError:
-                rejected.append(p)
+                half = len(group) // 2
+                if half:
+                    groups += [group[half:], group[:half]]
+                else:
+                    rejected += group
         return self._write(kept), rejected
 
 
@@ -174,6 +209,24 @@ def _analyze_lines(lines):
         else:
             shape.append(("static", line))
             anomalies.append(i + 1)
+    return units, shape, anomalies
+
+
+def _analyze_pairs(lines):
+    units, shape, anomalies = [], [], []
+    for i, line in enumerate(lines):
+        body, end = _split_end(line)
+        comment = _PAIR_COMMENT.match(body)
+        m = None if comment else _PAIR.match(body)
+        text = m.group(3) if m else ""
+        if not _is_text(text) or _CODE_VALUE.match(text) or _FILE.match(text) or _COLOR.match(text) \
+                or not _is_text(_PLACEHOLDER.sub("", text)):
+            shape.append(("static", line))
+            if not m and not comment:
+                anomalies.append(i + 1)
+            continue
+        shape.append(("pair", m.group(1), m.group(4), end))
+        units.append((("quoted" if m.group("quote") else "pair", i), text))
     return units, shape, anomalies
 
 
@@ -212,9 +265,10 @@ def read_file(path):
 
 
 def looks_like_localization(path, minimum=5):
-    """True if the file is in the 'lines with an id' format and has at least 'minimum' texts."""
+    """True if the file is in the 'lines with an id' format and has at least 'minimum' texts. (key=text is also how
+    settings are written: those files are looked for by scan.py, with other conditions.)"""
     try:
         f = read_file(path)
     except (LinesError, OSError):
         return False
-    return len(f.units) >= minimum and len(f.anomalies) <= max(3, len(f.units) // 20)
+    return f.mode != "pairs" and len(f.units) >= minimum and len(f.anomalies) <= max(3, len(f.units) // 20)

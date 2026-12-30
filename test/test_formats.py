@@ -13,7 +13,9 @@ Fake games and files built here, modeled on real ones seen read-only (no texts f
 - Construct game: the project data (data.json, names the game looks up) is never translated, and when an older version
   translated it, the original goes back; the texts table next to it is translated;
 - Unreal without .locres and with an unreadable pak;
-- skipped files written to the log.
+- skipped files written to the log;
+- files with a key=text for each line and the language in their path (Minecraft: texts/en_US.lang): read, translated and
+  rewritten identical except the texts; the game's own translation recognized; settings and launchers left alone.
 Writes only in the temporary folder (PatchSmith's data included); no network (fake translator).
 """
 import hashlib
@@ -23,14 +25,15 @@ import re
 import shutil
 import struct
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from patchsmith import (adapter_csv, adapter_gamemaker, adapter_unreal, adapter_webjson, adapter_webui, adapter_xna,
-                        auto as automatic, backend, interruption,
-                        official_language, project, scan, steam)
+from patchsmith import (adapter_csv, adapter_gamemaker, adapter_lines, adapter_unreal, adapter_webjson,
+                        adapter_webui, adapter_xna, auto as automatic, backend, interruption, official_language,
+                        project, scan, steam)
 from patchsmith.characters import ASCII  # noqa: E402
 import test_gamemaker  # noqa: E402  (data.win builder)
 import test_unreal as fake_unreal  # noqa: E402  (pak and .locres builder)
@@ -849,6 +852,119 @@ def test_log(base):
               and any("few.json (1 texts" in r for r in lines))
 
 
+# --- 9. files with a key=text for each line ----------------------------------------------------------
+
+LANG = {
+    "en_US": ("\ufeff## Menu\r\nmenu.play=Play\r\nmenu.quit = Quit \r\n\r\nmenu.ok=OK\t## the button\r\n"
+              "tip.sword=\u00a7eTake the sword\u00a7r from %1$s: %d left.\t\t## a hint\r\n"
+              "tip.jump=Press :_input_key.jump: to jump\\nover the wall\r\nid.model=mob.pig.say\r\n"
+              "id.url=https://a.b/c\r\n"
+              "id.empty=\r\nid.number=%d / %d\r\nsign.old=The door says \"closed\"\r\n"
+              + "".join("line.%d=The %s is behind the hill.\r\n" % (i, w) for i, w in enumerate(
+                  ("castle", "village", "river", "bridge", "mill", "harbor", "tower")))),
+    "fr_FR": ("## Menu\nmenu.play=Jouer\nmenu.quit=Quitter\nmenu.ok=OK\n"
+              "tip.sword=Prenez l'\u00e9p\u00e9e de %1$s: %d.\n"
+              + "".join("line.%d=Le %s est derri\u00e8re la colline.\n" % (i, w) for i, w in enumerate(
+                  ("ch\u00e2teau", "village", "fleuve", "pont", "moulin", "port", "donjon")))),
+}
+
+
+def pairs_game(folder, italian=False):
+    texts = os.path.join(folder, "data", "packs", "base", "texts")
+    write_bytes(os.path.join(folder, "Game.exe"), b"MZ" + b"\x00" * 100)
+    for name, data in dict(LANG, **({"it_IT": LANG["fr_FR"].replace("Jouer", "Gioca")} if italian else {})).items():
+        write_bytes(os.path.join(texts, name + ".lang"), data.encode("utf-8"))
+    # neither the settings nor the files of a launcher, and nothing for a language that only one file seems to have
+    write_bytes(os.path.join(folder, "config", "en.ini"), b"[video]\nmode=Full screen please\nname=The best game\n" * 9)
+    keys = b"jump=Space\nup=W\ndown=S\nleft=A\nright=D\nfire=Mouse Left\nfont=Noto-Sans.ttf\ncolor=#FFCC00\nbig=on\n" \
+           b"fast=off\nmode=wide\nview=near\nzoom=x\n"
+    for code in ("en", "fr"):
+        write_bytes(os.path.join(folder, "keyboard", code + ".ini"), keys)
+    for code, data in (("it", b"start=Avvia il gioco adesso\nstop=Chiudi la finestra\n"),
+                       ("en", b"start=Start the game now\nstop=Close the window\n")):
+        write_bytes(os.path.join(folder, "launcher", code + ".ini"), data * 9)
+    return os.path.join(texts, "en_US.lang")
+
+
+def test_pairs(base):
+    data = LANG["en_US"].encode("utf-8")
+    f = adapter_lines.LinesFile(data)
+    found = dict(f.texts())
+    check("key=text: the texts without spaces, quotes and comments; no names, addresses and numbers (%d)" % len(found),
+          f.mode == "pairs" and f.serialize({}) == data and not f.anomalies
+          and [t for t in found.values() if "behind" not in t] == [
+              "Play", "Quit", "OK", "\u00a7eTake the sword\u00a7r from %1$s: %d left.",
+              "Press :_input_key.jump: to jump\\nover the wall", 'The door says "closed"'])
+    quoted = b'[UI]\n; a comment\nplay = "Play now"\n// other\nstop=\'Stop\' it\n'
+    f = adapter_lines.LinesFile(quoted)
+    check("key=text with sections, comments and texts in quotes",
+          [t for _, t in f.texts()] == ["Play now", "'Stop' it"]
+          and f.serialize({f.texts()[0][0]: "Gioca ora"}) == quoted.replace(b"Play now", b"Gioca ora"))
+    at = f.texts()[0][0]
+    bad = ["", "Gioca\nora", "Gioca\tora", " Gioca", 'Gioca "ora"', "Gioca ## ora", "123"]
+    check("translations that would break the line are refused",
+          not any(adapter_lines.is_valid(at, "Play now", t) for t in bad)
+          and adapter_lines.is_valid(at, "Play now", "Gioca = ora # 1")
+          and adapter_lines.is_valid(f.texts()[1][0], "'Stop' it", 'Dice "basta"'))
+    code = ('play="Play now";\nquit = "Quit",\nstop="Stop" // the button\nsay="He said \\"hi\\" to me"\n'
+            'over=Game\\nOver\nchinese=\u5f00\u59cb\\n\u6e38\u620f\ncolor=#FFCC00\nfont=Noto-Sans.ttf\n')
+    f = adapter_lines.LinesFile(code.encode())
+    whole, refused = f.serialize_robust(dict(zip([p for p, _ in f.texts()], (
+        "Gioca ora", "Esci", "Ferma", 'Dice "ciao" a me', "Fine", "Via"))))
+    check("texts in quotes with a separator or a comment after them; an escaped quote cannot lose its mark",
+          [t for _, t in f.texts()] == ["Play now", "Quit", "Stop", 'He said \\"hi\\" to me', "Game\\nOver",
+                                        "\u5f00\u59cb\\n\u6e38\u620f"] and refused == [f.texts()[3][0]]
+          and whole.startswith(b'play="Gioca ora";\nquit = "Esci",\nstop="Ferma" // the button\nsay="He'))
+    values = ('yes=Yes/No\nfile=ui/button/ok\nmodel=minecraft:pig\nwait=Loading...\nversion=1.2.3\nhalf="Odd\n'
+              'end=He said "a"\n')
+    f = adapter_lines.LinesFile(values.encode())
+    check("values for the game (paths, names, versions) told apart from short texts",
+          [t for _, t in f.texts()] == ["Yes/No", "Loading...", '"Odd', 'He said "a"'])
+    whole, refused = f.serialize_robust({f.texts()[1][0]: '"Carico"', f.texts()[3][0]: "Dice \u00aba\u00bb"})
+    check("a translation that would be read as a text in quotes stays in the original, the others are written",
+          refused == [f.texts()[1][0]] and b"wait=Loading...\n" in whole and "end=Dice \u00aba\u00bb".encode() in whole)
+    many = adapter_lines.LinesFile(b"".join(b"k%d=Text number %d here\n" % (i, i) for i in range(4000)))
+    wrong = {many.texts()[i][0]: '"in quotes"' for i in (7, 1999, 3998)}
+    start = time.time()
+    whole, refused = many.serialize_robust({p: wrong.get(p, "Testo") for p, _ in many.texts()})
+    check("a big file with three wrong translations: only those stay in the original, at once",
+          sorted(refused) == sorted(wrong) and whole.count(b"=Testo\n") == 3997 and time.time() - start < 20)
+    prose = b"Hello.\nThis is a story = a long one.\nIt goes on.\nAnd on.\n"
+    check("a text with an equals sign is not a key=text file", adapter_lines.LinesFile(prose).mode != "pairs")
+
+    game = os.path.join(base, "Pairs")
+    path = pairs_game(game)
+    before = fingerprints(game)
+    automatic.create_backend = lambda name, log=print: Translator()
+    _, _, outcome = automatic.analyze_and_translate(game, "auto", "it", "dictionary", silent)
+    check("engine not recognized: the texts are found, and translated only if the player wants to try",
+          outcome["outcome"].code == "NOT_SUPPORTED" and "experimental" in outcome["outcome"].actions
+          and fingerprints(game) == before)
+    profile, _, outcome = automatic.analyze_and_translate(game, "auto", "it", "dictionary", silent, force=True)
+    entries = json.load(open(profile, encoding="utf-8"))["file"] if profile else []
+    check("only the English .lang file is translated (%s)" % [e["path"] for e in entries],
+          entries == [{"path": "data/packs/base/texts/en_US.lang", "format": "lines"}])
+    written = adapter_lines.LinesFile(read_bytes(path))
+    now = dict(written.texts())
+    changed = {t for at_, t in found.items() if now.get(at_) != t}
+    check("translated in place, with colors, icons and values as they were (%d texts)" % len(changed),
+          "Play" in changed and len(changed) >= 8 and written.serialize({}) == read_bytes(path)
+          and written.serialize(found) == data
+          and all(c in read_bytes(path) for c in (
+              "\u00a7e".encode(), "\u00a7r".encode(), b"%1$s", b"%d", b":_input_key.jump:", b"\t\t## a hint\r\n")))
+    check("nothing else changed", [k for k in before if fingerprints(game)[k] != before[k]]
+          == [os.path.relpath(path, game)])
+    automatic.restore(game, silent)
+    check("key=text: restored", fingerprints(game) == before)
+
+    official = os.path.join(base, "Pairs with Italian")
+    pairs_game(official, italian=True)
+    before = fingerprints(official)
+    profile, _, outcome = automatic.analyze_and_translate(official, "auto", "it", "dictionary", silent)
+    check("it_IT.lang: official language found, no automatic translation",
+          profile is None and outcome["outcome"].code == "OFFICIAL" and fingerprints(official) == before)
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -864,6 +980,7 @@ def main(base):
     test_construct(base)
     test_unreal(base)
     test_log(base)
+    test_pairs(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

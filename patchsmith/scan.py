@@ -2,7 +2,8 @@
 import json
 import os
 
-from . import adapter_csv, adapter_gamemaker, adapter_ink, adapter_webjson, interruption, web_names
+from . import (adapter_csv, adapter_gamemaker, adapter_gettext, adapter_ink, adapter_lines, adapter_webjson,
+               interruption, web_names)
 from .text import is_readable_text
 
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader",
@@ -15,6 +16,9 @@ OTHER_FORMATS = {
     ".yaml": "YAML", ".yml": "YAML", ".txt": "text", ".rpy": "Ren'Py", ".locres": "Unreal locres",
     ".ks": "KiriKiri/Tyrano", ".csv.import": None, ".translation": "Godot", ".mo": "gettext",
 }
+# files with a key=text for each line (see adapter_lines): the first ones are made for the texts of a language, the
+# others can be anything else, and count only if the game has the same file in more languages
+PAIRS_FORMATS = (".lang", ".txt", ".ini", ".loc")
 CHARS_THRESHOLD = 500
 STRINGS_THRESHOLD = 10
 # a {key: text} file without the language in its name is a text table if at least this share of its values is text
@@ -82,6 +86,50 @@ def _csv_candidate(rel, f):
             "chars": sum(len(t) for t in texts), "stats": {}}
 
 
+def _pairs_candidates(folder, files):
+    """(candidates, paths left out) of the key=text files with their language in the path (texts/en_US.lang).
+    files: {path: (family, language as the game writes it)}."""
+    candidates, left_out, languages = [], [], {}
+    for family, word in files.values():
+        languages.setdefault(family, set()).add(adapter_gettext.language_code(word))
+    for rel, (family, word) in files.items():
+        interruption.check()
+        path, texts = os.path.join(folder, *rel.split("/")), []
+        if rel.lower().endswith(PAIRS_FORMATS[0]) or len(languages[family]) > 1:
+            try:
+                if os.path.getsize(path) <= MAX_JSON_SIZE:
+                    f = adapter_gamemaker.read_original(path, adapter_lines.read_file)
+                    texts = [t for _, t in f.texts()] if f.mode == "pairs" else []
+            except (OSError, adapter_lines.LinesError):
+                pass
+        if texts and not rel.lower().endswith(PAIRS_FORMATS[0]) and \
+                sum(map(is_readable_text, texts)) < TABLE_SHARE * len(texts):
+            texts = []  # the settings of each language (its keys, its font), not its texts
+        if texts:
+            candidates.append({"path": rel, "format": "lines", "family": family, "stats": {},
+                               "file_language": adapter_gettext.language_code(word),
+                               "readable_strings": len(texts), "chars": sum(map(len, texts))})
+        else:
+            left_out.append(rel)
+    return candidates, left_out
+
+
+def _pairs_family(rel):
+    """(family, language as the game writes it) if the file may have the texts of a language, or None. Not the
+    settings, and not the files of the programs that come with a game (its launcher, its installer)."""
+    pattern = adapter_gettext._pattern(rel) if rel.lower().endswith(PAIRS_FORMATS) else None
+    return pattern if pattern and not adapter_gettext._of_a_library(pattern[0]) and \
+        not adapter_gamemaker._TO_SKIP.search(rel) else None
+
+
+def language_of(c):
+    """(language, family) of a candidate, or (None, None): see adapter_gamemaker.path_language and family."""
+    if c.get("family"):
+        return c["file_language"], c["family"]
+    code = adapter_gamemaker.path_language(c["path"])
+    return (code, adapter_gamemaker.family(c["path"])) if code else (None, None)
+
+
 def _mark_localization(candidates):
     """The {key: text} JSON files that are localization files: text tables (see TABLE_SHARE) or files of the
     same family in at least two languages (lang/{L}.json, strings{L}.json). The rules of localization files apply to
@@ -109,7 +157,7 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
     engine_files: list that receives the paths of the engine project data files (see engine_data).
     names: set that receives the names written in the JSON data (see web_names), except those of the language files.
     """
-    candidates, others, large, unreadable, engines, named = [], {}, [], [], {}, {}
+    candidates, others, large, unreadable, engines, named, pairs = [], {}, [], [], {}, {}, {}
     for path in _game_files(folder):
         interruption.check()
         rel = os.path.relpath(path, folder).replace(os.sep, "/")
@@ -146,8 +194,14 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
                 candidates.append(_csv_candidate(rel, f))
             else:
                 others.setdefault(OTHER_FORMATS[extension], []).append(rel)
+        elif _pairs_family(rel):
+            pairs[rel] = _pairs_family(rel)
         elif OTHER_FORMATS.get(extension):
             others.setdefault(OTHER_FORMATS[extension], []).append(rel)
+    found, left_out = _pairs_candidates(folder, pairs)
+    candidates += found
+    for rel in left_out:
+        others.setdefault("text", []).append(rel)
     _mark_localization(candidates)
     if names is not None:
         names.update(*[found for rel, found in named.items()
@@ -172,7 +226,7 @@ def above_threshold(c):
     ink; for localization files the number of texts is enough (one-word labels are short)."""
     if c.get("format") == "csv" or c.get("ink"):
         return True
-    if c.get("localization"):
+    if c.get("localization") or c.get("format") == "lines":
         return c["readable_strings"] >= STRINGS_THRESHOLD
     return c["chars"] >= CHARS_THRESHOLD and c["readable_strings"] >= STRINGS_THRESHOLD
 
@@ -194,6 +248,9 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
             continue
         if c.get("format") == "csv":
             file.append({"path": c["path"], "format": "csv", "column": c["column"], "localization": True})
+            continue
+        if c.get("format") == "lines":
+            file.append({"path": c["path"], "format": "lines"})
             continue
         if c.get("ink"):
             file.append({"path": c["path"], "format": "json", "ink": True, "include": ["root"], "exclude": []})
@@ -241,7 +298,7 @@ def print_summary(candidates, others, log=print, detail=None):
         for c in candidates[:15]:
             marker = "*" if above_threshold(c) else " "
             kind = " (CSV table, column %s)" % c["column"] if c.get("format") == "csv" else \
-                " (language file)" if c.get("localization") else ""
+                " (language file)" if c.get("localization") or c.get("format") == "lines" else ""
             log("  %s %7d characters %5d strings  %s%s" % (marker, c["chars"], c["readable_strings"],
                                                             c["path"], kind))
         log("  (* = included in profile)")

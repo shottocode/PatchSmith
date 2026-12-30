@@ -40,6 +40,11 @@ CASES = [
      ["{font=fonts/A very long folder name/A very long name of a font file.ttf}", "{/font}"]),
     ("Welcome %(name)s, day %(day)02d", ["%(name)s", "%(day)02d"]),
     ("Press [[Enter] to start", ["[["]),
+    # Minecraft: colors after a section sign, icons with a name between colons; not the hours and the smileys
+    ("\u00a7eTake it\u00a7r with :_input_key.use: or :horse_ride:",
+     ["\u00a7e", "\u00a7r", ":_input_key.use:", ":horse_ride:"]),
+    ("See \u00a712 of the contract", []),
+    ("From 10:30_ to 11:30: wait :here: friend :)", []),
     ("Take the [[Sword]] now", ["[Sword]"]),  # a link between two brackets (web games): its name stays as it is
 ]
 

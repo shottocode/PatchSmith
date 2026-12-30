@@ -14,9 +14,10 @@ import struct
 
 from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, gamemaker, language,
                official_language, unity_texts)
-from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_renpy, adapter_rgss, adapter_rpgmaker,
-               adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live, adapter_webjson, archive,
-               configurator, godot3, godot_texts, shared_file, interruption, names, shared_translation, trial)
+from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapter_renpy, adapter_rgss,
+               adapter_rpgmaker, adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live,
+               adapter_webjson, archive, configurator, godot3, godot_texts, shared_file, interruption, names,
+               shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
@@ -83,6 +84,8 @@ REASON_WEB_LIVE = ("The game text is encrypted: PatchSmith translates it for you
                    "the game page, without needing to open the encrypted file. The first time a phrase appears, it "
                    "is in the original language for a moment, then translated; after that, it is always translated.")
 REASON_CRC = "The game checks the integrity (CRC) of the text files: a modified file would not be loaded."
+REASON_OLD_UNREAL = ("The game is made with an old version of Unreal (1, 2 or 3), which keeps its texts in another "
+                     "way: PatchSmith translates the games made with Unreal 4 and 5.")
 REASON_CONSOLE = ("It's a game made for %s, run on the PC by an emulator or a port: its texts are in the game's own "
                   "formats, not in those of a PC engine, and PatchSmith cannot translate them. If you have the disc, "
                   "check whether the version of another region already has your language, or look for a fan "
@@ -449,6 +452,9 @@ def unreal_engine(outcome):
 def _prepare_unreal(folder, existing, origin, dest_lang, outcome, log, backend="google"):
     """Game profile for an Unreal game: the .locres files, or the texts of the assets of a game that has none, are
     translated and a patch pak is added."""
+    if language_unreal.old_engine(folder):
+        log("  " + REASON_OLD_UNREAL)
+        return None, _mark(outcome, "NOT_SUPPORTED", REASON_OLD_UNREAL, engine="unreal", actions=["create_report"])
     info = adapter_unreal.analyze(folder)
     if not info["paks"]:
         log("I can't find the game's .pak archives.")
@@ -1700,13 +1706,17 @@ def _put_back_excluded(folder, rel_paths, log):
 
 
 def _texts_language(folder, rel):
-    """Language recognized from the texts of a JSON file (from the original), or None."""
+    """Language recognized from the texts of a JSON or key=text file (from the original), or None."""
+    path = os.path.join(folder, *rel.split("/"))
     try:
-        data = adapter_gamemaker.read_original(os.path.join(folder, *rel.split("/")),
-                                                 adapter_gamemaker._read_json)
+        if rel.lower().endswith(scan.PAIRS_FORMATS):
+            found = [t for _, t in adapter_gamemaker.read_original(path, adapter_lines.read_file).texts()]
+        else:
+            found = [v for _, _, v in adapter_webjson.leaves(
+                adapter_gamemaker.read_original(path, adapter_gamemaker._read_json))]
     except (OSError, ValueError):
         return None
-    texts = [v for _, _, v in adapter_webjson.leaves(data) if is_readable_text(v)][:3000]
+    texts = [v for v in found if is_readable_text(v)][:3000]
     return language.detect(texts)[0] if texts else None
 
 
@@ -1716,9 +1726,9 @@ def _original_language_only(candidates, folder, origin, dest_lang, log):
     Returns (candidates to keep, removed paths, files in the target language)."""
     families = {}
     for c in candidates:
-        code = adapter_gamemaker.path_language(c["path"])
+        code, family = scan.language_of(c)
         if code:
-            families.setdefault(adapter_gamemaker.family(c["path"]), []).append((c, code))
+            families.setdefault(family, []).append((c, code))
     base = (origin or "auto").split("-")[0].lower()
     remove, target_files = set(), []
     for fam, items in sorted(families.items()):
@@ -2370,6 +2380,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     for f in profile["file"]:
         kind = "interface (menu)" if f.get("format") == "web-ui" else \
             "text table (column %s)" % f.get("column") if f.get("format") == "csv" else \
+            "language file" if f.get("format") == "lines" else \
             "%s (%d fields)" % ("language file" if f.get("localization") else "data", len(f.get("include", [])))
         log(DETAIL + "  - %s: %s" % (f["path"], kind))
     log("  Files with texts to translate: %d" % len(profile["file"]))

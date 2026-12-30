@@ -14,7 +14,8 @@ source code, the button of the page to download it from).
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
 the re-translation of the chosen texts, "Re-translate everything with Quality" and "Start over".
 "Installed games…", next to "Browse…", opens the list of the games installed by Steam, Epic Games, GOG and the other
-stores (gui_games.py): the chosen one's folder goes in the field, as with "Browse…".
+stores (gui_games.py): the chosen one's folder goes in the field, as with "Browse…". So does a folder (or a game's
+shortcut) dropped on the window (drop.py).
 "Shared translation…" uses a translation of the game made by someone else, or puts this one in a file (gui_shared.py).
 """
 import datetime
@@ -31,8 +32,9 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, gui_trial,
-               icon, interruption, language, launch, outcome as outcomes, report, system, updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_shared,
+               gui_trial, icon, interruption, language, launch, outcome as outcomes, report, system, updater,
+               xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -214,8 +216,8 @@ class App:
 
         ttk.Label(frame, text="Game folder:").grid(row=0, column=0, sticky="w")
         self.folder = tk.StringVar(value=prefs.get("folder", ""))
-        # only from "Browse…" and "Installed games…": no paths typed by hand (wrong or half-typed); the text can be
-        # copied
+        # only from "Browse…", "Installed games…" and a folder dropped on the window: no paths typed by hand (wrong or
+        # half-typed); the text can be copied
         self.folder_entry = ttk.Entry(frame, textvariable=self.folder, state="readonly")
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=6)
         self.btn_browse = ttk.Button(frame, text="Browse…", style="Field.TButton", command=self._browse)
@@ -391,6 +393,7 @@ class App:
         self.buttons.append(self.btn_update)
         self.btn_updates_off = ttk.Button(self.news, text="Don't check again", command=self._change_updates)
         self._fit_window()
+        self._drop = drop.attach(root, lambda: not self._busy())
 
         self.root.after(100, self._drain_queue)
         self.root.after(3000, self._watch_live)
@@ -895,6 +898,9 @@ class App:
         finally:  # even if an end-of-operation dialog fails, the window keeps reading the queue
             self.root.after(100, self._drain_queue)
             self._show_progress()
+        dropped = self._drop.take() if self._drop else None
+        if dropped:
+            self._choose_dropped(dropped)
 
     def _show_progress(self):
         """While texts are being translated the bar fills up, with how much is done and how much time is left; in the
@@ -1410,6 +1416,16 @@ class App:
 
     def _choose_folder(self, folder):
         self.folder.set(os.path.normpath(folder))
+
+    def _choose_dropped(self, paths):
+        """What was dropped on the window. Not while a dialog is open: it is asking about the game already chosen."""
+        if self._busy() or str(self.root.tk.call("grab", "current")):
+            return
+        folder = drop.game_folder(paths[0])
+        if folder:
+            self._choose_folder(folder)
+        else:
+            theme.warn(self.root, self.colors, "Missing folder", "Choose a valid game folder.")
 
     def _installed_games(self):
         """"Installed games…": the window with the games installed by the stores; the chosen one's folder goes in the

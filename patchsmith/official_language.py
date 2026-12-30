@@ -200,6 +200,9 @@ def languages_in_files(folder, engine, dest_lang):
                         "roots": roots, "found": bool(languages) and language.best(languages, dest_lang) is not None}
     if engine == "Unreal":
         from . import language_unreal
+        if language_unreal.old_engine(folder):
+            languages = language_unreal.old_game_languages(folder)
+            return languages or None, {"kind": "unreal-old", "found": language.best(languages, dest_lang) is not None}
         languages, project = language_unreal.game_languages(folder)
         tag = language_unreal.target_tag(languages, dest_lang) if languages else None
         return languages, {"kind": "unreal", "project": project, "tag": tag, "found": tag is not None}

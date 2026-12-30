@@ -1,10 +1,10 @@
-# PatchSmith (v0.8.2)
+# PatchSmith (v0.8.3)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.8.2 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.2/PatchSmith-0.8.2-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.8.3 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -22,9 +22,9 @@ Solo per Windows. L'interfaccia è in italiano, inglese, spagnolo, portoghese br
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.8.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.2/PatchSmith-0.8.2-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.8.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
-3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**.
+3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**. Puoi anche trascinare sulla finestra la cartella del gioco, o il suo collegamento.
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**. Per vedere prima come se la cava il traduttore, **Prova 20 frasi** mostra alcune frasi del gioco tradotte e quanto ci vuole per il gioco intero, senza scriverci nulla.
 5. Avvia il gioco (anche con il pulsante **Avvia il gioco** della finestra finale).
 
@@ -64,7 +64,8 @@ Dal sorgente serve **Python 3.10+** con Tkinter (nessun'altra libreria): avvia `
 | Unity IL2CPP (64 bit) senza tabelle dei testi | **Supportato**: installa BepInEx 6 + XUnity.AutoTranslator per IL2CPP. Il primo avvio del gioco richiede qualche minuto in più (BepInEx si prepara una volta, con internet). **Nuovo**: anche con Unity 6.5.1 e successivi |
 | Unreal Engine 4.26+ e 5 (pak non cifrati, anche con IoStore e compressi con Oodle) | **Supportato**, come Unreal 4 |
 | Unreal Engine senza file `.locres` | **Supportato (nuovo)**: PatchSmith legge i testi dai dati del gioco e aggiunge la traduzione in un nuovo pak di patch. Quelli che Unreal stesso non può tradurre restano nella lingua originale |
-| Unity IL2CPP a 32 bit senza tabelle dei testi, pak Unreal cifrati, GameMaker compilato con YYC senza file di testo, RPG Maker 2000 e 2003, KiriKiri, Wolf | Riconosciuti, non ancora supportati |
+| Giochi con file di lingua che hanno `chiave=testo` su ogni riga (`.lang`; anche `.txt`, `.ini` e `.loc`, quando ce n'è uno per ogni lingua) | **Supportati (nuovo)**: PatchSmith traduce il file della lingua originale, con una copia di sicurezza. Se la tua lingua c'è già, te lo dice |
+| Unity IL2CPP a 32 bit senza tabelle dei testi, pak Unreal cifrati, Unreal Engine 3 e precedenti, GameMaker compilato con YYC senza file di testo, RPG Maker 2000 e 2003, KiriKiri, Wolf | Riconosciuti, non ancora supportati |
 | Giochi per console fatti girare sul PC da un emulatore o da un port (Xbox, PlayStation, Nintendo...) | Riconosciuti, non supportati: i loro testi sono nei formati propri di ogni gioco, non in quelli di un motore per PC |
 
 La traduzione automatica non ha contesto: la qualità è quella di una traduzione automatica.

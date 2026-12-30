@@ -37,6 +37,8 @@ _PLACEHOLDER = re.compile(
     r"|\\[A-Za-z]+(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?"  # also one inside the other: \c[\v[1]]
     r"|\\[{}$.|!><^]"
     r"|\*\*"
+    r"|\u00a7(?:[a-z]|\d(?!\d))"  # colors and styles after a section sign (Minecraft: \u00a7e, \u00a7r); not "\u00a712"
+    r"|(?<![\w:]):(?=\w*[_.])[a-z_][\w.]*:(?!\w)"  # icons with a name between colons (:horse_ride:, :_input_key.jump:)
     r"|\[[A-Za-z_][\w.:]*\]"  # [x], [Input:12], [Button:LeftStick]
     r"|\[[A-Za-z_][\w.]*(?:\[[\w.'\"]{1,40}\][\w.]*)*(?::[\w.,+]+)?(?:![a-z]{1,4})?\]"  # Ren'Py: [name!t], [bag[0]]
     r"|\[\[(?=[^\[\]\d])(?![^\[\]\n]*\]\])"  # Ren'Py: a bracket written as such ([[Enter]), not a link ([[Sword]])
