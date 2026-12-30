@@ -1,10 +1,10 @@
-# PatchSmith (v0.8.3)
+# PatchSmith (v0.8.4)
 
 *Pagina web: [shottocode.github.io/PatchSmith/it](https://shottocode.github.io/PatchSmith/it/). English: [README.md](README.md). Tutti i dettagli tecnici (motore per motore, controlli, riga di comando, prove): [docs/TECNICO.md](docs/TECNICO.md) (in inglese: [docs/TECHNICAL.md](docs/TECHNICAL.md)).*
 
 *Il fabbro delle patch per i videogiochi: oggi traduzioni native, domani risoluzioni e configurazioni.*
 
-**[Scarica PatchSmith 0.8.3 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
+**[Scarica PatchSmith 0.8.4 per Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.4/PatchSmith-0.8.4-windows.zip)** · [Novità](CHANGELOG.md) (in inglese)
 
 PatchSmith traduce automaticamente i testi di un videogioco **dentro il gioco stesso**, come una localizzazione ufficiale: niente overlay, sia i dati del gioco sia i menu. È gratuito, funziona anche senza internet con un traduttore che gira sul tuo PC e fa sempre una copia di sicurezza dei file originali: con un clic torna tutto com'era.
 
@@ -22,7 +22,7 @@ Solo per Windows. L'interfaccia è in italiano, inglese, spagnolo, portoghese br
 
 ## Scarica e avvia
 
-1. Scarica [`PatchSmith-0.8.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
+1. Scarica [`PatchSmith-0.8.4-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.4/PatchSmith-0.8.4-windows.zip) ed estrailo dove vuoi (Python è incluso: niente da installare). Il pulsante verde **Code > Download ZIP** di questa pagina non è il programma: contiene solo il codice sorgente, senza `PatchSmith.exe`.
 2. Fai doppio clic su **`PatchSmith.exe`**. La prima volta Windows può mostrare **"PC protetto da Windows"**: PatchSmith è gratuito e il suo eseguibile non è firmato con un certificato a pagamento, quindi Windows non lo conosce ancora. Clicca **Ulteriori informazioni**, poi **Esegui comunque**. Il codice è tutto qui su GitHub, e la pagina della release mostra l'impronta SHA-256 dello zip per verificare che sia quello originale.
 3. **Sfoglia…**: scegli la cartella del gioco (quella con il suo eseguibile), oppure scegli il gioco dall'elenco di quelli installati da Steam, Epic Games, GOG e altri negozi con **Giochi installati…**. Puoi anche trascinare sulla finestra la cartella del gioco, o il suo collegamento.
 4. Lascia **Da** su "Rileva automaticamente" e **A** sulla tua lingua, poi premi **Analizza e traduci**. Per vedere prima come se la cava il traduttore, **Prova 20 frasi** mostra alcune frasi del gioco tradotte e quanto ci vuole per il gioco intero, senza scriverci nulla.
@@ -84,6 +84,7 @@ La traduzione automatica non ha contesto: la qualità è quella di una traduzion
 
 - Ogni file che PatchSmith cambia viene prima copiato (dell'archivio di un gioco web, solo la parte che cambia); **Ripristina originali** rimette file identici e toglie tutto quello che ha aggiunto (i file che hai modificato a mano restano). Dove può, PatchSmith *aggiunge* soltanto file e lascia intatti quelli del gioco.
 - Prima di partire controlla che il gioco sia chiuso, che nella cartella si possa scrivere, che ci sia spazio sul disco e che il traduttore sia pronto.
+- Quando né i file del gioco né Steam sul tuo PC dicono che un gioco ha la tua lingua, PatchSmith lo chiede alla pagina pubblica del negozio di Steam, così non traduce un gioco che ce l'ha già. Invia solo il nome del gioco o il suo numero di Steam, niente su di te, e il log mostra cosa invia. Per spegnerlo, chiudi PatchSmith e scrivi `"ask_steam": false` in `settings.json`.
 - Dopo che hai giocato guarda cosa è successo (crash, file rimessi da un aggiornamento del gioco, lettere che i font del gioco non sanno disegnare) e corregge da solo quello che si può correggere in sicurezza.
 - Le lettere che i font del gioco non hanno diventano le più simili, e le etichette che non ci starebbero si chiedono più corte al traduttore locale. Nei giochi Unity con TextMesh Pro, una traduzione troppo lunga per il suo spazio viene anche scritta più piccola.
 

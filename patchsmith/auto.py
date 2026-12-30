@@ -2179,7 +2179,8 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     log("  Engine: %s" % (rpg_maker or outcome.get("main_engine") or "not recognized"))
     if not translate_anyway:
         # does the game already have the official translation? Then that one is used, not a machine translation
-        official = official_language.detect(folder, dest_lang, outcome.get("main_engine"), log)
+        official = official_language.detect(folder, dest_lang, outcome.get("main_engine"), log,
+                                            ask=not detection.console(outcome))
         if official["present"] and trial.running():  # (it is only said: activating it changes the game)
             return None, _mark(outcome, "OFFICIAL", official_language.message(official, dest_lang)[0],
                                actions=["choose_language", "translate_anyway"])

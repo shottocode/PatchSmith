@@ -33,8 +33,8 @@ import webbrowser
 from tkinter import filedialog, ttk
 
 from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_shared,
-               gui_trial, icon, interruption, language, launch, outcome as outcomes, report, system, updater,
-               xunity_service)
+               gui_trial, icon, interruption, language, launch, outcome as outcomes, report, steam_store, system,
+               updater, xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -200,6 +200,7 @@ class App:
         self.music_on = bool(prefs.get("music", False))  # off by default (button with the note)
         self.updates_on = prefs.get("updates") is not False  # the daily check for a newer version (github.py)
         self._updates_checked = prefs.get("updates_checked")  # the day of the last answer (YYYY-MM-DD)
+        self._ask_steam = steam_store.wanted(_settings())  # only from the file, no button
         self._latest_version = prefs.get("latest_version")  # ... and the version it gave
         self._sound_pending = False  # true at the end of an operation, until the first dialog (_dialog_sound)
         self._forced_sound = None  # the sound to use for the next dialog instead of the one of its type
@@ -622,7 +623,7 @@ class App:
                 "local_model": self._model_key() if self._model_chosen or self._local_ready() else None,
                 "interface": getattr(self, "ui_lang", ui.current()),
                 "updates": self.updates_on, "updates_checked": self._updates_checked,
-                "latest_version": self._latest_version}
+                "latest_version": self._latest_version, "ask_steam": self._ask_steam}
         if getattr(self, "ai", None):
             data.update(self.ai.settings())
         try:

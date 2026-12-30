@@ -503,6 +503,13 @@ def _trial_updates():
         root, app, text = window({}, lambda a: a.news.winfo_manager())
         root.destroy()
         check("newer version: with PATCHSMITH_UPDATES=0 the window asks nothing", not asked and not text)
+        kept = []
+        for saved in ({}, {"ask_steam": False}):
+            root, app, text = window(saved, lambda a: a.news.winfo_manager())
+            app._save_settings()
+            root.destroy()
+            kept.append(settings()["ask_steam"])
+        check("settings: the question to Steam's store stays off, if the file says so", kept == [True, False])
         os.environ["PATCHSMITH_UPDATES"] = "1"
         root, app, text = window({}, lambda a: a.news.winfo_manager())
         check("newer version: line with both numbers, and the answer remembered (%s)" % text,

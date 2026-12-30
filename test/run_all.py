@@ -78,6 +78,7 @@ def environment(folder):
     # the tests check the texts of the code (test_ui_language chooses Italian)
     test_env["PATCHSMITH_INTERFACE"] = "en"
     test_env["PATCHSMITH_UPDATES"] = "0"  # no network: the window does not ask GitHub for a newer version
+    test_env["PATCHSMITH_ASK_STEAM"] = "0"  # ... nor Steam's store for the languages of the fake games
     return test_env
 
 

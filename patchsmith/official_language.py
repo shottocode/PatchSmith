@@ -2,7 +2,8 @@
 translating.
 
 Sources:
-1. Steam: for a game installed from Steam, Steam's cache (appinfo) lists the official languages;
+1. Steam: for a game installed from Steam, Steam's cache (appinfo) lists the official languages; if that cache does not
+   know the game and its files do not have the language, the game's page in Steam's store (steam_store.py);
 2. the game's files, engine by engine (Unreal: .locres per language; Unity: I2 / Unity Localization languages;
    XNA/.NET: satellites; GameMaker: files per language; for a Unity game that Steam does not know, also the
    language of the sentences in its files);
@@ -21,7 +22,7 @@ import hashlib
 import json
 import os
 
-from . import adapter_unity, language, legacy, steam, trial
+from . import adapter_unity, language, legacy, steam, steam_store, trial
 from .text import DETAIL
 
 
@@ -69,8 +70,9 @@ def _now():
 
 # --- detection ------------------------------------------------------------------------------------
 
-def detect(folder, dest_lang, engine=None, log=None):
-    """What is known about the 'dest_lang' language in the game.
+def detect(folder, dest_lang, engine=None, log=None, ask=True):
+    """What is known about the 'dest_lang' language in the game. ask=False: Steam's store is not asked (a game made for
+    a console is not the one of the store).
 
     {'present': True/False/None, 'language': the code of the language found (the other variety of Portuguese or Spanish,
      if the game has only that one), 'sources': [text], 'notes': [text], 'steam': installation info or None,
@@ -91,8 +93,19 @@ def detect(folder, dest_lang, engine=None, log=None):
         if log:
             log("  ! Check of the languages in the files failed (%s: %s)" % (type(e).__name__, e))
     r["engine"] = engine_data
+    root = engine_data.get("root") if engine_data.get("kind") == "sheet" else None
+    if not info and root and os.path.normcase(root) != os.path.normcase(os.path.abspath(folder)):
+        # the folder above the game was chosen: the Steam installation is recognized from the game's folder
+        root_info, _, root_says, sel_root = _steam_data(root, names, log, installed_only=True)
+        if root_info:
+            info, known, steam_says, selectable = root_info, None, root_says, sel_root
     steam_knows = steam_says is not None and (info or known.get("similar_folder"))
-    if engine == "Unity" and len(present or ()) < 2 and not engine_data.get("found") and not steam_knows:
+    page = page_code = None
+    if ask and names and not steam_knows and not engine_data.get("found"):
+        page = steam_store.find(folder, info or (known if known and known.get("similar_folder") else None), log)
+        page_code = next((c for c, n in names if n in page["languages"]), None) if page else None
+    if engine == "Unity" and len(present or ()) < 2 and not engine_data.get("found") and not steam_knows \
+            and not page_code:
         # (a game that lists its languages lists them all: its files are not read only for this)
         try:
             in_files_code = adapter_unity.language_in_texts(folder, dest_lang, log or (lambda _message: None))
@@ -101,12 +114,6 @@ def detect(folder, dest_lang, engine=None, log=None):
                 log("  ! Check of the languages in the files failed (%s: %s)" % (type(e).__name__, e))
         if in_files_code:
             present, engine_data["found"] = set(present or ()) | {in_files_code}, True
-    root = engine_data.get("root") if engine_data.get("kind") == "sheet" else None
-    if not info and root and os.path.normcase(root) != os.path.normcase(os.path.abspath(folder)):
-        # the folder above the game was chosen: the Steam installation is recognized from the game's folder
-        root_info, _, root_says, sel_root = _steam_data(root, names, log, installed_only=True)
-        if root_info:
-            info, known, steam_says, selectable = root_info, None, root_says, sel_root
     r["steam_selectable"] = selectable
     if info:
         r["steam"], r["steam_language"] = info, info.get("language")
@@ -120,7 +127,8 @@ def detect(folder, dest_lang, engine=None, log=None):
                                  "Steam: %s is not one of the official languages") % label)
     in_files = None if present is None else bool(engine_data.get("found"))
     # a code without a region in the files ('pt') does not say which variety it is: Steam does
-    r["language"] = in_files_code if in_files_code and ("-" in in_files_code or not steam_code) else steam_code
+    r["language"] = in_files_code if in_files_code and ("-" in in_files_code or not steam_code) else \
+        steam_code or page_code
     if in_files:
         r["sources"].append("Game files: the %s language is present" % (
             language.known_label(in_files_code) if in_files_code and
@@ -143,6 +151,18 @@ def detect(folder, dest_lang, engine=None, log=None):
                 r["notes"].append("Perhaps it's the Steam game %s, which has %s official language support: if that's "
                                  "the case, look for the language setting in the game options or in the launcher."
                                  % (game, label))
+    if page and not in_files:
+        page_name = page["name"] + (", %d" % page["year"] if page["year"] else "")
+        # (the files do not list the game's languages: with only one it may be the engine's; or it is surely that game)
+        if in_files is None or len(present) < 2 or info:
+            r["present"] = bool(page_code)
+            r["sources"].append(("Steam's store (%s): %s is one of the official languages" if page_code else
+                                 "Steam's store (%s): %s is not one of the official languages") % (
+                                     page_name, language.known_label(page_code or dest_lang)))
+        elif page_code:
+            r["notes"] = ["Steam's store (%s): %s is one of the official languages, but the game's files don't have "
+                          "it: perhaps it is in a newer version, or in a part of the game to download."
+                          % (page_name, language.known_label(page_code))]
     return r
 
 

@@ -1,4 +1,4 @@
-# PatchSmith (v0.8.3)
+# PatchSmith (v0.8.4)
 
 *In italiano: PatchSmith è un traduttore automatico di videogiochi per Windows, gratuito e open source, che traduce in italiano i giochi senza traduzione italiana, dentro il gioco stesso. **[Leggi tutto in italiano](LEGGIMI.md)**.*
 
@@ -6,7 +6,7 @@
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.8.3 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.8.4 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.4/PatchSmith-0.8.4-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -24,7 +24,7 @@ Windows only. The interface is in English, Italian, Spanish, Brazilian Portugues
 
 ## Download and start
 
-1. Download [`PatchSmith-0.8.3-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.3/PatchSmith-0.8.3-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.8.4-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.4/PatchSmith-0.8.4-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**. You can also drag the game's folder, or its shortcut, onto the window.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**. To see first how the translator does, **Try 20 phrases** shows a few phrases of the game translated, and how long the whole game takes, without writing anything into it.
@@ -86,6 +86,7 @@ Machine translation has no context: expect machine-translation quality.
 
 - Every file PatchSmith changes is backed up first (of a web game's packed archive, only the part that will change); **Restore originals** puts back identical files and removes everything it added (files you edited by hand are kept). Where it can, PatchSmith only *adds* files and leaves the game's own files untouched.
 - Before starting it checks that the game is closed, that the folder is writable, that there is enough disk space and that the translator is ready.
+- When neither the game's files nor Steam on your PC say that a game has your language, PatchSmith asks Steam's public store page, so it doesn't translate a game that already has it. It sends only the game's name or its Steam number, nothing about you, and the log shows what it sends. To turn it off, close PatchSmith and set `"ask_steam": false` in `settings.json`.
 - After you play, it looks at what happened (crashes, files restored by a game update, letters the game's fonts cannot draw) and fixes what it can fix safely.
 - Letters the game's fonts lack are replaced with the closest ones, and labels that would not fit are asked shorter from the local translator. In Unity games with TextMesh Pro, a translation too long for its space is also drawn smaller.
 

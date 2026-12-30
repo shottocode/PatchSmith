@@ -2,6 +2,12 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.8.4
+
+**Games that already have your language**
+- When Steam on your PC doesn't know a game (one from Epic Games or GOG, for example) and its files don't show your language, PatchSmith now asks Steam's public store page. If your language is there, it tells you to choose it in the game, instead of translating it again or saying that the game is not supported: this happened with Dragon Quest I & II HD-2D Remake, Pragmata and Soulstone Survivors. The message shows the name and the year of the page, so you can see that it is your game.
+- It sends only the game's name or its Steam number, nothing about you, and the log shows what it sends. To turn it off, close PatchSmith and set `"ask_steam": false` in `settings.json`.
+
 ## 0.8.3
 
 **Choosing the game**

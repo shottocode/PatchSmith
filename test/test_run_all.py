@@ -58,8 +58,10 @@ def test_environment(base):
     check("environment: none of the PATCHSMITH_* and OLLAMA_* of whoever runs the tests",
               "OLLAMA_HOST" not in singular and not inside(singular["PATCHSMITH_DATA"], os.environ["PATCHSMITH_DATA"])
               and not [k for k in singular if k.upper().startswith("PATCHSMITH_")
-                       and k not in ("PATCHSMITH_DATA", "PATCHSMITH_INTERFACE", "PATCHSMITH_UPDATES")]
-              and singular.get("PATCHSMITH_INTERFACE") == "en" and singular.get("PATCHSMITH_UPDATES") == "0")
+                       and k not in ("PATCHSMITH_DATA", "PATCHSMITH_INTERFACE", "PATCHSMITH_UPDATES",
+                                     "PATCHSMITH_ASK_STEAM")]
+              and singular.get("PATCHSMITH_INTERFACE") == "en" and singular.get("PATCHSMITH_UPDATES") == "0"
+              and singular.get("PATCHSMITH_ASK_STEAM") == "0")
     del os.environ["PATCHSMITH_DATA"], os.environ["OLLAMA_HOST"]
 
 
