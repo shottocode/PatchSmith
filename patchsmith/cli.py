@@ -353,14 +353,14 @@ def cmd_local(a):
         if not test["ok"]:
             return 2
     _log("Local translator: %s (in %s)" % ({"ready": "ready"}.get(ollama.state(), ollama.state()), ollama.folder()))
-    for k, m in ollama.MODELS.items():
+    for k, m in ((k, ollama.MODELS[k]) for k in ollama.offered()):
         _log("  %-4s %-30s %s" % (k, m["label"], "downloaded" if ollama.model_present(k) else
                                   "to download (%.1f GB)" % m["gb"]))
     if ollama.state() != "ready":
         key, reason = ollama.recommended_model()
         _log(reason)
         _log("To install it: python -I smith.py local --install %s (or %s, or both)"
-             % (key, "4b" if key == "12b" else "12b"))
+             % (key, next(k for k in ("1.8b", "7b") if k != key)))
     return 0
 
 
@@ -463,9 +463,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_services)
 
     s = sub.add_parser("local", aliases=["locale"],
-                       help="local translator (Ollama + TranslateGemma): status and installation")
-    s.add_argument("--install", "--installa", dest="install", nargs="+", choices=["4b", "12b"],
-                   help="download and install Ollama and the chosen models (4b: 3.3 GB, 12b: 8.1 GB)")
+                       help="local translator (Ollama + Hy-MT3): status and installation")
+    s.add_argument("--install", "--installa", dest="install", nargs="+", choices=["1.8b", "7b"],
+                   help="download and install Ollama and the chosen models (1.8b: 1.4 GB, 7b: 5.2 GB)")
     s.set_defaults(fn=cmd_local)
 
     s = sub.add_parser("xunity-service", aliases=["servizio-xunity"],
@@ -484,7 +484,7 @@ def main(argv=None):
                    help="create or complete the language (e.g., en, fr) using the local translator")
     s.add_argument("--name", "--nome", dest="name", metavar="NAME",
                    help="language name within the language itself (e.g., English, Français)")
-    s.add_argument("--model", "--modello", dest="model", default="4b", choices=["4b", "12b"],
+    s.add_argument("--model", "--modello", dest="model", default="7b", choices=["1.8b", "7b", "4b", "12b"],
                    help="local translator model")
     s.add_argument("--flag", "--bandiera", dest="flag", metavar="JSON",
                    help='flag in JSON, e.g. {"vertical": ["#0055a4", "#ffffff", "#ef4135"]}')

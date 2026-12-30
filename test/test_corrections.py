@@ -3,7 +3,7 @@
 stay the previous ones, shared translation memory, problemi.json) and writing into the game on its own ("Reapply"),
 for a web game, a GameMaker game with the line space and a Unity game (XUnity cache line replaced, the others
 identical; game open; line changed by hand after the fix). Then "Re-translate selected" (new requests, also for
-lines fixed by hand), "Re-translate everything with Quality (12B)" (fixes made by hand stay), the Quality model
+lines fixed by hand), "Re-translate everything with Quality" (fixes made by hand stay), the Quality model
 to install, "Start over" (backup copy, shared translation memory), "Open the file (advanced)" with no program
 for .json files, a damaged translations file, and the "Fix translations" buttons in the end dialogs.
 
@@ -374,8 +374,8 @@ def test_web(base, root, app):
         f.tree.selection_add(str(f.idx["Continue your journey"]))
         f.retranslate_selected()  # local translator chosen but not installed: it says so, the window stays
         without_local = (WINDOWS[-1][0], f.top.winfo_exists())
-        ollama.state, ollama.model_present = (lambda: "ready"), (lambda key: key == "4b")
-        ANSWERS[:] = ["4b"]
+        ollama.state, ollama.model_present = (lambda: "ready"), (lambda key: key == "1.8b")
+        ANSWERS[:] = ["1.8b"]
         f.retranslate_selected()
         models = WINDOWS[-1][2]
         wait_for(app, root)
@@ -384,13 +384,13 @@ def test_web(base, root, app):
         ollama.state, ollama.model_present = real_state, real_present
     check("Re-translate selected: without the local translator it says so; with the local translator you pick the "
               "model (only the downloaded ones)", without_local == ("Local translator to install", True)
-              and models == [("Local translator: Fast (4B)", "4b"), ("Cancel", None)])
+              and models == [("Local translator: Fast (1.8B)", "1.8b"), ("Cancel", None)])
     mem, auto, texts = read_file(memory), read_file(auto_file), read_file(texts_file)
     check("Re-translate selected: also the line fixed by hand, with new requests (round 1), then written to the game",
               mem["Start a new game"] == "Comincia una partita nuova" and mem["Continue your journey"] ==
               "Prosegui il viaggio" and auto["Start a new game"] == "Comincia una partita nuova"
               and new.rounds and all(g and min(g) >= 1 for g in new.rounds)
-              and texts["menu"]["start"] == "Comincia una partita nuova" and to_ask == [("local", "4b")])
+              and texts["menu"]["start"] == "Comincia una partita nuova" and to_ask == [("local", "1.8b")])
     check("Re-translate: end dialog 'Translations redone' with how many", WINDOWS[-1][0] == "Translations redone"
               and "I re-translated 2 of 2 texts." in WINDOWS[-1][1])
     # pressing "Re-translate selected" again on the same line the requests are new again (random round, never 0):
@@ -410,7 +410,7 @@ def test_web(base, root, app):
               two == [[[5]], [[9]]] and min(random_rounds) >= 1 and len(random_rounds) > 1
               and read_file(memory)["Start a new game"] == "Avvia la partita 1")
 
-    # Re-translate everything with Quality (12B): fixes made by hand stay
+    # Re-translate everything with Quality: fixes made by hand stay
     corrections.save(path, {"Options and settings": "Opzioni varie"})
     real_state, real_present = ollama.state, ollama.model_present
     ollama.state, ollama.model_present = (lambda: "ready"), (lambda key: True)
@@ -427,22 +427,22 @@ def test_web(base, root, app):
         corrections.create_translator = real_create
         ollama.state, ollama.model_present = real_state, real_present
     mem = read_file(memory)
-    check("Re-translate everything with Quality (12B): the Quality model, the fixes made by hand stay (also in the "
+    check("Re-translate everything with Quality: the Quality model, the fixes made by hand stay (also in the "
               "question), the machine translations redone with the normal requests",
-              to_ask[-1] == ("local", "12b") and "Your manual corrections (2) stay" in question[1]
+              to_ask[-1] == ("local", "7b") and "Your manual corrections (2) stay" in question[1]
               and mem["Options and settings"] == "Opzioni varie" and mem["Quit to the desktop"] == "Torna al desktop"
               and mem["Lantern Keeper"] == "Guardiano" and "Options and settings" not in quality.asked
               and all(not g or not any(g) for g in quality.rounds))
     # ... without the Quality model: offer to install it, then it re-translates on its own
     install = []
-    real_install = app._install_12b_and_retranslate
-    app._install_12b_and_retranslate = lambda: install.append(True)
+    real_install = app._install_quality_and_retranslate
+    app._install_quality_and_retranslate = lambda: install.append(True)
     try:
         f = app._fix()
         ANSWERS[:] = ["install"]
         f.retranslate_all()
     finally:
-        app._install_12b_and_retranslate = real_install
+        app._install_quality_and_retranslate = real_install
     check("Re-translate everything without the Quality model: 'Quality model to install', then installation and "
               "re-translation", install == [True] and WINDOWS[-1][0] == "Quality model to install"
               and not f.top.winfo_exists())
@@ -451,11 +451,11 @@ def test_web(base, root, app):
     only = []
     app._install_local = lambda then=None, only_=only, **k: (install.append(then), only_.append(k.get("only")))
     try:
-        app._install_12b_and_retranslate()
+        app._install_quality_and_retranslate()
     finally:
         app._install_local = real_install_local
     check("... the local translator with the Quality model chosen, and the re-translation after the installation",
-              app._chosen == "local" and app._model_key() == "12b" and callable(install[-1]) and only == ["12b"])
+              app._chosen == "local" and app._model_key() == "7b" and callable(install[-1]) and only == ["7b"])
 
     # from the end dialogs: "Fix translations" opens the right list; "Show remaining" offers it
     app._action("fix", outcome.Outcome("PARTIAL", written=True, extra={"hand_fixes_discarded": 1}))
@@ -865,7 +865,7 @@ def main(base):
     automatic.GAME_SPACE = automatic.DATA_SPACE = 0
     steam.steam_folder = lambda: None
     ollama.folder = lambda: os.path.join(base, "ollama")  # local translator not installed (unless the test says so)
-    ollama.recommended_model = lambda gb=None: ("4b", "test")
+    ollama.recommended_model = lambda gb=None: ("1.8b", "test")
     theme.choose = _choose
     theme.warn = theme.inform = theme.error = _warn
     theme.ask = lambda _g, _c, title_text, text: WINDOWS.append((title_text, text, [])) or False

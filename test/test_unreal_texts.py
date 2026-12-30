@@ -67,10 +67,11 @@ def table(namespace, entries):
         b"".join(fs(k) + fs(s) for k, s in entries) + b"\xc1\x83\x2a\x9e"
 
 
-def header(classes, described=("TextProperty",)):
-    """A cooked .uasset (Unreal 4) whose objects are of these classes."""
+def header(classes, described=("TextProperty",), package=None, ue5=0):
+    """A cooked .uasset whose objects are of these classes: of Unreal 4 or, with the name of the package, of 5.1."""
     names = ["None", "Package", "Class"] + list(classes) + list(described)
-    start = b"\xc1\x83\x2a\x9e" + b"\x00" * 16 + b"\x05\x00\x00\x00None\x00" + struct.pack("<I", 0x80000000)
+    start = b"\xc1\x83\x2a\x9e" + b"\x00" * (16 if not package else 24 + 4 * ue5) + fs(package or "None") + \
+        struct.pack("<I", 0x80000000)
     at = len(start) + 4 * 20
     name_table = b"".join(fs(n) + b"\x11\x22\x33\x44" for n in names)
     imports_at = at + len(name_table)
@@ -79,7 +80,9 @@ def header(classes, described=("TextProperty",)):
     exports = b"".join(struct.pack("<i", -i - 1) + b"\x00" * 100 for i in range(len(classes)))
     after = exports_at + len(exports)
     fields = [len(names), at, 0, 0, len(classes), exports_at, len(classes), imports_at, after] + [0] * 11
-    return start + struct.pack("<20i", *fields) + name_table + imports + exports + b"\x00" * 16
+    data = start + struct.pack("<20i", *fields) + name_table + imports + exports + b"\x00" * 16
+    size = data.index(fs(package)) - 4 if package else 0
+    return data[:size] + struct.pack("<i", len(data)) + data[size + 4:] if package else data
 
 
 def asset(path, classes, data, described=("TextProperty",)):
@@ -219,6 +222,8 @@ def test_reading():
           == [("T", "a", "One"), ("T", "b", "Zwölf")] and not unreal_assets.string_table(b"\x02\x00\x00\x00" * 50))
     check("classes of the objects in a cooked asset, None if the header is not understood",
           unreal_assets.uasset_classes(header(["DataTable", "Actor"])) == {"DataTable", "Actor"}
+          and all(unreal_assets.uasset_classes(header(["DataTable", "Actor"], package="/Game/Data/Items", ue5=i))
+                  == {"DataTable", "Actor"} for i in (0, 1))  # (the names have "None" too: it is not the folder)
           and unreal_assets.uasset_classes(b"\x05\x00\x00\x00None\x00" + b"\xff" * 200) is None
           and unreal_assets.uasset_classes(b"") is None)
     data = text("A line of text", "KEY", "Space") + code_text("In the code", "K3", "N3") + table("T", [("a", "One")])
@@ -227,6 +232,7 @@ def test_reading():
         unreal_assets.string_table(data[:i])
         unreal_assets.texts(data[:i] + b"\xff\xff\xff\x7f" + data[i:])
         unreal_assets.uasset_classes(header(["DataTable"])[:3 * i])
+        unreal_assets.uasset_classes(header(["DataTable"], package="/Game/Items", ue5=1)[:3 * i])
     check("damaged assets: no crash", True)
     yes = ["New Game", "Quit", "OK", "Go!", "You found {n} coins", "設定"]
     no = ["", "100", "hero_idle_01", "Text Block", "http://example.com/page", "PlayerController", "{0}", "a", "idle",
@@ -584,6 +590,13 @@ def test_iostore(base):
     except unreal_iostore.IoStoreError as e:
         protected = e.code == "NOT_SUPPORTED" and "encrypted" in str(e)
     check("encrypted container: not opened, game refused", protected and code == "NOT_SUPPORTED")
+    saved = unreal_texts._saved(folder)
+    if os.path.exists(saved):
+        os.remove(saved)
+    container(path, chunks, method=b"LZ4")
+    code, reason = refused(folder)
+    check("a compression that is not supported: the reason is that one, and nothing is saved (%s)" % reason,
+          code == "NOT_SUPPORTED" and "LZ4" in reason and not os.path.exists(unreal_texts._saved(folder)))
 
 
 def main(base):

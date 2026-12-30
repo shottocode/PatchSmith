@@ -132,32 +132,51 @@ def test_choices(base):
         ollama._VIDEO_MEMORY[:] = [gb]
         return ollama.choices(chosen, lengths)
     try:
-        big, unknown, medium, small = (options(gb) for gb in (12, None, 6, 1))
+        big, six, unknown, medium, small = (options(gb) for gb in (12, 5.9, None, 4, 1))
+        start = ollama.MODELS["7b"]["startup_seconds"]
         check("8 GB card or more: Quality first, then Fast; unknown: Fast first",
-              [o["key"] for o in big] == ["12b", "4b"] and [o["key"] for o in unknown] == ["4b", "12b"])
+              [o["key"] for o in big] == ["7b", "1.8b"] and [o["key"] for o in unknown] == ["1.8b", "7b"])
+        check("6 GB card: Fast first, then Quality with the time it takes when a part of it stays outside the card",
+              [(o["key"], o["slow"]) for o in six] == [("1.8b", False), ("7b", False)]
+              and abs(six[1]["seconds"] - start - 5 * (big[0]["seconds"] - start)) < 1
+              and six[0]["seconds"] == big[1]["seconds"])
+        told = "The times are those of a graphics card with 8 GB"
+        ollama._VIDEO_MEMORY[:] = [5.9]
+        later = ollama.expected_seconds("7b", (40,) * 2000)
+        ollama._VIDEO_MEMORY[:] = [12]
+        check("...the same time also after the installation; the window does not say that it is of a card with 8 GB",
+              later == six[1]["seconds"] and ollama.expected_seconds("7b", (40,) * 2000) == big[0]["seconds"]
+              and told in gui_install.text(big, 2000) and told not in gui_install.text(six, 2000))
         check("smaller card: only Fast, with a time; no card: Fast, without a time",
-              [(o["key"], o["slow"]) for o in medium] == [("4b", False)] and medium[0]["seconds"] > 0
-              and [(o["key"], o["slow"], o["seconds"]) for o in small] == [("4b", True, None)])
-        chosen = options(6, "12b")
+              [(o["key"], o["slow"]) for o in medium] == [("1.8b", False)] and medium[0]["seconds"] > 0
+              and [(o["key"], o["slow"], o["seconds"]) for o in small] == [("1.8b", True, None)])
+        chosen = options(4, "7b")
         check("Quality chosen in the menu with a small card: proposed first, as slow",
-              [(o["key"], o["slow"]) for o in chosen] == [("12b", True), ("4b", False)])
+              [(o["key"], o["slow"]) for o in chosen] == [("7b", True), ("1.8b", False)])
         check("download and space: Ollama counts only if it is missing (%.1f and %.1f GB)" % (
             big[0]["download"] / 1e9, big[0]["space"] / 1e9),
-            abs(big[0]["download"] - ollama.ZIP_SIZE - 8.1e9) < 1 and 14e9 < big[0]["space"] < 15e9)
-        present.update(("ollama", "4b"))
-        other = options(12, "12b")
+            abs(big[0]["download"] - ollama.ZIP_SIZE - 5.2e9) < 1 and 11e9 < big[0]["space"] < 12e9)
+        present.update(("ollama", "1.8b"))
+        other = options(12, "7b")
         check("a model already there: only the other one, without Ollama",
-              [(o["key"], o["download"]) for o in other] == [("12b", 8.1e9)])
+              [(o["key"], o["download"]) for o in other] == [("7b", 5.2e9)])
+        present.clear()
+        present.add("12b")
+        former = options(12, "12b")
+        said = gui_install.text(former, 2600)
+        check("a former model still there, without Ollama: only Ollama is downloaded, and nothing is said of the new ones",
+              [(o["key"], o["download"]) for o in former] == [("12b", ollama.ZIP_SIZE)]
+              and "Previous Quality (12B)" in said and "Hy-MT3" not in said)
         present.clear()
         seconds = {o["key"]: o["seconds"] for o in big}
         check("times for 2,000 texts: %s with Fast, %s with Quality" % tuple(
-            progress.duration(seconds[k]) for k in ("4b", "12b")),
-            300 < seconds["4b"] < 900 and 3600 < seconds["12b"] < 9000)
-        ollama.free_space = lambda: 12e9
+            progress.duration(seconds[k]) for k in ("1.8b", "7b")),
+            120 < seconds["1.8b"] < seconds["7b"] < 1200)
+        ollama.free_space = lambda: 10e9
         tight = options(12)
         text = gui_install.text(tight, 2600)
         check("little space: Quality is not offered, with the reason",
-              [o["fits"] for o in tight] == [False, True] and "not enough space on the disk (15 GB needed)" in text)
+              [o["fits"] for o in tight] == [False, True] and "not enough space on the disk (12 GB needed)" in text)
         ollama.free_space = lambda: 3e9
         windows = len(paths.WINDOWS)
         app = type("App", (), {"root": None, "colors": None})
@@ -165,21 +184,21 @@ def test_choices(base):
         window = paths.WINDOWS[windows]
         check("no space for either: nothing to choose, the window says what to do", result is None
               and window[1] == "Not enough space" and paths.buttons(window) == [None] and "Free up" in window[2])
-        ollama.free_space = lambda: 12e9
+        ollama.free_space = lambda: 10e9
         n = len(paths.WINDOWS)
-        gui_install.choose(app, None, None, only="12b")
+        gui_install.choose(app, None, None, only="7b")
         one = paths.WINDOWS[n]
         ollama.free_space = lambda: 500e9
-        gui_install.choose(app, None, None, only="12b")
+        gui_install.choose(app, None, None, only="7b")
         check("an operation that needs the Quality model: the other one is not proposed, with or without room",
-              paths.buttons(one) == [None] and paths.buttons(paths.WINDOWS[n + 1]) == ["12b", None])
+              paths.buttons(one) == [None] and paths.buttons(paths.WINDOWS[n + 1]) == ["7b", None])
         ollama.free_space = lambda: 3e9
         try:
-            ollama.install(["4b"], silent)
+            ollama.install(["1.8b"], silent)
             message = ""
         except ollama.LocalError as e:
             message = str(e)
-        check("...and the installation says it too (%s)" % message[:60], "needs 10 GB and 3 are free" in message)
+        check("...and the installation says it too (%s)" % message[:60], "needs 8 GB and 3 are free" in message)
         test_left_by_a_stop(base)
         ollama.free_space = real_free
         check("the free space is read even if the folder is not there yet", ollama.free_space() > 0)
@@ -188,9 +207,9 @@ def test_choices(base):
         text = gui_install.text(options(12), 2600, "I recommend it.")
         print("\n".join("        " + r for r in text.splitlines()))
         check("the window: texts of the game, both models with size, space and time, sources and licenses",
-              all(w in text for w in ("The game has 2600 texts", "9.6 GB to download, 15 GB",
-                                      "4.8 GB to download, 10 GB", "github.com", "MIT", "ollama.com",
-                                      ollama.MODEL_LICENSE, "I recommend it."))
+              all(w in text for w in ("The game has 2600 texts", "6.7 GB to download, 12 GB",
+                                      "2.9 GB to download, 8 GB", "github.com", "MIT", "huggingface.co",
+                                      "Apache 2.0", "I recommend it."))
               and text.count("for this game") == 2)
         check("without a game: the times are for 2,000 texts",
               gui_install.text(options(12)).count("for 2,000 texts") == 2)
@@ -201,24 +220,24 @@ def test_choices(base):
 
 def test_left_by_a_stop(base):
     """A download stopped halfway: what is already on the disk is not asked for again."""
-    actual, before = (ollama.folder, ollama.MODELS), ollama.space_needed(["12b"])
+    actual, before = (ollama.folder, ollama.MODELS), ollama.space_needed(["7b"])
     ollama.folder = lambda: os.path.join(base, "stopped", "ollama")
     ollama.MODELS = {k: dict(m, gb=m["gb"] / 1000) for k, m in ollama.MODELS.items()}  # (MB instead of GB)
     blobs = os.path.join(ollama.models_folder(), "blobs")
     os.makedirs(blobs)
     try:
-        whole = ollama.space_needed(["12b"])
+        whole = ollama.space_needed(["7b"])
         with open(os.path.join(blobs, "sha256-aa-partial"), "wb") as f:
-            f.write(b"x" * 8_000_000)
+            f.write(b"x" * 5_000_000)
         with open(os.path.join(blobs, "sha256-bb"), "wb") as f:
             f.write(b"small")
-        resumed = ollama.space_needed(["12b"])
+        resumed = ollama.space_needed(["7b"])
         with open(ollama._zip_path() + ollama.PARTIAL, "wb") as f:
             f.write(b"x" * 1_000_000)
-        both, other = ollama.space_needed(["12b"]), ollama.space_needed(["4b"])
+        both, other = ollama.space_needed(["7b"]), ollama.space_needed(["1.8b"])
         check("a download stopped halfway: what is on the disk is not needed again (%d and %d MB less)" % (
             (whole - resumed) / 1e6, (resumed - both) / 1e6),
-            7.9e6 <= whole - resumed <= 8.1e6 and 1e6 <= resumed - both < 1.1e6
+            4.9e6 <= whole - resumed <= 5.1e6 and 1e6 <= resumed - both < 1.1e6
             and other > ollama.ZIP_SIZE * 3.5 + 1e9)
         path = os.path.join(blobs, "sparse")
         with open(path, "wb") as f:
@@ -226,26 +245,28 @@ def test_left_by_a_stop(base):
         check("...a missing file takes no space", ollama._on_disk(path + "x") == 0 and ollama._on_disk(path) > 0)
     finally:
         ollama.folder, ollama.MODELS = actual
-    check("...without anything on the disk: as before", ollama.space_needed(["12b"]) == before)
+    check("...without anything on the disk: as before", ollama.space_needed(["7b"]) == before)
 
 
 def test_pace():
     texts = [80] * 100  # 1.5 units each
-    before = ollama.expected_seconds("4b", texts, ready=True)
-    translator = backend.Local("4b", log=silent, server=object())
+    before = ollama.expected_seconds("1.8b", texts, ready=True)
+    translator = backend.Local("1.8b", log=silent, server=object())
     translator.lines_done, translator.units_done, translator.lines_elapsed = 60, 60.0, 120.0
     translator.remember_pace()
-    after = ollama.expected_seconds("4b", texts, ready=True)
+    after = ollama.expected_seconds("1.8b", texts, ready=True)
     check("the pace of this PC is remembered for the next times (%.0f s, then %.0f s)" % (before, after),
-          abs(before - 0.25 * 150) < 1 and abs(after - 2 * 150) < 1
-          and ollama.expected_seconds("12b", texts, ready=True) == 2.5 * 150)
+          abs(before - ollama.MODELS["1.8b"]["seconds_per_text"] * 150) < 1 and abs(after - 2 * 150) < 1
+          and ollama.expected_seconds("7b", texts, ready=True)
+          == ollama.MODELS["7b"]["seconds_per_text"] * 150)
     folder = os.path.join(os.environ["LOCALAPPDATA"], "Some folder")
     os.makedirs(folder)
     ollama._remember(folder)
-    check("...next to the folder of the local translator", ollama._remembered() == folder and ollama.pace("4b") == 2)
+    check("...next to the folder of the local translator", ollama._remembered() == folder and ollama.pace("1.8b") == 2)
     with open(ollama._remembered_path(), "w", encoding="utf-8") as f:
-        f.write('{"pace": {"4b": "fast"}, "folder": 3}')
-    check("...and a damaged note counts as none", ollama.pace("4b") == 0.25 and ollama._remembered() is None)
+        f.write('{"pace": {"1.8b": "fast"}, "folder": 3}')
+    check("...and a damaged note counts as none", ollama._remembered() is None
+          and ollama.pace("1.8b") == ollama.MODELS["1.8b"]["seconds_per_text"])
     os.remove(ollama._remembered_path())
 
 
@@ -397,7 +418,7 @@ def test_window(app, root, base):
         waiting.pop()()
         after_paused = started.pop()
         app.folder.set(first)
-        app._install_12b_and_retranslate()
+        app._install_quality_and_retranslate()
         app.folder.set(second)
         waiting.pop()()
         check("another folder chosen while the translator is installed: the work resumes on the first game (%s)" % (

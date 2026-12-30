@@ -1,5 +1,6 @@
-"""Reader of the IoStore containers of Unreal 4.26+ and 5 (.utoc with .ucas), read only: the cooked assets of the games
-made with it are there, the paks next to them only keep the other files (.ini, .locres, fonts...).
+"""Reader of the IoStore containers of Unreal 4.26+ and 5 (.utoc with .ucas): the cooked assets of the games made with
+it are there, the paks next to them only keep the other files (.ini, .locres, fonts...). The game's own are never
+modified; the only container that is written is the empty one that goes with the translation's pak (see empty).
 
 .utoc: a 144 byte header, the identifiers of the chunks (12 bytes), their position in the uncompressed data (5 + 5
 bytes, big endian), the seeds of the perfect hash (from version 4, not needed here), the compression blocks (12 bytes:
@@ -7,10 +8,12 @@ position, packed size, real size, method), the names of the methods, the signatu
 files). .ucas: the packed blocks, one after the other.
 
 An encrypted container is not opened (IoStoreError with code NOT_SUPPORTED): PatchSmith does not bypass the protection
-of the developer. Oodle needs a library that is already on the PC (see oodle.py).
+of the developer.
 """
+import hashlib
 import os
 import struct
+import threading
 import zlib
 
 from . import oodle
@@ -20,6 +23,11 @@ _ENCRYPTED, _SIGNED, _INDEXED = 2, 4, 8  # container flags
 _NONE = 0xFFFFFFFF
 HEAD = 65536  # enough for the header of almost every package
 SCRIPT_OBJECTS = 5  # kind of chunk with the names of the engine's classes (Unreal 5, global.utoc)
+HEADER = 6  # kind of chunk with the list of the packages of a container (Unreal 5)
+# what the header of a container without packages has after its identifier, for the versions of the header seen in real
+# games: 3 (Unreal 5.0-5.4) and 5 (5.6-5.8, where the last fields are the position and the size of an empty list)
+_NO_PACKAGES = {3: bytes(28), 5: bytes(28) + struct.pack("<QQI", 60, 4, 0)}
+_WRITABLE = (6, 8)  # versions of the .utoc: the hash of a chunk takes 32 bytes, or 20 from 8
 
 
 class IoStoreError(Exception):
@@ -80,7 +88,8 @@ class Container:
         self.methods = [None] + [data[pos + i * method_length:pos + (i + 1) * method_length].split(b"\x00")[0]
                                  .decode("ascii", "replace") for i in range(methods)]
         pos += methods * method_length
-        if flags & _SIGNED:  # two signatures of the same length, a SHA-1 for each block
+        self.signed = bool(flags & _SIGNED)
+        if self.signed:  # two signatures of the same length, a SHA-1 for each block
             pos += 4 + 2 * struct.unpack_from("<i", data, pos)[0] + 20 * blocks
         self.count = count
         self.names = self._directory(data[pos:pos + directory_size]) if flags & _INDEXED and directory_size else {}
@@ -144,13 +153,22 @@ class Container:
         """The uncompressed data of a chunk (only its first bytes with 'limit')."""
         start, length = self.extent(chunk)
         length = min(length, limit or length)
-        parts = []
+        parts, packed_parts = [], {}
         for i in range(start // self.block_size, (start + length + self.block_size - 1) // self.block_size):
             entry = self._blocks[12 * i:12 * i + 12]
             if len(entry) < 12:
                 raise IoStoreError("%s: damaged index" % os.path.basename(self.path))
             at, packed = int.from_bytes(entry[:5], "little"), int.from_bytes(entry[5:8], "little")
-            parts.append(self._block(at, packed, int.from_bytes(entry[8:11], "little"), entry[11]))
+            size = int.from_bytes(entry[8:11], "little")
+            data, whole = self._block(at, packed, size, entry[11])
+            if not whole:
+                packed_parts[len(parts)] = data, size
+            parts.append(data)
+        try:
+            for i, data in zip(packed_parts, oodle.unpack(packed_parts.values())):
+                parts[i] = data
+        except oodle.OodleError as e:
+            raise IoStoreError("%s: %s" % (os.path.basename(self.path), e)) from e
         data = b"".join(parts)
         skip = start % self.block_size
         if len(data) < skip + length:
@@ -158,31 +176,26 @@ class Container:
         return data[skip:skip + length]
 
     def _block(self, at, packed, size, method):
+        """(data of a block, False if it still has to go through oodle.unpack)."""
         part, at = divmod(at, self.partition_size)
-        f = self._files.get(part)
+        opened = part, threading.get_ident()  # (each thread moves in a file of its own: see oodle.together)
+        f = self._files.get(opened)
         if f is None:
-            f = self._files[part] = open(self.path[:-5] + ("_s%d" % part if part else "") + ".ucas", "rb")
+            f = self._files[opened] = open(self.path[:-5] + ("_s%d" % part if part else "") + ".ucas", "rb")
         f.seek(at)
         data = f.read(packed)
         if not method:
-            return data[:size]
+            return data[:size], True
         name = self.methods[method] if method < len(self.methods) else "?"
         if name.lower() == "zlib":
             try:
-                return zlib.decompressobj().decompress(data, size)  # (never more than the index says)
+                return zlib.decompressobj().decompress(data, size), True  # (never more than the index says)
             except zlib.error as e:
                 raise IoStoreError("%s: %s" % (os.path.basename(self.path), e)) from e
         if name.lower() != "oodle":
             raise IoStoreError("%s is compressed with %s: not supported" % (os.path.basename(self.path), name),
                                "NOT_SUPPORTED")
-        from .adapter_unreal import REASON_OODLE, game_root
-        library = oodle.find(game_root(self.path))
-        if not library:
-            raise IoStoreError(REASON_OODLE % oodle.user_folder(), "NOT_SUPPORTED")
-        try:
-            return oodle.decompress(data, size, library)
-        except oodle.OodleError as e:
-            raise IoStoreError("%s: %s" % (os.path.basename(self.path), e), "NOT_SUPPORTED") from e
+        return data, False
 
     def __enter__(self):
         return self
@@ -194,6 +207,61 @@ class Container:
         for f in self._files.values():
             f.close()
         self._files = {}
+
+
+def formats(container):
+    """(version of the .utoc, version of the header of the container) with which empty() can make one for the
+    same game, None if they are not among the known ones."""
+    if container.version not in _WRITABLE or container.signed:
+        return None
+    chunk = next((i for i in range(container.count) if container.kind(i) == HEADER), None)
+    head = container.read_chunk(chunk, 8) if chunk is not None else b""
+    if head[:4] != b"nCoI" or len(head) < 8:
+        return None
+    version = struct.unpack_from("<I", head, 4)[0]
+    return (container.version, version) if version in _NO_PACKAGES else None
+
+
+def empty(name, kinds):
+    """The .utoc and the .ucas of a container without packages, for the pak with this name. From Unreal 5.6 a pak
+    without its container is refused, also if it only holds files that never go in a container, like the .locres.
+    kinds: see formats."""
+    version, header = kinds
+    identifier = hashlib.sha1(name.encode("utf-8")).digest()[:8]
+    data = b"nCoI" + struct.pack("<I", header) + identifier + _NO_PACKAGES[header]
+    toc = MAGIC + struct.pack("<I9I", version, 144, 1, 1, 12, 0, 32, 65536, 0, 1) + identifier + bytes(16)
+    toc += struct.pack("<IIQII", 0, 1, (1 << 64) - 1, 0, 0) + bytes(40)  # no flags, one seed, one .ucas only
+    toc += identifier + bytes((0, 0, 0, HEADER))  # the only chunk
+    toc += bytes(5) + len(data).to_bytes(5, "big")  # where it is
+    toc += struct.pack("<i", -1)  # perfect hash: it is the first one
+    toc += bytes(5) + 2 * len(data).to_bytes(3, "little") + b"\0"  # its block, not compressed
+    toc += _blake3(data)[:20] + bytes(13 if version < 8 else 4)
+    return toc, data + bytes(-len(data) % 16)
+
+
+def _blake3(data):
+    """BLAKE3 of at most 64 bytes: the hash that Unreal writes for a chunk."""
+    start = (0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    words = struct.unpack("<16I", data.ljust(64, b"\0"))
+    state = list(start + start[:4]) + [0, 0, len(data), 1 | 2 | 8]  # first and last piece of the only part
+
+    def mix(a, b, c, d, x, y):
+        for word, r1, r2 in ((x, 16, 12), (y, 8, 7)):
+            state[a] = state[a] + state[b] + word & _NONE
+            state[d] = _rotated(state[d] ^ state[a], r1)
+            state[c] = state[c] + state[d] & _NONE
+            state[b] = _rotated(state[b] ^ state[c], r2)
+    for _ in range(7):
+        for i in range(4):
+            mix(i, 4 + i, 8 + i, 12 + i, words[2 * i], words[2 * i + 1])
+        for i in range(4):
+            mix(i, 4 + (i + 1) % 4, 8 + (i + 2) % 4, 12 + (i + 3) % 4, words[8 + 2 * i], words[9 + 2 * i])
+        words = [words[i] for i in (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)]
+    return struct.pack("<8I", *(state[i] ^ state[i + 8] for i in range(8)))
+
+
+def _rotated(value, bits):
+    return (value >> bits | value << 32 - bits) & _NONE
 
 
 def _names(data, pos):

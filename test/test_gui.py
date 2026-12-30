@@ -81,9 +81,9 @@ def main(folder):
     # the report must not copy the real logs of the live translator (components/ollama)
     ollama.folder = lambda: os.path.join(os.path.dirname(os.path.abspath(folder)), "ollama-gui-test")
     automatic.GAME_SPACE = automatic.DATA_SPACE = 0  # the free space of the test disk does not count here
-    # the graphics card (for the proposed model) is simulated: 8 GB -> Quality (12B)
-    ollama.recommended_model = lambda gb=None: ("12b", "Your graphics card has 8 GB of memory: I recommend the "
-                                                  "Quality model (12B).")
+    # the graphics card (for the proposed model) is simulated: 8 GB -> Quality (7B)
+    ollama.recommended_model = lambda gb=None: ("7b", "Your graphics card has 8 GB of memory: I recommend the "
+                                                  "Quality model (7B).")
     if not os.environ.get("PATCHSMITH_DATA"):
         project.DATA_ROOT = os.path.join(os.path.dirname(os.path.abspath(folder)), "data-gui-test")
     gui.SETTINGS = None  # those of the test data folder
@@ -650,13 +650,13 @@ def _trial(folder, reports):
     root = tk.Tk()
     app = gui.App(root)
     start = time.time()
-    while app.local_model.get() != gui.LOCAL_MODELS["12b"] and time.time() - start < 5:
+    while app.local_model.get() != gui.LOCAL_MODELS["7b"] and time.time() - start < 5:
         root.update()  # (the model suited to the graphics card comes from a thread)
         time.sleep(0.02)
     check("first start without a saved translator: 'Local translator' to install with 'Install…' and the model "
-              "suited to the graphics card (12B with 8 GB)", app.translator.get() == gui.TRANSLATORS["local"]
+              "suited to the graphics card (7B with 8 GB)", app.translator.get() == gui.TRANSLATORS["local"]
               and app._chosen == "local" and app.translator_status.cget("text") == "to install"
-              and app.btn_install.winfo_manager() == "pack" and app.local_model.get() == gui.LOCAL_MODELS["12b"])
+              and app.btn_install.winfo_manager() == "pack" and app.local_model.get() == gui.LOCAL_MODELS["7b"])
     app.folder.set(folder)
     app.forced_backend = "fake"  # test translator, not in the menu
     app._translate()
@@ -1172,7 +1172,7 @@ def _trial_install(app, root):
     backend.probe_local = lambda model=None, log=print, **_k: tests.append(model) or trial_outcomes.pop(0)
     windows = []
     theme.choose = lambda _g, _c, title_text, _text, buttons, kind="info": windows.append(
-        (title_text, [v for _, v in buttons])) or "4b"
+        (title_text, [v for _, v in buttons])) or "1.8b"
     try:
         warnings = len(WARNINGS)
         app._install_local(then=lambda: redone.append("again"))
@@ -1184,8 +1184,8 @@ def _trial_install(app, root):
         ollama.installed, ollama.model_present, ollama.install, backend.probe_local, theme.choose = actual
     check("installation with an operation waiting: the chosen model, test sentence succeeded -> the operation "
               "restarts by itself", first_result[0] == ["again"] and "Local translator installed: ready" in
-              first_result[1] and not first_result[2] and tests == ["4b", "4b"]
-              and windows[0][0] == "Install the local translator?" and {"4b", None} <= set(windows[0][1]))
+              first_result[1] and not first_result[2] and tests == ["1.8b", "1.8b"]
+              and windows[0][0] == "Install the local translator?" and {"1.8b", None} <= set(windows[0][1]))
     check("test sentence failed: dialog with the reason, the waiting operation does not start",
               redone == ["again"] and WARNINGS[-1] == "Local translator test failed"
               and "not responding" in app.state.get())

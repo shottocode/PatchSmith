@@ -1,79 +1,97 @@
 """Oodle decompression (RAD Game Tools, now Epic): Unreal 4.27+ and 5 compress many files of their paks with it, the
-.locres files with the texts too.
+.locres files with the texts too. The data is read by PatchSmith itself (see oodle_reader): it neither needs nor uses
+the libraries of Oodle, which are proprietary. Writing never needs Oodle: the paks written by PatchSmith are not
+compressed.
 
-Oodle is proprietary: PatchSmith neither downloads nor distributes it. It uses an Oodle library (oo2core_<n>_win64.dll)
-that is already there: the game's own, if the game ships it as a separate file, or one that the user put in
-components/oodle/, taken from a game they own. The newest one found is used (a newer Oodle reads the data of the
-older ones). Writing never needs Oodle: the paks written by PatchSmith are not compressed.
+Reading a whole game (see unreal_texts) means unpacking gigabytes: with 'together' the work is shared among the
+processors, each one with an interpreter of its own (Python 3.14 or later, like the one in the releases; with an
+older one it is done in turn, with the same result).
 """
-import ctypes
+import collections
+import concurrent.futures
+import contextlib
 import os
-import re
-import sys
 
-from .project import components_folder
+from . import interruption, oodle_reader
 
-PATTERN = re.compile(r"^oo2core_(\d+)_win64\.dll$", re.I)
-_found = {}  # game folder -> library path (or None)
-_libraries = {}  # path -> loaded library
+MAX_WORKERS = 8
+AHEAD = 4  # files being read for each worker
+_pool = None
 
 
 class OodleError(Exception):
     pass
 
 
-def user_folder():
-    """Where the user can put an Oodle library taken from a game they own: components/oodle/."""
-    return components_folder("oodle")
+def decompress(data, size):
+    """The 'size' bytes decompressed from 'data'. Damaged data is refused."""
+    return unpack([(data, size)])[0]
 
 
-def _version(path):
-    m = PATTERN.match(os.path.basename(path))
-    return int(m.group(1)) if m else -1
+def unpack(blocks):
+    """The data of each (compressed data, size) of 'blocks', in order. Damaged data is refused."""
+    pool, waiting, parts = _pool, collections.deque(), []
+    try:
+        if pool is None:
+            return [oodle_reader.decompress(data, size) for data, size in blocks]
+        for data, size in blocks:  # (a file can have thousands: a few at a time)
+            waiting.append(pool.submit(oodle_reader.decompress, data, size))
+            if len(waiting) >= MAX_WORKERS * AHEAD:
+                parts.append(waiting.popleft().result())
+            if _pool is not pool:
+                raise OodleError("stopped")
+        return parts + [x.result() for x in waiting]
+    except oodle_reader.DamagedData as e:
+        raise OodleError("damaged Oodle data (%s)" % e) from e
 
 
-def find(game_folder=None):
-    """The Oodle library to use: the newest among the game's own (anywhere in its folder) and those in
-    components/oodle/. None if there is none."""
-    key = os.path.normcase(os.path.abspath(game_folder)) if game_folder else None
-    if key in _found:
-        return _found[key]
-    candidates = []
-    for base in ([game_folder] if game_folder else []) + [user_folder()]:
-        if not os.path.isdir(base):
-            continue
-        for root, _dirs, files in os.walk(base):
-            candidates += [os.path.join(root, f) for f in files if PATTERN.match(f)]
-    best = max(candidates, key=_version) if candidates else None
-    _found[key] = best
-    return best
+def _workers(wanted=None):
+    """How many processors to use: not all, the computer must stay usable."""
+    if not hasattr(concurrent.futures, "InterpreterPoolExecutor"):
+        return 1
+    return wanted or max(1, min(MAX_WORKERS, (os.cpu_count() or 1) - 2))
 
 
-def _load(path):
-    if path not in _libraries:
-        if not sys.platform.startswith("win"):
-            raise OodleError("the Oodle library only works on Windows")
-        try:
-            library = ctypes.WinDLL(path)
-            function = library.OodleLZ_Decompress
-        except (OSError, AttributeError) as e:
-            raise OodleError("%s cannot be used (%s)" % (os.path.basename(path), e)) from e
-        function.restype = ctypes.c_ssize_t
-        function.argtypes = [ctypes.c_char_p, ctypes.c_ssize_t, ctypes.c_char_p, ctypes.c_ssize_t,
-                             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t,
-                             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_int]
-        _libraries[path] = function
-    return _libraries[path]
+@contextlib.contextmanager
+def together(workers=None):
+    """Inside this, run(function, items) gives (item, function(item)...) in order, and what they decompress is shared
+    among the processors. An exception of the function is given as the result."""
+    global _pool
+    workers = _workers(workers)
+    if workers < 2 or _pool is not None:
+        yield lambda function, items: ((x, _result(function, x)) for x in items)
+        return
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pool = concurrent.futures.InterpreterPoolExecutor(
+        workers, initializer=exec, initargs=("__import__('sys').path.insert(0,%r)" % root, {}))
+    threads = concurrent.futures.ThreadPoolExecutor(workers + 2)
+    _pool = pool
+
+    def run(function, items):
+        waiting, items = collections.deque(), iter(items)
+        while True:
+            while len(waiting) < workers * AHEAD:
+                item = next(items, waiting)
+                if item is waiting:
+                    break
+                waiting.append((item, threads.submit(_result, function, item)))
+            if not waiting:
+                return
+            item, future = waiting.popleft()
+            while not concurrent.futures.wait([future], 0.5).done:  # (some files take many seconds)
+                interruption.check()
+            yield item, future.result()
+
+    try:
+        yield run
+    finally:
+        _pool = None  # (whoever is reading a big file stops: see unpack)
+        threads.shutdown(cancel_futures=True)
+        pool.shutdown(cancel_futures=True)
 
 
-def decompress(data, size, library):
-    """The 'size' bytes decompressed from 'data' with the Oodle library at 'library' path. The checks of Oodle are on
-    (damaged data is refused, not read beyond the buffers)."""
-    function = _load(library)
-    output = ctypes.create_string_buffer(size)
-    # fuzz safe, no CRC check, silent, no dictionary or callback, Oodle's own memory, single-threaded
-    n = function(data, len(data), output, size, 1, 0, 0, None, 0, None, None, None, 0, 3)
-    if n != size:
-        raise OodleError("%s could not decompress the data (version too old for this game?)"
-                         % os.path.basename(library))
-    return output.raw
+def _result(function, item):
+    try:
+        return function(item)
+    except Exception as e:  # whoever asked decides what to do with it
+        return e

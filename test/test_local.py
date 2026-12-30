@@ -10,7 +10,9 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import fake_ollama  # noqa: E402
 from patchsmith import backend, interruption, ollama, project  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
 from patchsmith.text import DETAIL  # noqa: E402
@@ -29,7 +31,7 @@ def silent(_):
 
 
 class FakeServer:
-    """Instead of ollama.Server: answers /api/chat with the function 'translate(text, options)'."""
+    """Instead of ollama.Server: answers the translations with the function 'translate(text, options)'."""
 
     def __init__(self, translate, error=None):
         self.translate = translate
@@ -45,8 +47,8 @@ class FakeServer:
     def call(self, path, data=None, timeout=180):
         if self.error:
             raise self.error
-        if path == "/api/chat":
-            text = data["messages"][0]["content"].split("\n\n\n", 1)[1]
+        if fake_ollama.request_prompt(data or {}):
+            text = fake_ollama.request_text(data)
             self.requests.append((text, data))
             response = self.translate(text, data["options"])
             if isinstance(response, BaseException):
@@ -55,8 +57,8 @@ class FakeServer:
                 content, end = response
             else:
                 content, end = response, "stop"
-            return {"message": {"content": content}, "done_reason": end, "eval_count": 20,
-                    "eval_duration": 500_000_000, "prompt_eval_count": 60}
+            return fake_ollama.answer(data, content, end, eval_count=20, eval_duration=500_000_000,
+                                      prompt_eval_count=60)
         if path == "/api/generate" and data.get("keep_alive") == 0:
             self.unloaded = True
         if path == "/api/ps":
@@ -73,9 +75,9 @@ def http_error(code, body):
     return urllib.error.HTTPError("http://127.0.0.1", code, "x", {}, io.BytesIO(body))
 
 
-def local(translate, error=None):
+def local(translate, error=None, key="4b"):
     server = FakeServer(translate, error)
-    b = backend.Local("4b", log=silent, server=server)
+    b = backend.Local(key, log=silent, server=server)
     return b, server
 
 
@@ -243,8 +245,8 @@ def main(base):
 
     class ServerPrompt(FakeServer):
         def call(self, path, data=None, timeout=180):
-            if path == "/api/chat":
-                seen_prompts.append(data["messages"][0]["content"])
+            if fake_ollama.request_prompt(data or {}):
+                seen_prompts.append(fake_ollama.request_prompt(data))
             return FakeServer.call(self, path, data, timeout)
 
     def second_prompt(responses):
@@ -403,14 +405,17 @@ def main(base):
     server = ollama.Server(silent, command=command, startup_wait=20)
     server.launch()
     version = server.call("/api/version")
-    translated = backend.Local("4b", log=silent, server=server).translate_lines(["Start game"], "en", "it")
+    translated = [backend.Local(k, log=silent, server=server).translate_lines([t], "en", "it", [context])[0]
+                  for k, t, context in (("4b", "Start game", None), ("1.8b", "Start", None),
+                                        ("7b", "Quit", {"key": "menuQuit"}))]
     env = json.load(open(environment, encoding="utf-8"))
     pid = server.process.pid
     server.close()
     import subprocess
     alive = str(pid).encode() in subprocess.run(["tasklist", "/FI", "PID eq %d" % pid], capture_output=True).stdout
     check("simulated Ollama: startup, translation, closing of the process",
-              version.get("version") == "0.40.4" and translated == ["IT: Start game"] and not alive)
+              version.get("version") == "0.40.4" and not alive
+              and translated == ["IT: Start game", "IT: Start", "IT: Quit"])
     check("server environment: models in PatchSmith's folder, its own port, none of the user's variables",
               env.get("OLLAMA_MODELS") == ollama.models_folder() and env.get("OLLAMA_NO_CLOUD") == "1"
               and env.get("OLLAMA_HOST", "").startswith("127.0.0.1:114") and "OLLAMA_ORIGINS" not in env
@@ -580,8 +585,9 @@ def main(base):
     check("interrupted download: the part stays and it resumes from there (Range), identical final file",
               half == 1024 and requests == [None, "bytes=1024-"] and open(partial, "rb").read() == content)
     check("status without installation: 'not installed' and description of the downloads with source and size",
-              ollama.state() == "not installed" and any("github.com" in r for r in ollama.download_description(["4b"]))
-              and any("Gemma Terms" in r for r in ollama.download_description(["4b"])))
+              ollama.state() == "not installed" and any("github.com" in r for r in ollama.download_description(["1.8b"]))
+              and any("tencent/Hy-MT3-1.8B-GGUF" in r and "1.4 GB" in r and "huggingface.co (Apache 2.0" in r
+                      for r in ollama.download_description(["1.8b"])))
     try:
         backend.Local("4b", log=silent).translate_lines(["Start"], "en", "it")
         message = ""
@@ -609,6 +615,7 @@ def main(base):
     check("chosen model not downloaded: the downloaded one is used, and this is said",
               chosen.key == "4b" and any("is not downloaded" in r for r in lines))
 
+    test_models(base)
     test_recovery(base)
     test_memory(base)
     test_quality_offer(base)
@@ -649,8 +656,8 @@ class ServerWithPrompt(FakeServer):
         self.prompt, self.model, self.models = "", None, []
 
     def call(self, path, data=None, timeout=180):
-        if path == "/api/chat":
-            self.prompt, self.model = data["messages"][0]["content"], data["model"]
+        if fake_ollama.request_prompt(data or {}):
+            self.prompt, self.model = fake_ollama.request_prompt(data), data["model"]
             self.models.append(data["model"])
         return FakeServer.call(self, path, data, timeout)
 
@@ -727,7 +734,7 @@ def test_recovery(base):
               p.memory.get("Find the key in the old house") == "IT: Find the key in the old house"
               and seeds[:3] == [42, 7, 11] and len(seeds) == 4 and seeds[3] not in (42, 7, 11))
 
-    # 9d. rejected by the Fast model in the new rounds too: Quality (12B) is NOT loaded on its own, even if present
+    # 9d. rejected by the Fast model in the new rounds too: Quality is NOT loaded on its own, even if present
     twelve = ollama.MODELS["12b"]["name"]
     manifest = os.path.join(ollama.models_folder(), "manifests", "registry.ollama.ai", "library",
                              "translategemma", twelve.split(":")[1])
@@ -746,21 +753,100 @@ def test_recovery(base):
         os.remove(manifest)
 
 
+def test_models(base):
+    """The models of Hy-MT3: their requests, the file Ollama leaves when one is complete, the former ones."""
+    b, server = local(lambda t, o: "Esci" if t == "Quit" else "IT " + t, key="7b")
+    outcome = b.translate_lines(["Start game", "Quit", "Credits", "The {old} mine"], "en", "pt-BR", [
+        {"key": "menuStart", "references": {"fr": "Commencer"}}, {"glossary": {"Quit": "Esci", "game": "jogo"}},
+        {"width": 9, "do_not_use": "\u00e3"}, {"width": 20, "sentence": True, "glossary": {"mine": "IT"}}])
+    prompts = {t: d for t, d in server.requests}
+    plain, prompt = prompts["Start game"], {t: d["prompt"] for t, d in server.requests}
+    check("Hy-MT3: the prompt of its authors, as it is, with the marks of the model and its parameters; no hints",
+          outcome[0] == "IT Start game" and "messages" not in plain and plain["raw"] is True
+          and plain["prompt"] == "<|startoftext|>Translate the following text into Brazilian Portuguese. Note that you "
+          "should only output the translated result without any additional explanation:\n\nStart game<|extra_0|>"
+          and [plain["options"][k] for k in ("temperature", "seed", "top_k", "top_p", "repeat_penalty", "num_ctx")]
+          == [0.0, 42, 20, 0.6, 1.05, 2048] and plain["model"] == "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M")
+    check("Hy-MT3: the terms of the glossary before the text, the length and the letters of the font as tasks",
+          outcome[1] == "Esci" and prompt["Quit"].startswith(
+              "<|startoftext|>Reference the following translations:\nQuit translates to Esci\ngame translates to jogo\n\n"
+              "Translate the following text into") and prompt["Credits"].startswith(
+              "<|startoftext|>[Source Text]\nCredits\n\n[Translation Tasks]\n1. The translation must be at most 9 ")
+          and "\n2. The game's font cannot draw these characters, so do not use them: \u00e3\n3. Translate the [Source Text] "
+          "into Brazilian Portuguese." in prompt["Credits"] and "mine translates to IT" in prompt["The {old} mine"]
+          and "at most 20 characters long: say the same thing in fewer words" in prompt["The {old} mine"])
+    b, server = local(lambda t, o: "Inizia<\uff5chy_place\u2581holder\u2581no\u25812\uff5c>", key="1.8b")
+    done = b.translate_lines(["Start"], "en", "it")
+    check("Hy-MT3 1.8B: its own marks, and one left in the answer is taken away", done == ["Inizia"]
+          and server.requests[0][1]["prompt"].startswith("<\uff5chy_begin\u2581of\u2581sentence\uff5c><\uff5chy_User"))
+    answers = {42: "Infliggi 5 danni", 7: "[Testo di origine] Infliggi 50 danni", 11: "Infliggi 50 danni"}
+    b, server = local(lambda t, o: answers[o["seed"]], key="7b")
+    check("Hy-MT3: wrong number, then a title of the request copied: asked again, always with the same prompt",
+          b.translate_lines(["Deal 50 damage"], "en", "it", [{"width": 40}]) == ["Infliggi 50 danni"]
+          and [d["options"]["seed"] for _, d in server.requests] == [42, 7, 11]
+          and len({d["prompt"] for _, d in server.requests}) == 1)
+    b, server = local(lambda t, o: "Contro nemici [[0]]>In fiamme[[1]]", key="1.8b")
+    check("Hy-MT3: a sign added after a code is taken away", b.translate_lines(["Against [[0]]Burning[[1]] foes"], "en", "it")
+          == ["Contro nemici [[0]]In fiamme[[1]]"])
+    b, server = local(lambda t, o: "[Opzioni di gioco] Nuova", key="1.8b")
+    check("...but brackets of the original stay", b.translate_lines(["[Game options] New"], "en", "it")
+          == ["[Opzioni di gioco] Nuova"])
+    short = {"[Go Back]": "[Torna indietro]", "[Hold E] Open the door": "[Tieni premuto E] Apri la porta",
+             "\u3010\u7dca\u6025\u3011\u958b\u59cb": "[Missione urgente] Inizio"}
+    kept = {}
+    for key in ("12b", "7b"):
+        for context in (None, {"width": 40}):
+            b, server = local(lambda t, o: short[t], key=key)
+            kept[key, bool(context)] = [b.translate_lines([t], "ja" if t > "z" else "en", "it", [context])
+                                        for t in short]
+    check("...also when those of the original are shorter or Japanese, with every model (%s)" % kept,
+          all(x == [[t] for t in short.values()] for x in kept.values()))
+
+    real, ollama.folder = ollama.folder, lambda: os.path.join(base, "models-080")
+    try:
+        path = ollama._manifest("7b", ollama.models_folder())
+        before = ollama.model_present("7b"), ollama.in_use("12b"), ollama.in_use("4b"), ollama.offered()
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"layers": [
+                {"mediaType": "application/vnd.ollama.image.template", "digest": "sha256:11"},
+                {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:%s00" %
+                 ollama.MODELS["7b"]["weights"]}]}, f)
+        check("Hy-MT3: downloaded when Ollama's file is there (%s), with the hash of the model" %
+              os.path.relpath(path, ollama.models_folder()),
+              before[0] is False and ollama.model_present("7b") and not ollama.model_present("1.8b")
+              and path.endswith(os.path.join("manifests", "hf.co", "tencent", "Hy-MT3-7B-GGUF", "Q4_K_M"))
+              and ollama._weights("7b").startswith(ollama.MODELS["7b"]["weights"]) and ollama._weights("1.8b") == "")
+        check("a former model saved in the settings but not downloaded: the one that took its place; not in the menu",
+              before[1:] == ("7b", "1.8b", ["1.8b", "7b"]) and ollama.in_use("none") == "none")
+        former = ollama._manifest("12b", ollama.models_folder())
+        os.makedirs(os.path.dirname(former))
+        open(former, "w").close()
+        check("...and downloaded: it stays the chosen one and it is in the menu; alone, the new one comes first",
+              ollama.in_use("12b") == "12b" and ollama.offered() == ["1.8b", "7b", "12b"]
+              and ollama.quality_model() == "7b" and ollama.default_model() == "7b"
+              and former.endswith(os.path.join("registry.ollama.ai", "library", "translategemma", "12b-it-q4_K_M")))
+        os.remove(path)
+        check("...without the new one, the former is used", ollama.quality_model() == ollama.default_model() == "12b")
+    finally:
+        ollama.folder = real
+
+
 def test_quality_offer(base):
     """The translations of the Fast model are noted: with Quality chosen, the outcome offers to redo only those."""
     from patchsmith import auto as automatic, corrections, outcome, shared_translation
+    slow_one = ollama.MODELS["7b"]["name"]
     texts = ["Open the old door number %s" % n for n in ("one", "two", "three", "four", "five", "six", "seven", "eight",
                                                         "nine", "ten", "eleven", "twelve")]
-    twelve = ollama.MODELS["12b"]["name"]
-    server = ServerWithPrompt(lambda t, o, prompt, model: ("Quality: " if model == twelve else "Fast: ") + t)
+    server = ServerWithPrompt(lambda t, o, prompt, model: ("Quality: " if model == slow_one else "Fast: ") + t)
     path = profile_of(base, "quality-offer")
     real = ollama.model_present, ollama.expected_seconds
     ollama.model_present, ollama.expected_seconds = lambda key: True, lambda *a, **k: 240
     try:
         p = Project(path, silent)
-        p.translate_texts(texts[:11], backend.Local("4b", log=silent, server=server), "en", "it")
+        p.translate_texts(texts[:11], backend.Local("1.8b", log=silent, server=server), "en", "it")
         p = Project(path, silent)
-        p.translate_texts(texts, backend.Local("12b", log=silent, server=server), "en", "it")
+        p.translate_texts(texts, backend.Local("7b", log=silent, server=server), "en", "it")
         p = Project(path, silent)
         fast = p.fast_texts()
         p.memory[texts[0]] = "Corrected by hand"
@@ -774,12 +860,15 @@ def test_quality_offer(base):
               sorted(Project(path, silent).fast_texts()) == sorted(texts[2:11]))
         os.remove(notes)
         e = outcome.Outcome("OK", written=True)
+        asked, ollama.expected_seconds = [], lambda key, *a, **k: asked.append(key) or 240
+        automatic.offer_quality(path, outcome.Outcome("OK", written=True), model="12b")
         automatic.offer_quality(path, e)
+        check("the time is the one of the Quality model that will redo them (%s)" % asked, asked == ["12b", "7b"])
         w = outcome.window(e, "translate")
         check("Quality chosen on a game done with Fast: how many texts, the time and the button",
               ("Redo with Quality", "quality") in w["buttons"] and "10 texts of this game" in w["text"]
               and "4 minutes" in w["text"])
-        r = corrections.retranslate(path, None, backend.Local("12b", log=silent, server=server), silent, for_fast=True)
+        r = corrections.retranslate(path, None, backend.Local("7b", log=silent, server=server), silent, for_fast=True)
         p = Project(path, silent)
         e = outcome.Outcome("OK", written=True)
         automatic.offer_quality(path, e)

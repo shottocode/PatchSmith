@@ -1,10 +1,10 @@
-# PatchSmith (v0.7.2)
+# PatchSmith (v0.8.0)
 
 *Web page: [shottocode.github.io/PatchSmith](https://shottocode.github.io/PatchSmith/). Italiano: [LEGGIMI.md](LEGGIMI.md). All the technical details (engine by engine, checks, command line, tests): [docs/TECHNICAL.md](docs/TECHNICAL.md).*
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.7.2 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.7.2/PatchSmith-0.7.2-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.8.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.8.0/PatchSmith-0.8.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -22,7 +22,7 @@ Windows only. The interface is in English, Italian, Spanish, Brazilian Portugues
 
 ## Download and start
 
-1. Download [`PatchSmith-0.7.2-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.7.2/PatchSmith-0.7.2-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.8.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.8.0/PatchSmith-0.8.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**.
@@ -62,7 +62,7 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | Games with gettext catalogues (`.mo`, `.po`) | **Supported (new)**: PatchSmith adds a catalogue for the new language and also puts it in the place of the original one, with a backup |
 | Unity IL2CPP with its own text tables (JSON files inside the game's data, at least two languages) | **Supported**: translates them inside the game's data, without mods, also in 32-bit games. Tested on ForgeTax |
 | Unity IL2CPP (64-bit) without text tables | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |
-| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore) | **Supported**, like Unreal 4. If the texts are compressed with Oodle, PatchSmith needs an Oodle library (`oo2core_9_win64.dll`) from a game you own, copied into `components/oodle/`: it never downloads it. A game made with Unreal 5.6 or later may ignore the translation: PatchSmith tells you before starting |
+| Unreal Engine 4.26+ and 5 (unencrypted paks, also with IoStore and compressed with Oodle) | **Supported**, like Unreal 4 |
 | Unreal Engine without `.locres` files | **Supported (new)**: PatchSmith reads the texts from the game's data and adds the translation in a new patch pak. Those that Unreal itself cannot translate stay in the original language |
 | Unity IL2CPP 32-bit without text tables, encrypted Unreal paks, GameMaker compiled with YYC without text files, RPG Maker 2000 and 2003, KiriKiri, Wolf | Detected, not supported yet |
 | Console games run on the PC by an emulator or a port (Xbox, PlayStation, Nintendo...) | Recognized, not supported: their texts are in each game's own formats, not in a PC engine's |
@@ -73,7 +73,7 @@ Machine translation has no context: expect machine-translation quality.
 
 | Translator | What it needs | Limit |
 |---|---|---|
-| **Local translator** (default, recommended) | A one-time install, on your confirmation: Ollama and a Google TranslateGemma model (4B: 4.8 GB in all, 12B: 9.6 GB). PatchSmith reads the game first, then says how long each model takes. Best with a graphics card: tested with NVIDIA; AMD and Intel cards should work too, but have not been tested yet. It runs on your PC and works offline | **None** |
+| **Local translator** (default, recommended) | A one-time install, on your confirmation: Ollama and a Hy-MT3 model by Tencent, made for translating (Fast: 2.9 GB in all, Quality: 6.7 GB). PatchSmith reads the game first, then says how long each model takes. Best with a graphics card: tested with NVIDIA; AMD and Intel cards should work too, but have not been tested yet. It runs on your PC and works offline | **None** |
 | **DeepL** | Your free "DeepL API Free" key (deepl.com/pro-api); **Check** tests it right away | 500,000 characters a month |
 | **AI service** | Your key of OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Mistral, OpenRouter or another OpenAI-compatible service; no key for LM Studio on your PC. Choose the model with **List models**; **Check** tests it | **It is not free:** the service charges your account. PatchSmith tells you how much it is going to send and starts only after your yes |
 | **MyMemory** | Nothing; your email (optional) raises the limit | 5,000 characters a day, 50,000 with an email |
@@ -110,12 +110,12 @@ The zip of each release is built by GitHub Actions ([.github/workflows/release.y
 - Do not publish the game's files or PatchSmith's translation memory (`memory/*.json`): next to each translation it holds the game's original text, so sharing it needs the permission of whoever owns the game. The files made with **Shared translation…** do not hold those texts.
 - Do not use it on online games or games with anti-cheat.
 - The free Google endpoint is not an official service.
-- The TranslateGemma models belong to Google and are used under the Gemma Terms of Use (ai.google.dev/gemma/terms), accepted when you download them.
 
 ## License and credits
 
 PatchSmith is released under the [MIT License](LICENSE). Third-party components keep their own licenses:
 - engine detection rules: [SteamDB FileDetectionRuleSets](https://github.com/SteamDatabase/FileDetectionRuleSets) (MIT, license in `data/`);
+- reader of the Unreal data compressed with Oodle: rewritten in Python from [lztans](https://github.com/patodois/lztans) (MIT, license in `patchsmith/oodle_reader.py`);
 - Unity games: [BepInEx](https://github.com/BepInEx/BepInEx) (LGPL-2.1) and [XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator) (MIT), downloaded when needed;
-- local translator: [Ollama](https://github.com/ollama/ollama) (MIT) and [TranslateGemma](https://ollama.com/library/translategemma) by Google (Gemma Terms of Use), downloaded when needed;
+- local translator: [Ollama](https://github.com/ollama/ollama) (MIT) and [Hy-MT3](https://huggingface.co/tencent/Hy-MT3-7B-GGUF) by Tencent (Apache 2.0), downloaded when needed;
 - the release includes a portable [Python](https://www.python.org) (PSF License, in `runtime/LICENSE.txt`).

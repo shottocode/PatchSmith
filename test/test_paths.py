@@ -173,8 +173,8 @@ def prepare(base):
     report.desktop_folder = lambda: os.path.join(base, "Desktop")
     ollama.folder = lambda: os.path.join(base, "ollama")
     automatic.GAME_SPACE = automatic.DATA_SPACE = 0
-    ollama.recommended_model = lambda gb=None: ("4b", "Your graphics card has 4 GB of memory: I recommend the Fast "
-                                                      "model (4B).")
+    ollama.recommended_model = lambda gb=None: ("1.8b", "Your graphics card has 4 GB of memory: I recommend the Fast "
+                                                      "model.")
     if not os.environ.get("PATCHSMITH_DATA"):
         project.DATA_ROOT = os.path.join(base, "data_folder")
     gui.SETTINGS = None
@@ -297,11 +297,11 @@ def web_path(app, root, base):
 
 class Fast(Translator):
     """The local translator's Fast model."""
-    name, key = "local", "4b"
+    name, key = "local", "1.8b"
 
 
 class Quality(Translator):
-    name, key = "local", "12b"
+    name, key = "local", "7b"
 
     def translate_lines(self, lines, origin, dest_lang, *_a, **_k):
         return ["Ecco: " + pf.mock(r) for r in lines]
@@ -314,17 +314,17 @@ def quality_path(app, root, base):
     fake_web_game.create(game)
     folder, model = app.folder.get(), app.local_model.get()
     app.folder.set(game)
-    app.local_model.set(gui.LOCAL_MODELS["4b"])
+    app.local_model.set(gui.LOCAL_MODELS["1.8b"])
     STATE["translator"] = Fast
     real, real_estimate = corrections.create_translator, ollama.expected_seconds
-    corrections.create_translator = lambda name, model=None, log=print: Quality() if model == "12b" else Fast()
+    corrections.create_translator = lambda name, model=None, log=print: Quality() if model == "7b" else Fast()
     ollama.expected_seconds = lambda *_a, **_k: 240
     try:
         n = len(WINDOWS)
         app._translate()
         wait_for(app, root)
         first = latest("Translation installed", n)
-        app.local_model.set(gui.LOCAL_MODELS["12b"])
+        app.local_model.set(gui.LOCAL_MODELS["7b"])
         STATE["translator"] = Quality
         ANSWERS["Translation installed"] = ["quality"]
         n = len(WINDOWS)
@@ -342,13 +342,13 @@ def quality_path(app, root, base):
         fourth = latest("Translation installed", n)
         asked, install, present = [], app._install_local, ollama.model_present
         app._install_local, ollama.model_present = lambda then=None, only=None: asked.append((only, then)), \
-            lambda key=None: key != "12b"
+            lambda key=None: key != "7b"
         try:
             app._action("quality", None)
         finally:
             app._install_local, ollama.model_present = install, present
         check("Quality chosen but never downloaded: it is installed first, then the texts are redone",
-              [(only, callable(then)) for only, then in asked] == [("12b", True)])
+              [(only, callable(then)) for only, then in asked] == [("7b", True)])
         check("Fast, then Quality chosen: the final dialog offers to redo those texts (with the time), it does, and "
               "then does not offer it again (%s)" % [[b for b in buttons(x) if b] for x in (first, second, fourth)],
               first[1] and "quality" not in buttons(first) and "quality" in buttons(second)
@@ -450,7 +450,7 @@ def unexpected_path(app, root, base):
               "'Cancel', game not touched" % end[1], len(WINDOWS) == n + 1
               and end[1] == "Install the local translator?"
               and re.search(r"The game has \d+ texts to translate", end[2])
-              and buttons(end) == ["4b", "12b", None] and end[2].count("for this game") == 2
+              and buttons(end) == ["1.8b", "7b", None] and end[2].count("for this game") == 2
               and fingerprints(fourth) == originals)
     actual = ollama.install, backend.probe_local
 
@@ -461,7 +461,7 @@ def unexpected_path(app, root, base):
     ollama.install = install
     backend.probe_local = lambda model=None, log=print, **_k: {
         "ok": True, "message": "ready, on the graphics card: \"Start game\" -> \"Inizia\".", "gpu": 1.0}
-    ANSWERS["Install the local translator?"] = "4b"
+    ANSWERS["Install the local translator?"] = "1.8b"
     try:
         STATE["local"] = "not installed"
         n = len(WINDOWS)

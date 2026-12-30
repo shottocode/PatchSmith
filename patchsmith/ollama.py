@@ -1,4 +1,5 @@
-"""Local translator: Ollama (https://ollama.com, MIT license) with the TranslateGemma models (Gemma Terms of Use).
+"""Local translator: Ollama (https://ollama.com, MIT license) with the Hy-MT3 models of Tencent (Apache 2.0 License).
+The versions before 0.8.0 used the TranslateGemma models (Gemma Terms of Use): whoever has them can go on using them.
 
 Everything is in PatchSmith's folder (components/ollama: program and models), nothing is installed in the system:
 - the server starts only during a translation, on a local port of its own (127.0.0.1, 11435-11444), and is
@@ -33,14 +34,20 @@ VERSION = "0.40.4"
 ZIP_URL = "https://github.com/ollama/ollama/releases/download/v0.40.4/ollama-windows-amd64.zip"
 ZIP_SIZE = 1469916992
 SHA256_ZIP = "7485a1172f8527db4342a63521b9342fc466185ff0855da378cc864ecf6354cf"
+# "weights": how the SHA-256 of the file with the model begins (see _weights). Tests on an RTX 3060 Ti with 8 GB
 MODELS = {
-    "4b": {"name": "translategemma:4b-it-q4_K_M", "fingerprint": "c49d986b0764", "gb": 3.3,
+    "1.8b": {"name": "hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M", "weights": "bae6e5911036", "gb": 1.4,
+             "label": "Fast (Hy-MT3 1.8B)", "seconds_per_text": 0.1, "startup_seconds": 15, "parallel": 4},
+    "7b": {"name": "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M", "weights": "e08a5098918c", "gb": 5.2,
+           "label": "Quality (Hy-MT3 7B)", "seconds_per_text": 0.23, "startup_seconds": 40, "parallel": 2},
+    # those of the versions before 0.8.0: used if they are already downloaded, no longer proposed
+    "4b": {"name": "translategemma:4b-it-q4_K_M", "weights": "bdbf939b402e", "gb": 3.3,
            "label": "Fast (TranslateGemma 4B)", "seconds_per_text": 0.25, "startup_seconds": 30,
-           "parallel": 4},  # test on RTX 3060 Ti: 4 lines together 0.10 s per line against 0.14
-    "12b": {"name": "translategemma:12b-it-q4_K_M", "fingerprint": "c2f9a9ca1ec7", "gb": 8.1,
-            "label": "Quality (TranslateGemma 12B)", "seconds_per_text": 2.5, "startup_seconds": 80},
+           "parallel": 4, "former": True},
+    "12b": {"name": "translategemma:12b-it-q4_K_M", "weights": "1b2b95e2f0eb", "gb": 8.1,
+            "label": "Quality (TranslateGemma 12B)", "seconds_per_text": 2.5, "startup_seconds": 80, "former": True},
 }
-MODEL_LICENSE = "https://ai.google.dev/gemma/terms"
+FAST, QUALITY = ("1.8b", "4b"), ("7b", "12b")  # the best one first
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -82,8 +89,14 @@ def _program_in(f):
 
 
 def _has_models(f):
-    return any(os.path.isfile(os.path.join(f, "modelli", "manifests", "registry.ollama.ai", "library",
-                                           *m["name"].split(":"))) for m in MODELS.values())
+    return any(os.path.isfile(_manifest(k, os.path.join(f, "modelli"))) for k in MODELS)
+
+
+def _manifest(key, models):
+    """The file that Ollama writes in its folder of the models when the download of this one is complete."""
+    name, tag = MODELS[key]["name"].split(":")
+    name = name if "/" in name else "registry.ollama.ai/library/" + name
+    return os.path.join(models, "manifests", *name.split("/"), tag)
 
 
 def _remembered_path():
@@ -135,10 +148,18 @@ def units(chars):
 
 def pace(key):
     """Seconds for a line of 40 characters: as measured on this PC in the last translation with this model, otherwise
-    in the tests on an RTX 3060 Ti with 8 GB."""
+    in the tests on an RTX 3060 Ti with 8 GB (longer if the model does not fit in the graphics card)."""
     measured = _read_remembered().get("pace")
     value_ = measured.get(key) if isinstance(measured, dict) else None
-    return value_ if isinstance(value_, (int, float)) and 0.01 <= value_ <= 1000 else MODELS[key]["seconds_per_text"]
+    if isinstance(value_, (int, float)) and 0.01 <= value_ <= 1000:
+        return value_
+    return MODELS[key]["seconds_per_text"] * (PARTLY_OUTSIDE if partly_outside(key) else 1)
+
+
+def partly_outside(key):
+    """True if a part of this model stays outside the graphics card (the time of the 12B already counts it)."""
+    gb = video_memory() if key == "7b" else None
+    return gb is not None and gb < FULL_SPEED
 
 
 def remember_pace(key, seconds):
@@ -165,11 +186,34 @@ def installed():
 
 def model_present(key):
     """True if the model is already downloaded (its manifest is checked, without starting the server)."""
-    name, tag = MODELS[key]["name"].split(":")
-    return os.path.isfile(os.path.join(models_folder(), "manifests", "registry.ollama.ai", "library", name, tag))
+    return os.path.isfile(_manifest(key, models_folder()))
 
 
-THRESHOLD_12B = 7.5  # GB of video card memory from which the 12B is recommended (8 GB cards report ~7.9)
+def _weights(key):
+    """The SHA-256 of the file with the model, as Ollama checked it when it was downloaded."""
+    try:
+        with open(_manifest(key, models_folder()), encoding="utf-8") as f:
+            return next(x["digest"] for x in json.load(f)["layers"] if x["mediaType"].endswith(".image.model"))[7:]
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return ""
+
+
+def _best(keys):
+    return next((k for k in keys if model_present(k)), keys[0])
+
+
+def fast_model():
+    """The Fast model to use: the one that is downloaded, otherwise the one to download."""
+    return _best(FAST)
+
+
+def quality_model():
+    return _best(QUALITY)
+
+
+# GB of memory of the graphics card from which a Quality model is proposed, and recommended (cards of 6 GB report ~5.9,
+# of 8 GB ~7.9). In between a part of it stays outside the card: with 69% inside, 1.4 s per text instead of 0.2
+THRESHOLDS, FULL_SPEED, PARTLY_OUTSIDE = {"7b": 5.5, "12b": 7.5}, 7.5, 5
 _VIDEO_MEMORY = []  # the video memory already looked up (once per PatchSmith start)
 
 
@@ -274,21 +318,21 @@ def video_memory():
 
 
 def recommended_model(gb=None):
-    """(model key, reason for the player): the 12B (makes fewer mistakes, but is slower) if the video card has
-    at least THRESHOLD_12B GB of memory, otherwise the 4B (the 12B outside the video card becomes very slow)."""
+    """(model key, reason for the player): the Quality model (makes fewer mistakes, but is slower) if the graphics
+    card has enough memory for it (THRESHOLDS), otherwise the Fast one."""
     gb = video_memory() if gb is None else gb
     if gb is None:
-        return "4b", ("I can't tell how much memory your graphics card has: I recommend the Fast model (4B), which "
-                      "works on almost all PCs.")
-    if gb >= THRESHOLD_12B:
-        return "12b", ("Your graphics card has %s GB of memory: I recommend the Quality model (12B), which makes fewer "
-                       "mistakes (it's slower than the Fast option)." % _gb(gb))
-    return "4b", ("Your graphics card has %s GB of memory: I recommend the Fast model (4B). The Quality model (12B) "
-                  "needs at least 8 GB, and with less it would become very slow." % _gb(gb))
+        return "1.8b", ("I can't tell how much memory your graphics card has: I recommend the Fast model, which works "
+                        "on almost all PCs.")
+    if gb >= FULL_SPEED:
+        return "7b", ("Your graphics card has %s GB of memory: I recommend the Quality model, which makes fewer "
+                      "mistakes (it's slower than the Fast one)." % _gb(gb))
+    return "1.8b", ("Your graphics card has %s GB of memory: I recommend the Fast model. The Quality model needs "
+                    "8 GB to go at full speed." % _gb(gb))
 
 
-CARD_THRESHOLD = 3.5  # GB: below this (integrated graphics or old card) the model runs almost entirely on the CPU
-MIN_RAM = 8  # GB of PC memory: below this, even the 4B (about 4 GB) leaves little to the rest of Windows
+CARD_THRESHOLD = 1.9  # GB: below this (integrated graphics or old card) even the Fast model runs on the processor
+MIN_RAM = 8  # GB of PC memory: below this, even the Fast model leaves little to the rest of Windows
 
 
 def pc_memory():
@@ -340,10 +384,20 @@ def _gb(value_):
 
 
 def default_model():
-    """The best one already downloaded. Tests on Forager (RTX 3060 Ti 8 GB, October 2026): the 12B gets fewer names
-    and less grammar wrong but is about 5 times slower (2.5 s per text against 0.5); it is downloaded only if the
-    user chooses it, so if it is there it is wanted."""
-    return next((k for k in ("12b", "4b") if model_present(k)), "4b")
+    """The best one already downloaded: the Quality model is downloaded only if the user chooses it, so if it is there
+    it is wanted."""
+    return next((k for k in QUALITY + FAST if model_present(k)), FAST[0])
+
+
+def in_use(key):
+    """The model saved in the settings; for one of the earlier versions that is no longer (or never was) downloaded, the
+    one that took its place."""
+    return next((keys[0] for keys in (FAST, QUALITY) if key in keys and not model_present(key)), key)
+
+
+def offered():
+    """The models to list: the two to choose from, and those of the earlier versions if they are downloaded."""
+    return [k for k in MODELS if not MODELS[k].get("former") or model_present(k)]
 
 
 def state():
@@ -665,20 +719,22 @@ def free_space():
 def choices(chosen=None, lengths=()):
     """The models to propose for the installation, the one to prefer first: [{"key", "download" and "space" (bytes),
     "fits" (there is room for it), "seconds" (for texts of these lengths; None if they cannot be said for this PC),
-    "slow" (the graphics card is not enough for it)}]. chosen: the model the user chose in the menu, None if they did
-    not choose. The 12B is not proposed for a card with too little memory, unless it was chosen."""
+    "adjusted" (they are for this PC's graphics card, not for one with 8 GB), "slow" (the graphics card is not enough
+    for it)}]. chosen: the model the user chose in the menu, None if they did
+    not choose. The Quality model is not proposed for a card with too little memory, unless it was chosen."""
     gb, free = video_memory(), free_space()
     first = chosen or recommended_model()[0]
-    keys = [first] if any(model_present(k) for k in MODELS) else [first] + [k for k in MODELS if k != first]
+    keys = [first] if any(model_present(k) for k in MODELS) else [first] + [
+        k for k in (QUALITY[0], FAST[0]) if k != first]
     output = []
     for k in keys:
-        slow = gb is not None and gb < (THRESHOLD_12B if k == "12b" else CARD_THRESHOLD)
-        if slow and k == "12b" and k != chosen:
+        slow = gb is not None and gb < THRESHOLDS.get(k, CARD_THRESHOLD)
+        if slow and k in QUALITY and k != chosen:
             continue
         needed = space_needed([k])
         output.append({"key": k, "download": download_size(k), "space": needed, "slow": slow,
                        "fits": free is None or free >= needed,
-                       "seconds": None if slow else expected_seconds(k, lengths)})
+                       "adjusted": partly_outside(k), "seconds": None if slow else expected_seconds(k, lengths)})
     return output
 
 
@@ -690,9 +746,8 @@ def download_description(selected):
                      "MIT license, SHA-256 hash verified)" % (VERSION, ZIP_SIZE / 1e9))
     for k in selected:
         if not model_present(k):
-            lines.append("%s: %s, %.1f GB, from the official Ollama registry (ollama.com). Gemma Terms of Use License "
-                         "(%s): by downloading it, you agree to the terms" % (MODELS[k]["label"], MODELS[k]["name"],
-                                                                MODELS[k]["gb"], MODEL_LICENSE))
+            lines.append("%s: %s, %.1f GB, by Tencent, from huggingface.co (Apache 2.0 License)" % (
+                MODELS[k]["label"], MODELS[k]["name"].split("/", 1)[-1], MODELS[k]["gb"]))
     return lines
 
 
@@ -742,8 +797,7 @@ def _download_models(selected, log):
                     if done >= last + 10:
                         last = done
                         log("    %.0f%%" % done)
-            present = {m.get("name"): m.get("digest", "") for m in server.call("/api/tags").get("models", [])}
-            if not present.get(MODELS[k]["name"], "").startswith(MODELS[k]["fingerprint"]):
+            if not _weights(k).startswith(MODELS[k]["weights"]):
                 log("  ! %s: hash different from the expected one (has the model been updated?)" % MODELS[k]["name"])
             log("  %s ready." % MODELS[k]["label"])
 

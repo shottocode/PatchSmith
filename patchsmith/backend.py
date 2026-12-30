@@ -82,10 +82,10 @@ class NotInstalled(Backend):
         from . import ollama
         self.error.texts = [len(t) for t in missing]
         if missing:
-            self.log("  To translate %d texts: %s with the Quality model (12B), %s with the Fast one (4B). (Times "
-                     "measured with a graphics card with 8 GB of memory.)" % (
+            self.log("  To translate %d texts: %s with the Quality model, %s with the Fast one. (Times measured with a "
+                     "graphics card with 8 GB of memory.)" % (
                          len(missing), *(progress.duration(ollama.expected_seconds(k, self.error.texts))
-                                         for k in ("12b", "4b"))))
+                                         for k in ("7b", "1.8b"))))
         raise self.error
 
     def translate_lines(self, lines, origin, dest_lang):
@@ -579,7 +579,7 @@ class MyMemory(Backend):
         return output
 
 
-# --- Local translator (Ollama + TranslateGemma on the user's PC: no limits, no blocks) ---------------------
+# --- Local translator (Ollama + Hy-MT3 on the user's PC: no limits, no blocks) -----------------------------
 
 ENGLISH_NAMES = {
     "en": "English", "it": "Italian", "fr": "French", "de": "German", "es": "Spanish", "pt": "Portuguese",
@@ -589,7 +589,25 @@ ENGLISH_NAMES = {
     "ro": "Romanian", "el": "Greek", "tr": "Turkish", "uk": "Ukrainian", "ar": "Arabic", "he": "Hebrew",
     "th": "Thai", "vi": "Vietnamese", "id": "Indonesian", "hi": "Hindi", "es-419": "Latin American Spanish",
 }
-# TranslateGemma's list of languages has pt-BR but not es-419: the Spanish of Mexico is the closest one with a code
+# The prompts of Hy-MT3, as its authors recommend them (huggingface.co/tencent/Hy-MT3-7B-GGUF): the plain one, with the
+# terms of the user's glossary before it, or with something to respect. In the tests of December 2026 (305 sentences of
+# three games, against their official translations) everything else made the translations worse: a description of the
+# game, the key of the text, its official translations into other languages. Nor does it need to be told to keep the
+# numbers and the codes: it does, and the small model sometimes copied those instructions into its answer.
+PROMPT_HY = ("Translate the following text into {tl}. Note that you should only output the translated result without "
+             "any additional explanation:\n\n{text}")
+PROMPT_HY_TERMS = "Reference the following translations:\n%s\n\n"
+PROMPT_HY_TERM = "%s translates to %s"
+PROMPT_HY_TASKS = ("[Source Text]\n{text}\n\n[Translation Tasks]\n{tasks}\n{last}. Translate the [Source Text] into "
+                   "{tl}. Only output the translated result without any additional explanation.")
+PROMPT_HY_LENGTH = ("The translation must be at most %d characters long: use a shorter word or synonym if needed, "
+                    "keeping the meaning.")
+PROMPT_HY_ROOM = "The translation must be at most %d characters long: say the same thing in fewer words."
+# how each model marks the user's turn and its own (the request goes to the model as it is, without Ollama's template)
+TURN_HY = {"1.8b": "<\uff5chy_begin\u2581of\u2581sentence\uff5c><\uff5chy_User\uff5c>%s<\uff5chy_Assistant\uff5c>",
+           "7b": "<|startoftext|>%s<|extra_0|>"}
+# TranslateGemma, the models of the versions before 0.8.0. Its list of languages has pt-BR but not es-419: the Spanish
+# of Mexico is the closest one with a code
 TRANSLATEGEMMA_CODES = {"es-419": "es-MX"}
 # official format of the TranslateGemma prompt (ollama.com/library/translategemma): two lines, two empty lines, text
 # The official TranslateGemma prompt with one line of context: in the tests on Forager (October 2026) it improved
@@ -629,6 +647,9 @@ _PREAMBLE = re.compile(r"^\s*(?:translation|translated text|traduzione|testo tra
 _REFUSAL = re.compile(r"^\s*(?:i can'?t|i cannot|i'm sorry|i am sorry|i'm unable|i am unable|as an ai|mi dispiace|"
                       r"non posso|non sono in grado)\b.{0,80}?\b(?:translat\w*|tradu\w*|assist\w*|"
                       r"this (?:text|request|content)|questo (?:testo|contenuto))", re.I | re.S)
+# a title of the request copied into the answer: "[Source Text]", "[Compiti di traduzione]" (not the codes "[[0]]")
+_HEADING = re.compile(r"(?<!\[)\[[^\W\d][^\[\]\n]{7,40}\](?!\])")
+_BRACKET = re.compile(r"(?<!\[)\[(?!\[)|[\u3008\u300a\u300c\u300e\u3010\u3014\u3016\uff3b]")  # those of the game's text
 _OTHER_SCRIPT = re.compile(r"[Ѐ-ӿ぀-ヿ㐀-䶿一-鿿가-힯]")
 _ENGLISH_WORDS = re.compile(r"\b(the|of|and|you|your|to|is|are|with|for|this|that)\b", re.I)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -890,12 +911,12 @@ def seed_for(text, number):
 
 NOT_INSTALLED = ("The local translator is not installed: choose 'Local translator (on your PC)' and press 'Install...' "
                  "next to it.")
-INSTALL_COMMAND = "python -I smith.py local --install 12b (or 4b)"
+INSTALL_COMMAND = "python -I smith.py local --install 7b (or 1.8b)"
 
 
 class Local(Backend):
-    """Translator on the user's PC: Ollama + TranslateGemma. No quota and no blocks: it goes at the pace of the
-    graphics card. One request per line (the TranslateGemma format expects one text at a time), with checks on
+    """Translator on the user's PC: Ollama + Hy-MT3. No quota and no blocks: it goes at the pace of the graphics
+    card. One request per line (the models expect one text at a time), with checks on
     every answer and a second attempt with different parameters; the lines that do not pass the checks stay
     untranslated (Project retries them right away in another round: see 'rounds' in translate_lines). The server
     starts at the first line and is closed with close()."""
@@ -913,10 +934,10 @@ class Local(Backend):
     # and higher temperatures. At temperature 0 the seed does not matter: the same question would give the same answer
     ROUND_TEMPERATURES = (0.3, 0.6, 0.9)
 
-    def __init__(self, model="4b", log=print, server=None, parallel=None):
+    def __init__(self, model="7b", log=print, server=None, parallel=None):
         from . import ollama
         if model not in ollama.MODELS:
-            model = "4b"
+            model = ollama.FAST[0]
         self.key = model
         self.model = ollama.MODELS[model]["name"]
         self.log = log
@@ -993,7 +1014,7 @@ class Local(Backend):
             return "The %s model is not downloaded: press 'Install' next to the local translator." % self.model
         if "memory" in body or "out of memory" in body:
             return ("Insufficient memory for the local translator: close the game and other heavy programs, or choose "
-                    "the Fast (4B) model.")
+                    "the Fast model.")
         if any(library in body for library in ("cuda", "vulkan", "rocm")):  # (NVIDIA; AMD and Intel; AMD)
             return "Graphics card error: update the graphics card driver and try again."
         return "The local translator encountered an error (HTTP %d)." % e.code
@@ -1026,6 +1047,26 @@ class Local(Backend):
                 self._english_name(dest_lang), width)
         return lines
 
+    @staticmethod
+    def _tasks_hy(context):
+        """What Hy-MT3 is asked besides translating. With these the request has titles (PROMPT_HY_TASKS)."""
+        tasks, width = [], context.get("width")
+        if isinstance(width, int) and width > 0:
+            tasks.append((PROMPT_HY_ROOM if context.get("sentence") else PROMPT_HY_LENGTH) % width)
+        do_not_use = "".join(c for c in dict.fromkeys(context.get("do_not_use") or "") if not c.isspace())
+        if do_not_use:
+            tasks.append((CHARS_FIX % " ".join(do_not_use)).strip())
+        return tasks
+
+    def _prompt_hy(self, text, dest_lang, context):
+        """The request for Hy-MT3 (see PROMPT_HY), with what the context has for it: the terms of the glossary, the
+        maximum length and the characters that the game's font does not have."""
+        tl, tasks = self._english_name(dest_lang), self._tasks_hy(context)
+        terms = "\n".join(PROMPT_HY_TERM % x for x in (context.get("glossary") or {}).items())
+        prompt = PROMPT_HY.format(tl=tl, text=text) if not tasks else PROMPT_HY_TASKS.format(
+            tl=tl, text=text, tasks="\n".join("%d. %s" % x for x in enumerate(tasks, 1)), last=len(tasks) + 1)
+        return TURN_HY[self.key] % ((PROMPT_HY_TERMS % terms if terms else "") + prompt)
+
     def _attempts(self, text, round_):
         """[(temperature, seed)] of the attempts for a text: at the first round (0) the fixed ones; from the others,
         seeds derived from the text and the attempt number (seed_for), so every round asks new questions even from
@@ -1040,9 +1081,9 @@ class Local(Backend):
         rejected; None if there is none. This translator's model leaves the graphics card (and, if the server is
         PatchSmith's, the server closes: the new translator starts one with the parameters of its model)."""
         from . import ollama
-        other = {"4b": "12b", "12b": "4b"}.get(self.key)
+        other = ollama.fast_model() if self.key in ollama.QUALITY else ollama.quality_model()
         try:
-            if not other or not ollama.model_present(other):
+            if not ollama.model_present(other):
                 return None
         except (OSError, KeyError):
             return None
@@ -1057,15 +1098,22 @@ class Local(Backend):
         self._ready = False
         return Local(other, log=self.log, server=self._server, parallel=self.parallel)
 
-    def _chat(self, text, origin, dest_lang, temperature, seed, num_predict, context=""):
-        sc, tc = origin, TRANSLATEGEMMA_CODES.get(dest_lang, dest_lang)
-        prompt = PROMPT_TRANSLATEGEMMA.format(sl=self._english_name(sc), sc=sc, tl=self._english_name(dest_lang),
-                                              tc=tc, context=context, text=text)
-        data = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": False,
-                "keep_alive": "30m", "options": {"temperature": temperature, "seed": seed, "num_ctx": self.NUM_CTX,
-                                                 "num_predict": num_predict, "top_k": 64, "top_p": 0.95}}
+    def _chat(self, text, origin, dest_lang, temperature, seed, num_predict, context=None, fix=""):
+        options = {"temperature": temperature, "seed": seed, "num_ctx": self.NUM_CTX, "num_predict": num_predict}
+        data = {"model": self.model, "stream": False, "keep_alive": "30m", "options": options}
+        tl = self._english_name(dest_lang)
+        if self.key in TURN_HY:
+            path = "/api/generate"
+            data.update(raw=True, prompt=self._prompt_hy(text, dest_lang, context or {}))
+            options.update(top_k=20, top_p=0.6, repeat_penalty=1.05)
+        else:
+            path = "/api/chat"
+            data["messages"] = [{"role": "user", "content": PROMPT_TRANSLATEGEMMA.format(
+                sl=self._english_name(origin), sc=origin, tl=tl, tc=TRANSLATEGEMMA_CODES.get(dest_lang, dest_lang),
+                context=self._context_text(context, dest_lang) + fix, text=text)}]
+            options.update(top_k=64, top_p=0.95)
         try:  # maximum time in proportion to how much it can write (even at 2-3 words a second)
-            response = self._server.call("/api/chat", data, timeout=120 + num_predict // 2)
+            response = self._server.call(path, data, timeout=120 + num_predict // 2)
         except urllib.error.HTTPError as e:
             raise BackendError(self._explain(e)) from None
         except (OSError, ValueError) as e:
@@ -1077,7 +1125,8 @@ class Local(Backend):
             self.token += response.get("eval_count", 0)
             self.seconds += response.get("eval_duration", 0) / 1e9
         used = response.get("prompt_eval_count", 0) + response.get("eval_count", 0)
-        return (response.get("message") or {}).get("content", ""), response.get("done_reason"), used
+        content = response.get("response") or (response.get("message") or {}).get("content", "")
+        return content, response.get("done_reason"), used
 
     def _alive(self):
         try:
@@ -1102,6 +1151,8 @@ class Local(Backend):
                 n = int(m.group(1))
                 return "[[%d]]" % n if n in valid_spots and m.group(0).strip() not in rest else m.group(0)
             t = _BROKEN_TOKEN.sub(repair, t)
+            if ">" not in o:  # "[[2]]>Bollente[[3]]", as if they were tags
+                t = re.sub(r"(\]\])>", r"\1", t)
         if "\n" not in o:  # line breaks added by the model (e.g. before each button code): spaces
             t = re.sub(r"[ \t]*\n+[ \t]*", " ", t)
         for open_quote, close_quote in ('""', "''", "\u201c\u201d", "\u00ab\u00bb", "\u300c\u300d", "\u300e\u300f"):
@@ -1141,18 +1192,20 @@ class Local(Backend):
         last, echo, echoes_seen = "", None, 0
         same_language = origin.split("-")[0] == dest_lang.split("-")[0]
         current = dict(context or {})
+        former = self.key not in TURN_HY  # (TranslateGemma: the only one that gets the hints and the corrections)
+        if not former:
+            current.update(key=None, references=None)
         key = re.sub(r"[\W_]+", "", current.get("key") or "").casefold()
         references = [r for r in (current.get("references") or {}).values() if r and r.strip()]
         attempts, fix = self._attempts(text, round_), ""
         proposal = None  # (translation, problems) rejected with the fewest problems: for self.rejects
         outside = None  # a good translation, but without a term of the user's glossary: one more attempt
         for n, (temperature, seed) in enumerate(attempts):
-            base = self._context_text(current, dest_lang)
             num_predict = min(1024, 64 + 2 * (len(text) // 3 + 1))
             for _ in range(2):
                 try:
-                    raw, end, _used = self._chat(text, origin, dest_lang, temperature, seed, num_predict,
-                                                      base + fix)
+                    raw, end, _used = self._chat(text, origin, dest_lang, temperature, seed, num_predict, current,
+                                                 fix)
                 except _SlowLine:
                     self.log('    ! A text is taking the local translator too long: it stays untranslated ("%s")'
                              % text[:50])
@@ -1171,10 +1224,13 @@ class Local(Backend):
                 problems.append("copied reference")  # an official translation of another language, copied
                 current["references"] = {}  # next attempt, without the references (if the same again, it is right)
                 references = []
+            if not former and self._tasks_hy(current) \
+                    and len(_HEADING.findall(translated)) > len(_BRACKET.findall(text)):
+                problems.append("copied request")
             fix = ""
-            if "different numbers" in problems and re.search(r"\d", text):
+            if former and "different numbers" in problems and re.search(r"\d", text):
                 fix += NUMBERS_FIX
-            if "placeholders" in problems:
+            if former and "placeholders" in problems:
                 fix += PLACEHOLDER_FIX
             if fix and n == 0:
                 attempts[1] = attempts[0]  # the same question, with the correction (then the third attempt remains)
@@ -1256,8 +1312,8 @@ class Local(Backend):
             self.log(DETAIL + "    Local translator: %.0f tokens per second%s" % (
                 per_second, ", %d lines together" % self.parallel if self.parallel > 1 else ""))
             if per_second < 6:
-                self.log("    ! It's slow: if the game is open, close it; otherwise try the Fast model (4B)."
-                         if self.key != "4b" else
+                self.log("    ! It's slow: if the game is open, close it; otherwise try the Fast model."
+                         if self.key not in ollama.FAST else
                          "    ! It's slow: if the game is open, close it. The translations are saved as they are done: "
                          "you can press Stop at any time and resume later.")
 
@@ -1428,7 +1484,7 @@ def create_backend(name, log=print):
         from . import ollama
         if ollama.state() != "ready":  # right away: before installing or changing anything in the game
             raise BackendError(NOT_INSTALLED, "TRANSLATOR_MISSING", command=INSTALL_COMMAND)
-        model = credentials()["local_model"]
+        model = ollama.in_use(credentials()["local_model"])
         if model not in ollama.MODELS or not ollama.model_present(model):
             if model in ollama.MODELS:
                 log("  The %s model is not downloaded: using %s." % (ollama.MODELS[model]["label"],

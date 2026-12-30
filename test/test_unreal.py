@@ -5,6 +5,7 @@ Usage: python -I test/test_unreal.py <empty_temp_folder>
 import hashlib
 import json
 import os
+import shutil
 import struct
 import sys
 import zlib
@@ -80,7 +81,7 @@ def pak_v9(file):
 def pak_v11(files, methods=("Zlib",), version=11):
     """Pak v11 (UE 4.27/UE5), built independently of the adapter: encoded entries, a path hash index (not used) and
     the full directory index. files: [(name, data, method, block size, how)]: method 0 = none, 1.. = methods[i-1]
-    (compressed with zlib for Zlib, kept as they are for the others); how: "" = encoded with 32-bit numbers,
+    (compressed with zlib for Zlib; for Oodle, in blocks of the kind that is not packed); how: "" = encoded with 32-bit numbers,
     "64" = offset and sizes in 64 bits, "listed" = among the entries that could not be encoded. version 12: the names
     of the files in UTF-8, without a terminator."""
     body, encoded, listed, folders = bytearray(), bytearray(), [], {}
@@ -89,7 +90,7 @@ def pak_v11(files, methods=("Zlib",), version=11):
         blocks, packed = [], []
         if method:
             chunks = [data[i:i + block] for i in range(0, len(data), block)]
-            packed = [zlib.compress(c) if methods[method - 1] == "Zlib" else c for c in chunks]
+            packed = [zlib.compress(c) if methods[method - 1] == "Zlib" else b"\xcc\x06" + c for c in chunks]
             start = 53 + 4 + 16 * len(packed)
             for c in packed:
                 blocks.append((start, start + len(c)))
@@ -142,9 +143,7 @@ def pak_v11(files, methods=("Zlib",), version=11):
 
 def test_v11(base):
     """Paks v11 of Unreal 4.27 and 5: encoded entries (32 and 64 bits, uncompressed, zlib in one and in more blocks,
-    one not encoded); texts compressed with Oodle: without an Oodle library the reason, with one (here a fake one)
-    the translation, in a v11 patch pak."""
-    from patchsmith import auto as automatic, oodle, outcome, project
+    one not encoded); texts compressed with Oodle: the translation, in a v11 patch pak (see also test_oodle)."""
     long_text = os.urandom(20000)
     folder = os.path.join(base, "v11")
     os.makedirs(folder)
@@ -170,36 +169,25 @@ def test_v11(base):
         ("Proj/Content/Localization/Game/de/Game.locres", locres_v2([("UI", "Start", "Spiel starten")]), 1, 64, "")],
         methods=("Oodle",)))
     open(os.path.join(paks, "Proj-Windows.utoc"), "wb").write(b"iostore")
-    sizes = []
-
-    def decompress(data, size, library):  # the test's "Oodle": the blocks are stored as they are
-        sizes.append(size)
-        return data[:size]
-
-    real = oodle.find, oodle.decompress, oodle._found
-    oodle._found = {}
-    oodle.find = lambda game_folder=None: None
-    project.DATA_ROOT = os.path.join(base, "data_folder")
-    automatic.PROFILES_FOLDER = None
-    try:
-        lines = []
-        path, d = automatic._prepare_unreal(game, None, "auto", "it", {"results": []}, lines.append)
-        e = d.get("outcome")
-        check("UE5, texts compressed with Oodle and no Oodle library: not supported with the reason (where to put "
-              "oo2core), no profile", path is None and e.code == "NOT_SUPPORTED" and "Oodle" in e.reason
-              and "oo2core_9_win64.dll" in e.reason and oodle.user_folder() in e.reason
-              and outcome.window(e, "translate"))
-        oodle.find, oodle.decompress = (lambda game_folder=None: "oo2core_9_win64.dll"), decompress
-        n = adapter_unreal.install(game, "it", "test", {"Start Game": "Inizia partita",
-                                                        "Quit to the desktop": "Esci al desktop"}, silent)
-        written = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
-        translated = adapter_unreal.read_locres(written.read_file("Proj/Content/Localization/Game/en/Game.locres"))
-        check("UE5 with an Oodle library: blocks of 64 bytes and the rest, texts translated in a v11 patch pak",
-              n == 2 and written.version == 11 and [s for s, _ in translated["strings"]]
-              == ["Inizia partita", "Esci al desktop"] and sizes[:2] == [64, 64]
-              and sum(sizes[:len(english) // 64 + 1]) == len(english))
-    finally:
-        oodle.find, oodle.decompress, oodle._found = real
+    n = adapter_unreal.install(game, "it", "test", {"Start Game": "Inizia partita",
+                                                    "Quit to the desktop": "Esci al desktop"}, silent)
+    written = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("it")))
+    translated = adapter_unreal.read_locres(written.read_file("Proj/Content/Localization/Game/en/Game.locres"))
+    check("UE5, texts compressed with Oodle: blocks of 64 bytes and the rest, texts translated in a v11 patch pak",
+          n == 2 and written.version == 11 and len(english) > 128
+          and [s for s, _ in translated["strings"]] == ["Inizia partita", "Esci al desktop"])
+    path = os.path.join(paks, "Proj-Windows.pak")
+    data = bytearray(open(path, "rb").read())
+    data[data.index(b"\xcc\x06") + 1] = 5  # a kind of Oodle that Unreal does not use
+    open(path, "wb").write(data)
+    pak, said = adapter_unreal.Pak(path), []
+    for name in pak.entries:
+        try:
+            pak.read_file(name)
+        except adapter_unreal.UnrealError as e:
+            said.append(str(e))
+    check("damaged Oodle data: an error said clearly, only for that file", len(said) == 1
+          and "damaged Oodle data" in said[0])
 
 
 def test_v12(base):
@@ -494,6 +482,91 @@ def test_ignored(base):
     check("an older Unreal with containers: a plain OK as always", e.code == "OK" and e.extra == {})
 
 
+def test_container(base):
+    """Unreal 5.6 or later with IoStore: an empty container is written together with the pak."""
+    from patchsmith import auto as automatic, unreal_iostore, unreal_texts
+    # the header of the container of a real game without packages of its own, and the hash that Unreal wrote for it
+    real = bytes.fromhex("6e436f4905000000dd7d6e0c0c0d9083") + bytes(28) + struct.pack("<QQI", 60, 4, 0)
+    check("BLAKE3: the examples of its authors and the hash written by Unreal",
+          unreal_iostore._blake3(b"").hex() == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+          and unreal_iostore._blake3(b"abc").hex() == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+          and unreal_iostore._blake3(real)[:20].hex() == "b0521fabdba1684c7b5e6275ab2de2ffaf817b1b")
+    words = adapter_unreal.MISSING_CONTAINER_WORDS.encode("utf-16-le")
+
+    def game(name, version=8, header=5, flags=0, chunk=6):
+        folder = os.path.join(base, name)
+        paks = game_in(folder, "en", {"en": ["The village gate is closed now, number %d." % i for i in range(
+            adapter_unreal.FEW_TEXTS)]}, words, True)
+        data = b"nCoI" + struct.pack("<I", header) + real[8:]
+        toc = b"-==--==--==--==-" + struct.pack("<I9I", version, 144, 1, 1, 12, 0, 32, 65536, 0, 1) + real[8:16]
+        toc += bytes(16) + struct.pack("<IIQII", flags, 1, (1 << 64) - 1, 0, 0) + bytes(40)
+        toc += real[8:16] + bytes((0, 0, 0, chunk)) + bytes(5) + len(data).to_bytes(5, "big") + struct.pack("<i", -1)
+        toc += bytes(5) + 2 * len(data).to_bytes(3, "little") + b"\0" + bytes(24 if version >= 8 else 33)
+        if flags & 4:  # signed
+            toc += struct.pack("<i", 0) + bytes(20)
+        open(os.path.join(paks, "Proj-Windows.utoc"), "wb").write(toc)
+        open(os.path.join(paks, "Proj-Windows.ucas"), "wb").write(data)
+        return folder, paks
+
+    folder, paks = game("known")
+    before = {n: open(os.path.join(paks, n), "rb").read() for n in os.listdir(paks)}
+    stem, lines = adapter_unreal.pak_name("it")[:-4], []
+    asked = [p.code for p in automatic.preflight_checks(folder, "fake", "translate", "auto", "it")]
+    path, e = translate(folder, log=lines.append)
+    three = sorted(stem + x for x in (".pak", ".ucas", ".utoc"))
+    check("a container with the pak: no question before the translation, the three files in the manifest",
+          "MAY_BE_IGNORED" not in asked and not any(automatic.MAY_BE_IGNORED in x for x in lines) and e.written
+          and sorted(set(os.listdir(paks)) - set(before)) == three
+          and sorted(adapter_unreal.read_manifest(folder)["file"]) == ["Proj/Content/Paks/" + n for n in three])
+    with unreal_iostore.Container(os.path.join(paks, stem + ".utoc")) as c:
+        data = c.read_chunk(0)
+        check("the container: same format as the game's, one chunk with its list of packages, empty, and an "
+              "identifier of its own", (c.version, c.count, c.kind(0), c.names) == (8, 1, 6, {})
+              and data[:8] + data[16:] == real[:8] + real[16:] and data[8:16] == c._ids[:8] != real[8:16]
+              and unreal_iostore.formats(c) == (8, 5)
+              and os.path.getsize(os.path.join(paks, stem + ".ucas")) == 64)
+    check("the containers of the game stay the only ones that are read", [os.path.basename(p) for p in
+          unreal_texts._containers(folder)] == ["Proj-Windows.utoc"]
+          and adapter_unreal.container_formats(os.path.join(folder, "Proj")) == (8, 5))
+    adapter_unreal.install(folder, "es", "test", {}, silent)
+    check("another language: its three files take the place of the others",
+          sorted(set(os.listdir(paks)) - set(before)) == [n.replace("_it_", "_es_") for n in three])
+    adapter_unreal.uninstall(folder, silent)
+    check("restored: as it was", {n: open(os.path.join(paks, n), "rb").read() for n in os.listdir(paks)} == before
+          and not adapter_unreal.manifest_present(folder))
+    open(os.path.join(paks, stem + ".ucas"), "wb").write(b"of someone else")
+    try:
+        adapter_unreal.install(folder, "it", "test", {}, silent)
+        said = ""
+    except adapter_unreal.UnrealError as e:
+        said = str(e)
+    check("a file with the same name that is not PatchSmith's: not touched, nothing written", stem + ".ucas" in said
+          and set(os.listdir(paks)) - set(before) == {stem + ".ucas"}
+          and open(os.path.join(paks, stem + ".ucas"), "rb").read() == b"of someone else")
+
+    folder, paks = game("mods")  # the texts that win are in a pak of a subfolder
+    os.makedirs(os.path.join(paks, "~mods"))
+    shutil.copy(os.path.join(paks, "Proj-Windows.pak"), os.path.join(paks, "~mods", "Fan_P.pak"))
+    adapter_unreal.install(folder, "it", "test", {}, silent)
+    added = sorted(os.listdir(os.path.join(paks, "~mods")))
+    adapter_unreal.uninstall(folder, silent)
+    check("texts in a pak of a subfolder: the container is written there too, and taken away",
+          added == sorted(three + ["Fan_P.pak"]) and not adapter_unreal.may_ignore_pak(folder)
+          and os.listdir(os.path.join(paks, "~mods")) == ["Fan_P.pak"])
+
+    folder, paks = game("before-5.5", 6, 3)
+    adapter_unreal.install(folder, "it", "test", {}, silent)
+    check("an older format: longer hashes, shorter header", os.path.getsize(os.path.join(paks, stem + ".utoc")) == 215
+          and os.path.getsize(os.path.join(paks, stem + ".ucas")) == 48)
+    found = {}
+    for name, args in {"newer": (8, 6), "newer-toc": (9, 5), "signed": (8, 5, 4), "no-header": (8, 5, 0, 1)}.items():
+        folder, paks = game(name, *args)
+        adapter_unreal.install(folder, "it", "test", {}, silent)
+        found[name] = adapter_unreal.may_ignore_pak(folder), os.path.exists(os.path.join(paks, stem + ".utoc"))
+    check("a format that is not known, or signed: only the pak, and the question before the translation (%s)" % found,
+          set(found.values()) == {(True, False)})
+
+
 def create_game(base):
     paks = os.path.join(base, "Proj", "Content", "Paks")
     os.makedirs(paks)
@@ -645,6 +718,7 @@ def main(base):
     test_priority(base)
     test_native(base)
     test_ignored(base)
+    test_container(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

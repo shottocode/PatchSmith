@@ -191,14 +191,15 @@ def expected_translators(profile):
 
 
 def create_translator(name, log=print):
-    """A translator of the row, set up to translate during play: the Fast model (4B) if present, short waits for the
+    """A translator of the row, set up to translate during play: the Fast model if present, short waits for the
     online translators (see _short_wait) and a single retry after a network error."""
     from . import ollama
     from .backend import Local, create_backend
     if name == "local":
         if ollama.state() != "ready":
             raise BackendError("The local translator is not installed.")
-        return Local("4b" if ollama.model_present("4b") else ollama.default_model(), log=log)
+        fast = ollama.fast_model()
+        return Local(fast if ollama.model_present(fast) else ollama.default_model(), log=log)
     translator = create_backend(name, log)
     if hasattr(translator, "limiter"):
         translator.limiter.sleep = _short_wait

@@ -23,16 +23,17 @@ import json
 import os
 import re
 import struct
+import threading
 import time
 import zlib
 
-from . import interruption, language, unreal_assets, unreal_iostore
-from .adapter_unreal import (_NON_LATIN_LANGS, MAGIC_LOCMETA, MAGIC_LOCRES, Pak, UnrealError, _paks, _write_fstring,
-                             full_name, game_root, priority, read_locres, same_language_culture)
+from . import interruption, language, oodle, unreal_assets, unreal_iostore
+from .adapter_unreal import (_NON_LATIN_LANGS, MAGIC_LOCMETA, MAGIC_LOCRES, PAK_PREFIX, Pak, UnrealError, _paks,
+                             _write_fstring, full_name, game_root, priority, read_locres, same_language_culture)
 from .project import data_folder
 from .text import protect
 
-FORMAT = 1  # of the saved texts: to be increased when the reading rules change
+FORMAT = 2  # of the saved texts: to be increased when the reading rules change
 MIN_TEXTS = 15  # fewer than these: the words of the game are surely elsewhere
 MIN_SENTENCES = 5
 MIN_PLAIN = 30  # sentences written as plain strings
@@ -124,7 +125,7 @@ def _containers(folder):
         if "Engine" in os.path.relpath(root, folder).split(os.sep):
             dirs[:] = []
             continue
-        found += [os.path.join(root, f) for f in files if f.lower().endswith(".utoc")]
+        found += [os.path.join(root, f) for f in files if f.lower().endswith(".utoc") and not f.startswith(PAK_PREFIX)]
     return sorted(found, key=priority)
 
 
@@ -149,12 +150,17 @@ class _PakAssets:
         self.pak = Pak(path)
         entries = self.pak.entries
         self.names = sorted((n for n in entries if n.endswith((".uasset", ".umap"))), key=lambda n: entries[n].offset)
+        self._files, self._local = [], threading.local()
 
     def full(self, name):
         return full_name(self.pak.mount, name)
 
-    def read(self, name, file):
+    def read(self, name):
         """(classes of the asset, its data or None if it has no texts)."""
+        file = getattr(self._local, "file", None)
+        if file is None:  # (one for each thread: see oodle.together)
+            file = self._local.file = open(self.pak.path, "rb")
+            self._files.append(file)
         head = self.pak.read_file(name, file)
         classes = unreal_assets.uasset_classes(head)
         if not unreal_assets.may_have_texts(classes, name):
@@ -166,8 +172,10 @@ class _PakAssets:
         body = name.rsplit(".", 1)[0] + ".uexp"  # (before Unreal 4.16 everything is in the .uasset)
         return classes, self.pak.read_file(body, file) if body in self.pak.entries else head
 
-    def open(self):
-        return open(self.pak.path, "rb")
+    def close(self):
+        for file in self._files:
+            file.close()
+        self._files, self._local = [], threading.local()
 
 
 class _ContainerAssets:
@@ -181,7 +189,7 @@ class _ContainerAssets:
     def full(self, name):
         return name
 
-    def read(self, name, _file):
+    def read(self, name):
         chunk = self.container.names[name]
         head = self.container.read_chunk(chunk, unreal_iostore.HEAD)
         classes = unreal_iostore.package_classes(head, self.objects)
@@ -189,8 +197,8 @@ class _ContainerAssets:
             return classes, None
         return classes, head if len(head) < unreal_iostore.HEAD else self.container.read_chunk(chunk)
 
-    def open(self):
-        return self.container
+    def close(self):
+        self.container.close()
 
 
 def _archives(folder, skipped):
@@ -357,31 +365,36 @@ def scan(folder, culture, log=print, skipped=None):
     total, done, told = sum(len(a.names) for a in archives) or 1, 0, time.monotonic()
     shown = set()
     found, localized, left, unreadable = {}, {}, {"fixed": set(), "names": set(), "plain": set()}, 0
-    for archive in archives:
-        with archive.open() as file:
-            for name in archive.names:
+
+    def wanted(archive):
+        nonlocal done
+        for name in archive.names:
+            done += 1
+            full = archive.full(name)
+            own = _L10N.search(full)
+            if not (full.startswith("Engine/") or _DEVELOPER_FOLDER.search(full) or
+                    own and not language.same_language(own.group(1), culture)):
+                yield name
+
+    with oodle.together() as read:
+        for archive in archives:
+            for name, result in read(archive.read, wanted(archive)):
                 interruption.check()
-                done += 1
                 if time.monotonic() - told > 10:
                     told = time.monotonic()
                     log("  Reading the game's data: %d%%" % (100 * done // total))
-                full = archive.full(name)
-                own = _L10N.search(full)
-                if full.startswith("Engine/") or _DEVELOPER_FOLDER.search(full) or \
-                        own and not language.same_language(own.group(1), culture):
-                    continue
-                try:
-                    classes, data = archive.read(name, file)
-                except (UnrealError, unreal_iostore.IoStoreError) as e:
-                    if e.code:  # an Oodle library is needed: without it nothing can be read
-                        raise UnrealError(str(e), e.code) from e
+                if getattr(result, "code", None):  # a compression that is not supported: the game is refused
+                    raise UnrealError(str(result), result.code) from result
+                if isinstance(result, (UnrealError, unreal_iostore.IoStoreError, OSError, struct.error, zlib.error,
+                                       IndexError, KeyError)):
                     unreadable += 1
                     continue
-                except (OSError, struct.error, zlib.error, IndexError, KeyError):
-                    unreadable += 1
-                    continue
+                if isinstance(result, Exception):
+                    raise result
+                classes, data = result
                 if data is None:
                     continue
+                own = _L10N.search(archive.full(name))
                 table = classes is not None and "StringTable" in classes
                 texts, fixed = (unreal_assets.string_table(data), []) if table else unreal_assets.texts(data)
                 if classes is not None and unreal_assets.ENUM in classes:
@@ -395,6 +408,7 @@ def scan(folder, culture, log=print, skipped=None):
                         # (the version of an asset made for the language being played is the one that is loaded, and
                         # that of a patch pak, which comes later, takes the place of the older one)
                         (localized if own else found)[(namespace, key)] = source
+            archive.close()
     if unreadable:
         log("  ! %d files of the game's data could not be read (skipped)" % unreadable)
     found.update(localized)

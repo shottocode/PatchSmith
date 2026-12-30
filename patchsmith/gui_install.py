@@ -8,8 +8,9 @@ import math
 from . import ollama, progress, theme
 
 EXAMPLE = [40] * 2000  # the texts of a medium game, 40 characters each
-MODELS = {"12b": "- Quality (12B), fewer mistakes: %s", "4b": "- Fast (4B): %s"}
-BUTTONS = {"12b": "Install Quality (12B)", "4b": "Install Fast (4B)"}
+MODELS = {"7b": "- Quality (7B), fewer mistakes: %s", "1.8b": "- Fast (1.8B): %s",
+          "12b": "- Previous Quality (12B): %s", "4b": "- Previous Fast (4B): %s"}  # (these two only if already there)
+BUTTONS = {"7b": "Install Quality (7B)", "1.8b": "Install Fast (1.8B)", "12b": "Install Ollama", "4b": "Install Ollama"}
 
 
 def _gb(count):
@@ -37,7 +38,7 @@ def text(options, texts=0, reason=""):
         "without limits and without the internet." % texts if texts > 1 else
         "The local translator is downloaded only once, then it works without limits and without the internet.",
         "\n".join(MODELS[o["key"]] % _details(o, texts > 1) for o in options)]
-    if any(o["fits"] and o["seconds"] is not None for o in options):
+    if any(o["fits"] and o["seconds"] is not None for o in options) and not any(o["adjusted"] for o in options):
         parts.append("The times are those of a graphics card with 8 GB of memory: with an older one it takes longer.")
     if reason:
         parts.append(reason)
@@ -52,13 +53,14 @@ def text(options, texts=0, reason=""):
                      "room.")
     parts.append("It goes in %s (%d GB free)." % (ollama.folder(), free // 1e9) if free is not None else
                  "It goes in %s." % ollama.folder())
-    parts.append("Ollama comes from github.com (MIT license), TranslateGemma from ollama.com: by downloading it, you "
-                 "agree to the Gemma Terms of Use (%s)." % ollama.MODEL_LICENSE)
+    if not all(ollama.MODELS[o["key"]].get("former") for o in options):
+        parts.append("Ollama comes from github.com (MIT license), the Hy-MT3 model by Tencent from huggingface.co "
+                     "(Apache 2.0 license).")
     return "\n\n".join(parts)
 
 
 def choose(app, chosen=None, lengths=None, only=None):
-    """The model chosen in the window ("12b" or "4b"), None if the user gives up. chosen: the model selected by the
+    """The model chosen in the window ("7b" or "1.8b"), None if the user gives up. chosen: the model selected by the
     user in the menu, if any; lengths: those of the game's texts to translate, None without a game; only: the one model
     that the waiting operation needs (the others are not proposed)."""
     several = lengths is not None and len(lengths) > 1

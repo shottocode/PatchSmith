@@ -4,8 +4,8 @@ by hand), and below the translation of the chosen line to fix, with the length a
 
 "Save and apply to the game" saves the fixes in the translation memory (corrections.save: for Unity also the lines to
 change in XUnity's cache) and closes the window; then PatchSmith writes them to the game by itself with "Reapply"
-(with the preliminary checks: with the game closed). "Re-translate selected…", "Re-translate everything with Quality
-(12B)…" and "Start over…" become operations of the main window (with "Stop" and the end window).
+(with the preliminary checks: with the game closed). "Re-translate selected…", "Re-translate everything with Quality…"
+and "Start over…" become operations of the main window (with "Stop" and the end window).
 
 Keyboard: Ctrl+F searches; Enter (or F2) from the list goes to the translation; Ctrl+Enter confirms and moves to the
 next line; Esc cancels the line's edit (from the list it closes the window); Ctrl+S saves; Alt+right/left arrow (or
@@ -570,7 +570,7 @@ class Window:
                 is_ready = False
             if is_ready:
                 from .gui import LOCAL_MODELS
-                buttons += [("Local translator: %s" % LOCAL_MODELS[k], k) for k in ("12b", "4b")
+                buttons += [("Local translator: %s" % LOCAL_MODELS[k], k) for k in ollama.QUALITY + ollama.FAST
                              if ollama.model_present(k)]
             if name == "local" and not buttons:
                 self._warn("Local translator to install", "To re-translate, you'll need a translator: the local "
@@ -584,7 +584,7 @@ class Window:
                 "one (even for the lines you fixed by hand: you chose them). If the new translation doesn't pass the "
                 "checks, the previous one stays. Then I write it into the game."
                  % _count_label(len(lines), "1 line", "%d lines"))
-        if name in ("google", "deepl", "mymemory") and not any(k in ("12b", "4b") for _, k in buttons):
+        if name in ("google", "deepl", "mymemory") and not any(k in ollama.MODELS for _, k in buttons):
             text += ("\n\nWith %s the translation usually comes back the same: for a different one you need the local "
                      "translator."
                       % label)
@@ -601,12 +601,13 @@ class Window:
         from . import backend, ollama
         from .limiter import describe_duration
         name, _ = self._current_translator()
+        quality = self.app._quality_key()
         try:
-            present_value = name == "fake" or (ollama.state() == "ready" and ollama.model_present("12b"))
+            present_value = name == "fake" or (ollama.state() == "ready" and ollama.model_present(quality))
         except OSError:
             present_value = False
         if not present_value:
-            choice = self._choose("Quality model to install", 'To re-translate using the "Quality" model (12B), '
+            choice = self._choose("Quality model to install", 'To re-translate using the "Quality" model, '
                                                                    "you need to install it first: PatchSmith will tell "
                                                                    "you how much data needs to be downloaded and will "
                                                                    "only start after you confirm. Once the "
@@ -619,15 +620,15 @@ class Window:
             if choice != "install" or not self._save_first():
                 return False
             self._close_window()
-            self.app._install_12b_and_retranslate()
+            self.app._install_quality_and_retranslate()
             return True
         texts, by_hand = corrections.texts_to_retranslate(self.items)
         if not texts:
             self._warn("Nothing to re-translate", "All translations of this game were fixed by hand: they stay as they "
                                                "are.")
             return False
-        estimate = backend.Local("12b", log=None).estimate([len(t) for t in texts])
-        text = ("Retranslating with the Quality model (12B) %d texts of this game: the machine translations and the "
+        estimate = backend.Local(quality, log=None).estimate([len(t) for t in texts])
+        text = ("Retranslating with the Quality model %d texts of this game: the machine translations and the "
                 "texts left untranslated. " % len(texts))
         if self.items.known_machine:
             text += ("Your manual corrections (%d) stay as they are. " % by_hand) if by_hand else ""
@@ -643,12 +644,12 @@ class Window:
                      "translations you corrected manually. I will also re-translate those. ")
         text += ("If a new translation fails, the previous one stays. Estimated time: %s (the game must stay closed). "
                  "Then I write them into the game." % describe_duration(estimate))
-        choice = self._choose("Re-translate everything with Quality (12B)", text,
+        choice = self._choose("Re-translate everything with Quality", text,
                               [("Cancel", None), ("Re-translate", "yes")])
         if choice != "yes" or not self._save_first():
             return False
         self._close_window()
-        self.app._retranslate_fixes(None, "12b")
+        self.app._retranslate_fixes(None, quality)
         return True
 
     def restart(self):

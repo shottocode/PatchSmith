@@ -1,19 +1,39 @@
 """Simulated Ollama for the tests: answers on 127.0.0.1 at the port of OLLAMA_HOST.
 
 Usage (ollama.Server starts it in the tests): python -I fake_ollama.py serve
-- /api/version, /api/tags, /api/ps, /api/generate, /api/chat (translates by prepending "IT:"), /api/pull (NDJSON);
+- /api/version, /api/ps, /api/generate and /api/chat (translate by prepending "IT:"), /api/pull (NDJSON);
 - with PATCHSMITH_FAKE_DIE=1 it exits at once (a server that does not start);
 - writes the environment it received to PATCHSMITH_FAKE_ENVIRONMENT (to check the variables passed);
 - with PATCHSMITH_FAKE_SLOW=seconds it waits before answering (slow start);
 - with PATCHSMITH_FAKE_WRONG_SEEDS=42,7,11 it answers with the original (untranslated) to requests with those seeds;
 - with PATCHSMITH_FAKE_LOG=<file> it writes that text to its log at startup (the lines about the graphics cards);
-- with PATCHSMITH_FAKE_REQUESTS=<file> it appends to the file one JSON line per /api/chat: {text, seed,
-  temperature, model} (the log of requests, for the tests).
+- with PATCHSMITH_FAKE_REQUESTS=<file> it appends to the file one JSON line per text to translate: {text,
+  seed, temperature, model} (the log of requests, for the tests).
 """
 import json
 import os
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def request_text(data):
+    """The text to translate in a request: of Hy-MT3 (/api/generate) or of TranslateGemma (/api/chat)."""
+    if data.get("messages"):
+        return data["messages"][0]["content"].split("\n\n\n", 1)[1]
+    said = re.split(r"\[Source Text\]\n|additional explanation:\n\n", data["prompt"], maxsplit=1)[1]
+    return re.sub(r"\n\n\[Translation Tasks\]\n.*|<[^<>]+>$", "", said, flags=re.S)  # (the mark of the model's turn)
+
+
+def request_prompt(data):
+    """What the model reads, or None if the request is not a translation (Ollama loads or unloads the model)."""
+    return data["messages"][0]["content"] if data.get("messages") else data.get("prompt")
+
+
+def answer(data, response, done="stop", **numbers):
+    """The reply of Ollama to that request."""
+    said = {"message": {"content": response}} if data.get("messages") else {"response": response}
+    return dict(said, done_reason=done, **numbers)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -31,8 +51,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/version":
             self._reply({"version": "0.40.4"})
-        elif self.path == "/api/tags":
-            self._reply({"models": [{"name": "translategemma:4b-it-q4_K_M", "digest": "c49d986b0764aa"}]})
         elif self.path == "/api/ps":
             self._reply({"models": [{"name": "translategemma:4b-it-q4_K_M", "size": 100, "size_vram": 100}]})
         else:
@@ -40,8 +58,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if self.path == "/api/chat":
-            text = data["messages"][0]["content"].split("\n\n\n", 1)[1]
+        if request_prompt(data):
+            text = request_text(data)
             options = data.get("options") or {}
             if os.environ.get("PATCHSMITH_FAKE_REQUESTS"):
                 with open(os.environ["PATCHSMITH_FAKE_REQUESTS"], "a", encoding="utf-8") as f:
@@ -50,8 +68,7 @@ class Handler(BaseHTTPRequestHandler):
             wrong_seeds = {int(s) for s in os.environ.get("PATCHSMITH_FAKE_WRONG_SEEDS", "").split(",")
                            if s.strip()}
             response = text if options.get("seed") in wrong_seeds else "IT: " + text
-            self._reply({"message": {"content": response}, "done_reason": "stop", "eval_count": 10,
-                            "eval_duration": 100_000_000, "prompt_eval_count": 50})
+            self._reply(answer(data, response, eval_count=10, eval_duration=100_000_000, prompt_eval_count=50))
         elif self.path == "/api/pull":
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")

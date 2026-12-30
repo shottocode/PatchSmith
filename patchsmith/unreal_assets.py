@@ -181,11 +181,15 @@ def uasset_classes(data):
     """The names of the classes of the objects in a .uasset/.umap, or None if its header is not understood. The
     versions of Unreal add fields here and there and a cooked file does not say its own: the tables of imports and
     exports are recognized by the numbers that must agree with each other."""
-    start = data.find(b"\x05\x00\x00\x00None\x00", 0, 8192)  # the "folder name" of cooked packages
-    if start < 0:
-        return None
     try:
-        fields = struct.unpack_from("<20i", data, start + 9 + 4)  # (after the package flags)
+        # the "folder name" of cooked packages: "None" or, from Unreal 5.1, the name of the package (it comes after the
+        # size of the header)
+        start = next((at for at in (28, 32) if data[at + 4:at + 5] == b"/"
+                      and struct.unpack_from("<i", data, at - 4)[0] == len(data)), None)
+        if start is None:
+            start = data.index(b"\x05\x00\x00\x00None\x00", 0, 8192)
+        fields = struct.unpack_from("<20i", data, start + 4 + struct.unpack_from("<i", data, start)[0] + 4)
+        # (after the package flags)
         names_count, names_at = fields[:2]
         for i in range(2, 10):
             exports, exports_at, imports, imports_at = fields[i:i + 4]
@@ -203,7 +207,7 @@ def uasset_classes(data):
                 if index < 0:
                     classes.add(names[struct.unpack_from("<i", data, imports_at + (-index - 1) * wide + 20)[0]])
             return classes
-    except (struct.error, IndexError):
+    except (struct.error, IndexError, ValueError):
         pass
     return None
 

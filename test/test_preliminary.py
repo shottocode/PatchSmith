@@ -440,20 +440,20 @@ def test_defaults(base):
                 os.environ[k] = v
     check("nvidia-smi: never the one in the current folder, yes the one in PATH (%s, %s)"
               % (current_only, in_path), current_only is None and in_path and os.path.dirname(in_path) == elsewhere)
-    advice = {gb: ollama.recommended_model(gb)[0] for gb in (8.0, 7.9, 6.0, 4.0)}
+    advice = {gb: ollama.recommended_model(gb)[0] for gb in (8.0, 7.9, 6.0)}
     ollama._VIDEO_MEMORY[:] = [None]
     try:
         unlabeled = ollama.recommended_model()
     finally:
         ollama._VIDEO_MEMORY.clear()
-    check("recommended model: 12B from 8 GB (also 7.9), 4B below that and if the card is unknown (%s)" % advice,
-              advice == {8.0: "12b", 7.9: "12b", 6.0: "4b", 4.0: "4b"} and unlabeled[0] == "4b"
+    check("recommended model: Quality from 8 GB (also 7.9), Fast below that and if the card is unknown (%s)" % advice,
+              advice == {8.0: "7b", 7.9: "7b", 6.0: "1.8b"} and unlabeled[0] == "1.8b"
               and "8 GB" in ollama.recommended_model(8.0)[1] and "Fast" in unlabeled[1])
     check("warning before downloading: integrated graphics or old card -> slow on the processor (with DeepL as an "
               "alternative); little RAM -> warning; 8 GB card, 16 GB of RAM or unknown PC -> no warning",
               "processor" in ollama.performance_warning(0.5, 16) and "DeepL" in ollama.performance_warning(0.5, 16)
               and "RAM" in ollama.performance_warning(8, 6) and ollama.performance_warning(8, 16) == ""
-              and ollama.performance_warning(3.9, 16) == "")
+              and ollama.performance_warning(2.0, 16) == "")
 
     # command line: "local" without installation tells the recommended model and the command to install it;
     # "--installa" also does the test sentence (code 2 if it fails)
@@ -474,12 +474,12 @@ def test_defaults(base):
         "ok": False, "message": "la prova di traduzione non e' riuscita: prova"}
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            trial_code = cli.main(["local", "--installa", "12b"])
+            trial_code = cli.main(["local", "--installa", "7b"])
     finally:
         ollama.download_description, ollama.install, backend.probe_local = actual
-    check("command line 'local': recommended model (12B with 8 GB) and command; '--installa' runs the test "
-              "sentence and exits with 2 if it fails", status_code == 0 and "Quality model (12B)" in text
-              and "--install 12b (or 4b" in text and trial_code == 2 and tests == ["12b"])
+    check("command line 'local': recommended model (Quality with 8 GB) and command; '--installa' runs the test "
+              "sentence and exits with 2 if it fails", status_code == 0 and "I recommend the Quality model" in text
+              and "--install 7b (or 1.8b" in text and trial_code == 2 and tests == ["7b"])
 
     # test of the local translator after installation
     server = FakeServer()

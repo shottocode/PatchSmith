@@ -2,6 +2,19 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.8.0
+
+**A new local translator**
+- The two models are now **Hy-MT3** by Tencent, made for translating. **Quality** translates as well as before, or a little better, and is much faster: about 0.2 seconds per text instead of 2.5 to 4, because it fits in a graphics card with 8 GB. A game with 1,700 texts goes from more than an hour to about 6 minutes. **Fast** makes fewer mistakes than before, is a download of 1.4 GB instead of 3.3, and needs 2 GB of the graphics card instead of 4.
+- If you already have the previous models they keep working, as "Previous Fast" and "Previous Quality" in the menu. To use the new ones choose **Quality (7B)** or **Fast (1.8B)** and press **Install…**. The translations already made stay as they are. If some were made with Fast (from version 0.7.2 on), **Analyze and translate** with Quality offers to redo them, and leaves your corrections.
+- With a graphics card of 6 GB, Quality is offered too, with the time it takes there.
+- An answer in which the model repeats a piece of the request is discarded.
+
+**Unreal games**
+- Many games made with Unreal 4.27 and 5 compress their texts with **Oodle**, and PatchSmith could not read them without a library taken from another game. Now it reads them by itself, without any extra file. What you may have put in `components/oodle/` is no longer needed.
+- Games made with Unreal 5.6 or later refuse an added file that comes without its container. Now PatchSmith writes the container too, and "Restore originals" removes both.
+- Games that keep the texts inside their data are read much faster: the work is shared among the processors.
+
 ## 0.7.2
 
 **Web games**
@@ -20,7 +33,7 @@ What changes in each version of PatchSmith. To update, press **Update** in Patch
 - Unreal games made in another language (a Japanese game, for example): it is the English version that gives way to the translation, because it is the one in which these games start. The final window says which language to select in the game. The games you have already translated stay as they are; **Start over** in **Fix translations…** chooses again.
 
 **New**
-- From the Fast model (4B) to Quality (12B): if a game was translated with Fast, at the end of **Analyze and translate** PatchSmith says how many texts there are, how long Quality takes to redo them, and offers to do it. Your corrections stay. It works for the texts translated from this version on; for the others there is **Re-translate everything** in **Fix translations…**.
+- From the Fast model (4B) to Quality (12B): if a game was translated with Fast, at the end of **Analyze and translate** PatchSmith says how many texts there are, how long Quality takes to redo them, and offers to do it. Your corrections stay. It works for the texts translated from this version on.
 - A new version extracted into another folder takes the translations and settings of the one you used before, if that one had the local translator or is in a folder next to the new one. From this version on, wherever it is.
 
 **Fixed**

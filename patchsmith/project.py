@@ -723,10 +723,11 @@ class Project:
         b = getattr(self, "_current_backend", None)
         b = getattr(b, "_backend", b)  # (as in _provenance)
         model = getattr(b, "key", None) if getattr(b, "name", None) == "local" else None
+        from . import ollama
         fast = self._read_fast()
-        changed = [t for t in texts if t in self._succeeded and (t in fast) != (model == "4b")]
+        changed = [t for t in texts if t in self._succeeded and (t in fast) != (model in ollama.FAST)]
         for t in changed:
-            if model == "4b":
+            if model in ollama.FAST:
                 fast[t] = model
             else:
                 del fast[t]
@@ -2008,9 +2009,9 @@ class Project:
                 self._cores_ok[n] = capitalize_like(n, r)
         remaining = self._in_memory(split_parts, {})
         self._save_memory()
-        # no automatic model switch: the one chosen by the user is used (the Quality 12B instead of the Fast one
-        # would take minutes and the graphics card without being asked); the remaining ones can be re-translated with
-        # the 12B from 'Fix translations', if wanted
+        # no automatic model switch: the one chosen by the user is used (the Quality model instead of the Fast
+        # one would take minutes and the graphics card without being asked); the remaining ones can be re-translated
+        # with the Quality model from 'Fix translations', if wanted
         recovered = len(failed) - len(remaining)
         self.log("  More passes: %d texts translated, %d still untranslated" % (recovered, len(remaining)))
         return remaining

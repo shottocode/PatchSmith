@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 import fake_web_game  # noqa: E402
 from patchsmith import project  # noqa: E402
 
-NO_ARGUMENTS = {"test_cjk", "test_placeholders"}
+NO_ARGUMENTS = {"test_cjk", "test_oodle", "test_placeholders"}
 MAX_SECONDS = 900
 
 

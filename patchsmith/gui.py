@@ -12,7 +12,7 @@ it, with the "Update" button (updater.py: PatchSmith closes, its files are repla
 source code, the button of the page to download it from).
 "Fix translations…" opens the window with the list of the game's translations and their problems
 (gui_corrections.py): the fixes saved there are written to the game on their own ("Reapply"); from there also start
-the re-translation of the chosen texts, "Re-translate everything with Quality (12B)" and "Start over".
+the re-translation of the chosen texts, "Re-translate everything with Quality" and "Start over".
 "Installed games…", next to "Browse…", opens the list of the games installed by Steam, Epic Games, GOG and the other
 stores (gui_games.py): the chosen one's folder goes in the field, as with "Browse…".
 "Shared translation…" uses a translation of the game made by someone else, or puts this one in a file (gui_shared.py).
@@ -33,7 +33,7 @@ from tkinter import filedialog, ttk
 
 from . import (__version__, ai_service, auto as automatic, checks, github, gui_ai, gui_install, gui_shared, icon,
                interruption, language, outcome as outcomes, report, system, updater, xunity_service)
-from . import ui_language as ui, legacy, music, other_copy, progress, project, sounds, theme
+from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
 from .backend import verify_translator
 from .outcome import Outcome
 from .project import data_folder
@@ -54,7 +54,8 @@ GOOGLE_WARNING = ("Free Google uses the address of Google's web translator, whic
                   'choose another translator, "Analyze and translate" resumes from where you had got to: it only '
                   "translates the missing phrases.\n\nFor translating an entire game, it's best to use a local "
                   "translator (on your PC, with no limits) or DeepL with your free key.")
-LOCAL_MODELS = {"4b": "Fast (4B)", "12b": "Quality (12B, slower)"}
+LOCAL_MODELS = {"1.8b": "Fast (1.8B)", "7b": "Quality (7B)", "4b": "Previous Fast (4B)",
+                "12b": "Previous Quality (12B, slower)"}
 FOLLOW_GLOSSARY = ("local", "ai")  # the translators that use the terms of the glossary inside the sentences too
 # the preliminary checks (automatic.preflight_checks): title and type of the dialog
 PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": ("Language to check", "warning"),
@@ -284,7 +285,6 @@ class App:
         ttk.Label(services, text="Translator:").pack(side="left")
         self.deepl_key = prefs.get("deepl_key", "")
         self.email_mymemory = prefs.get("email_mymemory", "")
-        from . import ollama
         from .backend import default as default_translator
         default = default_translator()
         chosen = prefs.get("backend") if prefs.get("backend") in TRANSLATORS else default
@@ -306,15 +306,16 @@ class App:
         self.btn_reactivate = ttk.Button(services, text="Reactivate", command=self._reactivate)
         # the model: the saved one, otherwise the best one already downloaded; with neither, the one suited to the
         # graphics card is proposed (ollama.recommended_model, looked up in the background: _suggest_model)
-        self._model_chosen = prefs.get("local_model") in LOCAL_MODELS
-        model = prefs.get("local_model") if self._model_chosen else ollama.default_model()
+        saved = ollama.in_use(prefs.get("local_model"))
+        self._model_chosen = saved in LOCAL_MODELS
+        model = saved if self._model_chosen else ollama.default_model()
         self._local_probe = None  # the last test of the local translator (backend.probe_local)
         self._last_folder = None  # the game of the last operation
         self._works_on_a_game = False  # the operation in progress is on that game
         self._then = None  # to redo after installing the local translator (e.g. "Analyze and translate")
         self.local_model = tk.StringVar(value=LOCAL_MODELS[model])
         self.model_choice = ttk.Combobox(services, textvariable=self.local_model,
-                                           values=list(LOCAL_MODELS.values()), state="readonly")
+                                           values=[LOCAL_MODELS[k] for k in ollama.offered()], state="readonly")
         self.model_choice.bind("<<ComboboxSelected>>", lambda _e: self._choose_model())
         self.btn_install = ttk.Button(services, text="Install…", command=self._install_local)
         self._change_translator(first=True)
@@ -501,7 +502,12 @@ class App:
             theme.error(self.root, self.colors, title_text, message)
 
     def _model_key(self):
-        return next((k for k, v in LOCAL_MODELS.items() if v == self.local_model.get()), "4b")
+        return next((k for k, v in LOCAL_MODELS.items() if v == self.local_model.get()), "1.8b")
+
+    def _quality_key(self):
+        """The Quality model chosen in the menu, or with Fast chosen the one that is downloaded."""
+        key = self._model_key()
+        return key if key in ollama.QUALITY else ollama.quality_model()
 
     def _choose_model(self):
         self._model_chosen = True  # chosen by the user: the graphics card no longer changes it
@@ -509,8 +515,7 @@ class App:
 
     def _suggest_model(self, recommendation):
         """The model suited to the graphics card (ollama.recommended_model: (key, reason)), if the user has not
-        chosen one and none is downloaded: the 12B with at least 8 GB of video memory, otherwise the 4B."""
-        from . import ollama
+        chosen one and none is downloaded."""
         if self._model_chosen or self._busy() or any(ollama.model_present(k) for k in LOCAL_MODELS):
             return
         key = recommendation[0] if recommendation and recommendation[0] in LOCAL_MODELS else None
@@ -527,7 +532,6 @@ class App:
         after the choice. At the end a test sentence (_install_and_test) tells whether it works and how fast it is;
         then (if it succeeds) runs 'then', for example the "Analyze and translate" that was waiting for the
         translator. only: the model that 'then' needs."""
-        from . import ollama
         if self._busy():
             return
         chosen = only or (self._model_key() if self._model_chosen or any(
@@ -549,7 +553,7 @@ class App:
     def _install_and_test(self, selected, a="it"):
         """(in the background work) Installs and then translates a test sentence, measuring the times: the result
         (backend.probe_local) goes to the status line at the bottom."""
-        from . import backend, ollama
+        from . import backend
         ollama.install(selected, self._log)
         self._log('Testing the local translator: translating "Start game" (the first time, the model loads into the '
                   "graphics card: it can take a minute)…")
@@ -565,7 +569,6 @@ class App:
         self.btn_reactivate.pack_forget()
         self.btn_install.pack_forget()
         if self._chosen == "local":
-            from . import ollama
             is_ready = ollama.installed() and ollama.model_present(self._model_key())
             slow = is_ready and (self._local_probe or {}).get("gpu") == 0  # the test: processor only
             # installed: no text (only the warning if it uses the processor); otherwise "to install" with "Install…"
@@ -756,7 +759,7 @@ class App:
         self.translator_choice.configure(values=list(TRANSLATORS.values()))
         self.translator.set(TRANSLATORS[self._chosen])
         self.ai.change_language()
-        self.model_choice.configure(values=list(LOCAL_MODELS.values()))
+        self.model_choice.configure(values=[LOCAL_MODELS[k] for k in ollama.offered()])
         self.local_model.set(LOCAL_MODELS[model])
         self.btn_language.configure(image=self._flags.get(self.ui_lang))
         self._fit_window()
@@ -1123,7 +1126,6 @@ class App:
         return on_that_game
 
     def _local_ready(self):
-        from . import ollama
         try:
             return ollama.state() == "ready"
         except OSError:
@@ -1356,11 +1358,10 @@ class App:
         elif action == "translate":
             self._translate()
         elif action == "quality":
-            from . import ollama
-            if ollama.model_present("12b") or self._backend() == "fake":
-                self._retranslate_fixes(model="12b", for_fast=True)
+            if ollama.model_present(self._quality_key()) or self._backend() == "fake":
+                self._retranslate_fixes(model=self._quality_key(), for_fast=True)
             else:  # (chosen in the menu, but never downloaded)
-                self._install_12b_and_retranslate(for_fast=True)
+                self._install_quality_and_retranslate(for_fast=True)
         elif action == "retranslate" and e is not None and e.extra.get("profile"):
             self._check([e.extra["profile"]], at_open=False, retranslate=True)
 
@@ -1467,7 +1468,7 @@ class App:
         if choices is None:
             return
         reuse = choices.get("reuse")
-        quality = backend == "local" and self._model_key() == "12b"  # (read here: tkinter is only for this thread)
+        model = self._model_key() if backend == "local" else ""  # (here: tkinter is only for this thread)
 
         def _work(folder):
             """The outcome of Analyze and translate (outcome.Outcome), with the choices made so they can be repeated."""
@@ -1484,8 +1485,8 @@ class App:
                 translate_anyway=translate_anyway, consent=consent, reuse=reuse, shared=shared)
             e = outcome.get("outcome") or Outcome("OK" if completed else "PARTIAL", written=bool(path))
             e.extra.update(force=force, translate_anyway=translate_anyway)
-            if quality:
-                automatic.offer_quality(path, e, self._log)
+            if model in ollama.QUALITY:
+                automatic.offer_quality(path, e, self._log, model)
             return e
 
         self._retry = repeat
@@ -1548,7 +1549,6 @@ class App:
 
     def say_taken(self, folder, games):
         """The translations of another copy of PatchSmith are now here too (other_copy.take)."""
-        from . import ollama
         self._log("Found the PatchSmith you used before, in %s: its settings and its translations (%s) are now here "
                   "too." % (folder, _fixed_label(games, "game", "games")))
         inside = os.path.normcase(os.path.abspath(ollama.folder())).startswith(
@@ -1979,16 +1979,17 @@ class App:
         self._retry = self._reapply  # (the new translations are already saved: "Try again" writes them to the game)
         self._start("Re-translation", _work, stoppable=True, operation="retranslate")
 
-    def _install_12b_and_retranslate(self, for_fast=False):
-        """"Re-translate everything with Quality (12B)" without the model: the local translator's Quality model is
+    def _install_quality_and_retranslate(self, for_fast=False):
+        """"Re-translate everything with Quality" without the model: the local translator's Quality model is
         chosen, installed (with the usual question) and then the re-translation starts on its own."""
         self.translator.set(TRANSLATORS["local"])
         self._change_translator()
-        self.local_model.set(LOCAL_MODELS["12b"])
+        key = self._quality_key()
+        self.local_model.set(LOCAL_MODELS[key])
         self._choose_model()
         self._last_folder = self.folder.get().strip().strip('"')
         self._install_local(then=self._same_game(
-            lambda: self._retranslate_fixes(None, "12b", for_fast=for_fast)), only="12b")
+            lambda: self._retranslate_fixes(None, key, for_fast=for_fast)), only=key)
 
 
 _TRANSLATORS_IT, _MODELS_IT = dict(TRANSLATORS), dict(LOCAL_MODELS)

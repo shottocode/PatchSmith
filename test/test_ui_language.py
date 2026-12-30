@@ -67,11 +67,11 @@ def test_translation():
             del entries[k]
         ui._state["models"] = None
     # the "not supported" window: the reason goes after a colon with a lowercase initial, and the paragraph after it
-    # must not end up inside it (with Oodle's and the consoles' reasons, of two sentences, both stayed in English)
-    from patchsmith import adapter_unreal, archive, auto as automatic, outcome
+    # must not end up inside it (with the consoles' reasons, of two sentences, both stayed in English)
+    from patchsmith import archive, auto as automatic, outcome, unreal_texts
     from patchsmith import adapter_unity
     too_new = "its IL2CPP metadata is version 107 (Unity 6000.5.5f1), BepInEx 6 reads versions 23-106 for now"
-    reasons = [adapter_unreal.REASON_OODLE % "D:\\PatchSmith\\components\\oodle", automatic.REASON_CONSOLE % "Xbox",
+    reasons = [unreal_texts.REASON_PLAIN, automatic.REASON_CONSOLE % "Xbox",
                automatic.REASON_CRC, automatic.REASON_IL2CPP, automatic.REASON_ENCRYPTED % "GemShell",
                adapter_unity.REASON_BEPINEX6 % (too_new, adapter_unity.RESTORE_BEPINEX6),
                adapter_unity.REASON_BEPINEX6 % (too_new, ""), automatic.REASON_TYRANO,

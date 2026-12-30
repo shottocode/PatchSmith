@@ -9,11 +9,11 @@
 The original paks are never modified: to go back, removing the added pak is enough.
 
 Current limits: pak version 3-12 (UE 4.x and 5) with an unencrypted index and uncompressed, zlib or Oodle files
-(Oodle only with an Oodle library already on the PC, see oodle.py); the patch pak has the format of the game's pak;
+(read by PatchSmith itself, see oodle.py); the patch pak has the format of the game's pak;
 the language that was replaced (usually English, see culture_to_replace) must be selected in the game. In UE5 games
-with IoStore (.utoc/.ucas) the .locres files stay in the .pak, so they are translated in the same way: but from Unreal
-5.6 the game may refuse a pak without its .utoc (see may_ignore_pak). A game without .locres files is translated too,
-if Unreal can look up the texts of its assets: see unreal_texts.
+with IoStore (.utoc/.ucas) the .locres files stay in the .pak, so they are translated in the same way; from Unreal
+5.6 the game refuses a pak without its container, and an empty one is written with it (see container_formats). A game
+without .locres files is translated too, if Unreal can look up the texts of its assets: see unreal_texts.
 """
 import contextlib
 import datetime
@@ -38,15 +38,8 @@ MANIFEST = "patchsmith-unreal.json"
 PAK_PREFIX = "zz_Patchsmith_"
 
 
-REASON_OODLE = ("The game's texts are compressed with Oodle, a proprietary format that PatchSmith cannot read by itself "
-                "and never downloads (this game keeps it inside its executable). If you own another game that has "
-                "oo2core_9_win64.dll (or a newer version) in its folder, copy that file into %s: PatchSmith will use "
-                "it to read the texts.")
-
-
 def game_root(pak_path):
-    """The game's folder from the path of one of its paks (<game>/<project>/Content/Paks/...): where its own Oodle
-    library could be."""
+    """The game's folder from the path of one of its paks (<game>/<project>/Content/Paks/...)."""
     folder = os.path.dirname(os.path.abspath(pak_path))
     for _ in range(6):
         if os.path.basename(folder).lower() == "content":
@@ -315,28 +308,22 @@ class Pak:
                 data = f.read(entry.size)
             else:
                 method = self.method_name(entry).lower()
-                library = None
-                if method == "oodle":
-                    library = oodle.find(game_root(self.path))
-                    if not library:
-                        raise UnrealError(REASON_OODLE % oodle.user_folder(), "NOT_SUPPORTED")
-                elif method != "zlib":
+                if method not in ("oodle", "zlib"):
                     raise UnrealError("%s is compressed with %s: not supported" % (name, self.method_name(entry)))
                 base = entry.offset if self.version >= 5 else 0  # relative blocks from version 5
-                parts, left = [], entry.orig_size
-                for start, end in entry.blocks:
-                    f.seek(base + start)
-                    block = f.read(end - start)
-                    if library:  # each block gives a full block of data, the last one what is left
+
+                def blocks():  # each block gives a full block of data, the last one what is left
+                    left = entry.orig_size
+                    for start, end in entry.blocks:
+                        f.seek(base + start)
                         size = min(entry.block_size or left, left)
-                        try:
-                            parts.append(oodle.decompress(block, size, library))
-                        except oodle.OodleError as e:
-                            raise UnrealError("%s: %s" % (name, e), "NOT_SUPPORTED") from e
+                        yield f.read(end - start), size
                         left -= size
-                    else:
-                        parts.append(zlib.decompress(block))
-                data = b"".join(parts)
+                try:
+                    data = b"".join(oodle.unpack(blocks()) if method == "oodle" else
+                                    [zlib.decompress(block) for block, _ in blocks()])
+                except oodle.OodleError as e:
+                    raise UnrealError("%s: %s" % (name, e)) from e
         if not entry.method and entry.sha1 is not None and hashlib.sha1(data).digest() != entry.sha1:
             raise UnrealError("%s: hash different from the one in the index" % name)
         return data
@@ -504,16 +491,36 @@ MISSING_CONTAINER_WORDS = "utoc not found"  # an error of the programs made with
 MAX_PROGRAM = 1 << 30  # a bigger program is not read
 
 
-def may_ignore_pak(folder):
-    """True if the game may refuse an added pak: its paks have their IoStore container (.utoc), and its program is of
-    an Unreal (5.6 or later) that has an error for a pak without one. It only reads the game's program, in an instant:
-    the version written in the paks does not say it. (The setting pak.AllowMissingUToc of these versions is off if the
-    game does not say otherwise, so finding its name in the program changes nothing.)"""
+def refuses_lone_pak(folder):
+    """The projects of the game that may refuse an added pak: their paks have their IoStore container (.utoc), and the
+    program is of an Unreal (5.6 or later) that has an error for a pak without one. It only reads the game's program,
+    in an instant: the version written in the paks does not say it. (The setting pak.AllowMissingUToc of these
+    versions is off if the game does not say otherwise, so finding its name in the program changes nothing.)"""
     root = glob.escape(os.path.abspath(folder))
     projects = {os.path.dirname(os.path.dirname(os.path.dirname(path))) for depth in ("", "*", os.path.join("*", "*"))
                 for path in glob.glob(os.path.join(root, depth, "Content", "Paks", "*.utoc"))
-                if os.path.exists(path[:-5] + ".pak")}
-    return any(_refuses_missing_container(project) for project in sorted(projects))
+                if os.path.exists(path[:-5] + ".pak") and not os.path.basename(path).startswith(PAK_PREFIX)}
+    return [project for project in sorted(projects) if _refuses_missing_container(project)]
+
+
+def may_ignore_pak(folder):
+    """True if the game may refuse an added pak and PatchSmith cannot write the container that goes with it."""
+    return any(container_formats(project) is None for project in refuses_lone_pak(folder))
+
+
+def container_formats(project):
+    """How to write a container for this project (see unreal_iostore.empty), None if it is not known. It looks at the
+    smallest container of the game's: they are all made by the same Unreal."""
+    from . import unreal_iostore
+    paths = [p for p in glob.glob(os.path.join(glob.escape(project), "Content", "Paks", "*.utoc"))
+             if os.path.exists(p[:-5] + ".pak") and not os.path.basename(p).startswith(PAK_PREFIX)]
+    for path in sorted(paths, key=os.path.getsize)[:1]:
+        try:
+            with unreal_iostore.Container(path) as container:
+                return unreal_iostore.formats(container)
+        except (unreal_iostore.IoStoreError, OSError, struct.error):
+            pass
+    return None
 
 
 def _refuses_missing_container(project):
@@ -756,8 +763,8 @@ def read_manifest(folder):
         return None
     def ours(entries):
         return isinstance(entries, dict) and all(
-            isinstance(r, str) and r.endswith(".pak") and ".." not in r.split("/") and not os.path.isabs(r)
-            and ":" not in r and os.path.basename(r).startswith(PAK_PREFIX) and isinstance(h, str)
+            isinstance(r, str) and r.endswith((".pak", ".utoc", ".ucas")) and ".." not in r.split("/")
+            and not os.path.isabs(r) and ":" not in r and os.path.basename(r).startswith(PAK_PREFIX) and isinstance(h, str)
             for r, h in entries.items())
     valid = (isinstance(m, dict) and m.get("patchsmith") is True and ours(m.get("file"))
               and ours(m.get("prior", {})) and set(m.get("prior", {})) <= set(m["file"]))
@@ -947,13 +954,29 @@ def install(folder, a, profile_name, memory, log=print, refused=None, wanted=Non
 
     # 1) each new pak is written alongside with a temporary name (Unreal only loads .pak files) and verified
     ready, old_files = {}, (manifest or {}).get("file", {})
+    refusing = {os.path.normcase(project): container_formats(project) for project in refuses_lone_pak(folder)}
+    temporary = []
+
+    def new_file(paks_folder, name):
+        dest_lang = os.path.join(paks_folder, name)
+        rel = os.path.relpath(dest_lang, folder).replace(os.sep, "/")
+        if os.path.exists(dest_lang) and rel not in old_files:
+            raise UnrealError("There's already %s, which wasn't created by PatchSmith: I won't overwrite it." % rel)
+        temporary.append(dest_lang + TMP_SUFFIX)
+        return rel, dest_lang, temporary[-1]
     try:
         for paks_folder, (model, file) in by_pak.items():
-            dest_lang = os.path.join(paks_folder, pak_name(a))
-            rel = os.path.relpath(dest_lang, folder).replace(os.sep, "/")
-            if os.path.exists(dest_lang) and rel not in old_files:
-                raise UnrealError("There's already %s, which wasn't created by PatchSmith: I won't overwrite it." % rel)
-            temp_file = dest_lang + TMP_SUFFIX
+            inside = os.path.normcase(os.path.abspath(paks_folder))  # (also in a subfolder of Paks, such as ~mods)
+            kinds = next((k for project, k in refusing.items() if inside.startswith(os.path.join(project, ""))), None)
+            if kinds:  # (the container before the pak: alone, the game does not look at it)
+                from . import unreal_iostore
+                stem = pak_name(a)[:-4]
+                for ending, content in zip((".utoc", ".ucas"), unreal_iostore.empty(stem, kinds)):
+                    rel, dest_lang, temp_file = new_file(paks_folder, stem + ending)
+                    with open(temp_file, "wb") as f:
+                        f.write(content)
+                    ready[rel] = (temp_file, dest_lang, _sha256(temp_file))
+            rel, dest_lang, temp_file = new_file(paks_folder, pak_name(a))
             # full names with the root mount point: this also works for the .locres files of a pak mounted in a
             # deeper folder (for the main paks it is the same mount point, '../../../')
             write_pak(temp_file, model, [(n, d) for n, d, _ in file], mount="../../../")
@@ -962,9 +985,9 @@ def install(folder, a, profile_name, memory, log=print, refused=None, wanted=Non
                 raise UnrealError("Verification of the written pak failed: not installing anything")
             ready[rel] = (temp_file, dest_lang, _sha256(temp_file))
     except BaseException:
-        for paks_folder in by_pak:
-            if os.path.exists(os.path.join(paks_folder, pak_name(a)) + TMP_SUFFIX):
-                os.remove(os.path.join(paks_folder, pak_name(a)) + TMP_SUFFIX)
+        for temp_file in temporary:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
         raise
 
     # 2) manifest written BEFORE putting the paks in place: if things stop halfway, restore
@@ -992,7 +1015,7 @@ def install(folder, a, profile_name, memory, log=print, refused=None, wanted=Non
             os.remove(p)
     write_manifest(new_files, {})
     log("  Translation pak written: %s (%d of %d sentences translated)"
-        % (", ".join(new_files), translated_count, total))
+        % (", ".join(n for n in new_files if n.endswith(".pak")), translated_count, total))
     return translated_count
 
 

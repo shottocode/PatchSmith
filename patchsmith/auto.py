@@ -474,7 +474,7 @@ def _prepare_unreal(folder, existing, origin, dest_lang, outcome, log, backend="
     try:
         sources = adapter_unreal.find_sources(folder, log, skipped, wanted=wanted, left_in=left_in)
         sources[0][0].read_file(sources[0][1])
-    except adapter_unreal.UnrealError as e:  # also: compressed with Oodle without an Oodle library (see oodle.py)
+    except adapter_unreal.UnrealError as e:
         sources, reason = [], str(e)
     skipped = list(dict.fromkeys(skipped))
     if skipped:
@@ -571,7 +571,7 @@ def _unreal_notes(outcome, profile, sources, log):
     manifest = adapter_unreal.read_manifest(profile["game_folder"]) or {}
     # (<folder of the target>/<culture>/<target>.locres)
     replaced = (manifest.get("cultures") or [sources[0][1].split("/")[-2]])[0]
-    where = ["ignored"] if adapter_unreal.may_ignore_pak(profile["game_folder"]) else []
+    where = ["ignored"] if adapter_unreal.refuses_lone_pak(profile["game_folder"]) else []
     where += [profile["texts_left_in"]] if profile.get("texts_left_in") else []
     notes = [_left_in_note(w) for w in where]
     for note in notes:
@@ -2973,16 +2973,18 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
 FEW_FAST = 10  # fewer than these translations of the Fast model are not worth a question
 
 
-def offer_quality(path, outcome, log=None):
+def offer_quality(path, outcome, log=None, model=None):
     """After "Analyze and translate" with the Quality model: if the game still has translations of the Fast one, which
-    stay as they are because they are already done, the outcome says how many and offers to redo them."""
+    stay as they are because they are already done, the outcome says how many and offers to redo them. model: the
+    Quality model that will redo them (the one chosen in the menu)."""
     if not path or not outcome.written or outcome.code not in ("OK", "PARTIAL"):
         return
     texts = Project(path, lambda _m: None).fast_texts()
     if len(texts) >= FEW_FAST:
+        from . import ollama
         from .backend import Local
-        outcome.extra["fast"] = {"texts": len(texts), "seconds": Local("12b", log=log).estimate(
-            [len(t) for t in texts])}
+        quality = Local(model or ollama.quality_model(), log=log)
+        outcome.extra["fast"] = {"texts": len(texts), "seconds": quality.estimate([len(t) for t in texts])}
         outcome.actions.append("quality")
 
 
