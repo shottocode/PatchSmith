@@ -19,6 +19,7 @@ from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapt
                adapter_webjson, archive, configurator, godot3, godot_texts, shared_file, interruption, names,
                shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
+from . import main_character
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -346,8 +347,8 @@ def _copy_translations(from_profile, path, log):
             source, dest_lang = memory_path(old, test), memory_path(new, test)
             if not os.path.exists(source) or os.path.exists(dest_lang):
                 continue
-            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, shared_translation.RECEIVED,
-                         shared_translation.FROM_SHARED):
+            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, main_character.TAIL,
+                         shared_translation.RECEIVED, shared_translation.FROM_SHARED):
                 from_file, target_file = source[:-len(".json")] + tail, dest_lang[:-len(".json")] + tail
                 if os.path.exists(from_file) and not os.path.exists(target_file):
                     # with the lock and on a temporary name: the other copy's translation memory may be in use
@@ -558,7 +559,7 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
     failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
     refused = {}
-    n = adapter_unreal.install(folder, a, profile["name"], project.memory, log, refused=refused, wanted=wanted)
+    n = adapter_unreal.install(folder, a, profile["name"], project.for_game(), log, refused=refused, wanted=wanted)
     # translations with characters the game's fonts lack: into problemi.json as for the other engines (those written
     # by PatchSmith are redone at the next translation without those characters)
     project._refused = {t: {"reason": "characters that the game's fonts can't draw: %s" % " ".join(m),
@@ -651,7 +652,7 @@ def xna_full(profile_path, log=print, network=True, backend="google", outcome=No
     project = Project(profile_path, log, test=(backend == "fake"))
     failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
-    n = adapter_xna.install(folder, src_lang, a, profile["name"], project.memory, log)
+    n = adapter_xna.install(folder, src_lang, a, profile["name"], project.for_game(), log)
     _write_outcome(outcome, project, texts, bool(n), "xna")
     return bool(n) and not failed
 
@@ -877,7 +878,7 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
         failed = project.translate_texts(texts, translator, src_lang, a)
-    translations = {t: project.memory[t] for t in texts if isinstance(project.memory.get(t), str)}
+    translations = {t: project.plain(project.memory[t]) for t in texts if isinstance(project.memory.get(t), str)}
     if system.game_open(folder):
         log("  ! The game was opened in the meantime: close it and press 'Reapply' (the translations are already "
             "saved).")
@@ -1018,7 +1019,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
                                        "the game yet.", engine="renpy", actions=["close_game", "reapply"])
         return False
     allowed = adapter_renpy.font_chars(game, found, log)
-    translations = {t: project.memory.get(t) for t in texts}
+    translations = {t: project.plain(project.memory.get(t)) for t in texts}
     if test:  # the "[it]" of the test translator would be a variable for Ren'Py
         translations = {t: v.replace("[%s] " % a, "(%s) " % a) if isinstance(v, str) else v
                         for t, v in translations.items()}
@@ -1182,7 +1183,7 @@ def gettext_full(profile_path, log=print, network=True, backend="google", outcom
         _mark(outcome, "GAME_OPEN", "The game was opened while I was working: the translations are saved but not in "
                                        "the game yet.", engine="gettext", actions=["close_game", "reapply"])
         return False
-    translations = {t: project.memory[t] for t in texts if isinstance(project.memory.get(t), str)}
+    translations = {t: project.plain(project.memory[t]) for t in texts if isinstance(project.memory.get(t), str)}
     if not translations:
         log("  There are no translations to add to the game yet.")
         _write_outcome(outcome, project, texts, False, "gettext")
@@ -2485,15 +2486,15 @@ def web_live_full(profile_path, log=print, network=True, backend="google", outco
         profile["backend"] = backend  # used by the translator started by the game
         scan.save_json(profile_path, profile)
     project = Project(profile_path, log, test=backend == "fake")
-    outside = project.glossary_texts() if network and backend else []
+    outside = project.to_adapt() if network and backend else []
     active = profile.get("live") != "none"
     if outside or (network and backend == "local"):
         translator = _translator(backend, log)
-        if outside:  # the user's glossary has changed since they were translated
+        if outside:  # the user's glossary, or the main character, has changed since they were translated
             project.translate_texts(outside, translator, src_lang, a)
         if isinstance(translator, NotInstalled):  # (the sentences while playing need it: nothing goes into the game)
             translator.confirm(profile["name"], [])
-    n = adapter_web_live.install(folder, profile_path, profile["name"], src_lang, a, project.memory, log,
+    n = adapter_web_live.install(folder, profile_path, profile["name"], src_lang, a, project.for_game(), log,
                                   active=active)
     from . import xunity_service
     expected = xunity_service.expected_translators(profile) if active else []
@@ -3012,8 +3013,9 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
     left untranslated; fixes made by hand stay), see corrections.retranslate, and then rewrites them into the game like
     "Reapply" (with the game closed: with the game open the new translations stay saved and the outcome says to press
     "Reapply"). model: the local translator model to use (e.g. '12b'). for_glossary: only the machine translations that
-    do not respect the user's glossary. for_fast: only those of the Fast model. True if everything is fine; the outcome
-    in outcome["outcome"], with extra["retranslation"] = {retranslated, remaining_count, texts, interrupted}."""
+    do not respect the user's glossary or the main character (Project.to_adapt). for_fast: only those of the Fast model.
+    True if everything is fine; the outcome in outcome["outcome"], with extra["retranslation"] = {retranslated,
+    remaining_count, texts, interrupted}."""
     from . import corrections
     path = find_profile(folder)
     if not path:
@@ -3232,7 +3234,7 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
         texts += [t for t in cache if t not in present]
         present.update(cache)
         # the sentences translated while playing, when the user's glossary says otherwise now
-        texts += [t for t in project.glossary_texts() if t not in present]
+        texts += [t for t in project.to_adapt() if t not in present]
         if texts:
             try:
                 failed = project.translate_texts(texts, translator, src_lang, a, redo={
@@ -3311,7 +3313,7 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
         after = adapter_unity.xunity_cache_entries(folder, a)
         # (a fix with a letter the fonts lack is written adapted: it counts as written that way too)
         written_texts = sum(1 for t, d in pending.items()
-                      if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a) or d["value"]))
+                      if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a, partly=True)))
         log("  Fixes made in 'Fix translations': %d written to the XUnity cache%s" % (
             written_texts, ", %d left as they were (the line was changed after the fix)"
             % (len(pending) - written_texts) if written_texts < len(pending) else ""))
@@ -3345,7 +3347,7 @@ def _changed_lines(folder, a, before, translations, excluded):
     changed = {t: v for t, v in before.items() if isinstance(v, str) and v and translations.get(t) not in (None, v)}
     entries = adapter_unity.xunity_cache_entries(folder, a) if changed else {}
     return {t: entries[t] for t, v in changed.items()
-            if t in entries and entries[t] in (v, adapt_without(v, excluded, a) if excluded else v)}
+            if t in entries and entries[t] in (v, adapt_without(v, excluded, a, partly=True))}
 
 
 def write_unity_fixes(profile, log=print):
@@ -3370,7 +3372,7 @@ def write_unity_fixes(profile, log=print):
     adapter_unity.write_xunity_cache(folder, a, translations, log, substitute=substitute, excluded=excluded)
     after = adapter_unity.xunity_cache_entries(folder, a)
     written_texts = sum(1 for t, d in pending.items()
-                  if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a) or d["value"]))
+                  if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a, partly=True)))
     corrections.written_texts(profile, list(pending))
     return written_texts, len(pending)
 
@@ -3416,7 +3418,7 @@ def our_values(profile, memory, machine):
         values = our_translations.setdefault(t, set())
         values.add(v)
         if excluded:
-            adapted_text = adapt_without(v, excluded, a)
+            adapted_text = adapt_without(v, excluded, a, partly=True)
             if adapted_text:
                 values.add(adapted_text)
     for store in (memory, machine):

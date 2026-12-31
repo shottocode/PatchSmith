@@ -295,10 +295,11 @@ def main(base):
     network = Network(lambda t, _r: {n: "Inizia" if x == "Start" else italian(x) for n, x in t.items()})
     ai = service(network)
     done = ai.translate_lines(["Start"], "en", "it", contexts=[{
-        "key": "MENU_START", "references": {"fr": "Démarrer"}, "width": 8, "do_not_use": "è", "glossary": {}}])
+        "key": "MENU_START", "references": {"fr": "Démarrer"}, "width": 8, "do_not_use": "è", "glossary": {},
+        "listener": "woman"}])
     note = network.contents()[0]["notes"]["1"]
     check("contexts in the request (%s)" % note, done == ["Inizia"] and all(
-        x in note for x in ("MENU_START", "French", "Démarrer", "8", "è")))
+        x in note for x in ("MENU_START", "French", "Démarrer", "8", "è", "a woman")))
     network = Network(lambda t, _r: {n: "Uccidi il blob" if len(network.requests) == 1 else "Uccidi la melma"
                                      for n in t})
     done = service(network).translate_lines(["Kill the Slime"], "en", "it", contexts=[{"glossary": {"Slime": "Melma"}}])

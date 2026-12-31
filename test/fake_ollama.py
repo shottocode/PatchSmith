@@ -21,7 +21,7 @@ def request_text(data):
     """The text to translate in a request: of Hy-MT3 (/api/generate) or of TranslateGemma (/api/chat)."""
     if data.get("messages"):
         return data["messages"][0]["content"].split("\n\n\n", 1)[1]
-    said = re.split(r"\[Source Text\]\n|additional explanation:\n\n", data["prompt"], maxsplit=1)[1]
+    said = re.split(r"\[Source Text\]\n|additional explanation:\n\n|strictly conform to \[[^\]]*\]:\n\n", data["prompt"], maxsplit=1)[1]
     return re.sub(r"\n\n\[Translation Tasks\]\n.*|<[^<>]+>$", "", said, flags=re.S)  # (the mark of the model's turn)
 
 

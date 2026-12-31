@@ -515,7 +515,7 @@ class Service:
         found by the after-play check): è -> e'. The translation memory and the journal keep the real translation."""
         from .characters import adapt_without
         excluded = self.project.profile.get("missing_chars")
-        return (adapt_without(response, set(excluded), a) or response) if excluded else response
+        return (adapt_without(response, set(excluded), a, partly=True) or response) if excluded else response
 
     def _translate(self, text, src_lang, a):
         """Tries the translators in a row; if they all reject the line, the fallback answer (see _relaxed)."""

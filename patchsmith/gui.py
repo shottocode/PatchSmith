@@ -35,7 +35,7 @@ from tkinter import filedialog, ttk
 from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_shared,
                gui_trial, icon, interruption, language, launch, outcome as outcomes, report, steam_store, system,
                updater, xunity_service)
-from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, theme
+from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, symptoms, theme
 from .backend import verify_translator
 from .outcome import Outcome
 from .project import data_folder
@@ -384,6 +384,10 @@ class App:
         self.btn_report = ttk.Button(frame, text="Create report", command=self._create_report)
         self.btn_report.grid(row=7, column=3, sticky="ew", pady=(6, 0))
         self.buttons.append(self.btn_report)
+        # what the player sees in the game, and its fix (symptoms.py)
+        self.btn_symptoms = ttk.Button(self.bottom, text="Something wrong?", command=self._symptoms)
+        self.btn_symptoms.pack(side="right", padx=(10, 6), before=self.status_label)
+        self.buttons.append(self.btn_symptoms)
 
         # last row, only when there is a newer version (see _show_update)
         self.news = ttk.Frame(frame)
@@ -1102,6 +1106,9 @@ class App:
                 show_file(result)
             return
         if isinstance(result, Outcome):
+            if operation == "symptom":  # (the window is the one of what was done)
+                self._operation = result.extra.get("operation", operation)
+                self._refresh_checked()
             self._write_log(result.summary())
             self._close_log()
             self._show_outcome(description, result)
@@ -1114,6 +1121,14 @@ class App:
             return
         self._close_log()
         self.state.set(description + ": completed.")
+
+    def _refresh_checked(self):
+        """The line of the after-play check, after another check of one of its games ("Something wrong?")."""
+        now = [checks.saved_outcome(e.extra["profile"]) or e if e.extra.get("profile") else e
+               for e in self.check_outcomes]
+        if now:
+            self.check_outcomes = now
+            self._update_check_line()
 
     def _offer_what_is_ready(self, stopped):
         """After "Stop" during a translation: the texts translated until then can already go in the game (stopped: the
@@ -1373,6 +1388,8 @@ class App:
         elif action == "translate_anyway":
             choices = self._choices(e)
             self._again(e)(force=choices["force"], translate_anyway=True, shared=choices.get("shared"))
+        elif action in ("plain_letters", "all_letters"):
+            self._write_letters(action == "plain_letters")
         elif action == "restore":  # asks for confirmation before putting the originals back
             self._restore()
         elif action == "translate":
@@ -1562,6 +1579,39 @@ class App:
 
         self._retry = self._reapply
         self._start("Reapplying", _work, operation="reapply")
+
+    def _symptoms(self):
+        """"Something wrong?": what the player sees in the game; PatchSmith looks for the cause and offers the fix."""
+        if self._busy():
+            return
+        folder = self.folder.get().strip().strip('"')
+        if not folder or not os.path.isdir(folder):
+            theme.warn(self.root, self.colors, "Missing folder", "Choose a valid game folder.")
+            return
+        choice = theme.choose(self.root, self.colors, "Something wrong?", "What do you see in the game?",
+                              symptoms.choices(folder), "question", column=True)
+        if choice == "wrong":
+            self._fix()
+        elif choice == "names":
+            self._glossary()
+        elif choice:
+            self._look(choice)
+
+    def _look(self, symptom):
+        translator = self._backend()
+        if self._preflight("reapply", lambda: self._look(symptom)) is None:
+            return
+        self._retry = lambda: self._look(symptom)
+        self._start("Looking for the cause", lambda folder: symptoms.look(
+            folder, symptom, self._log, translator, test=translator == "fake"), stoppable=True, operation="symptom")
+
+    def _write_letters(self, plain):
+        test = self._backend() == "fake"
+        if self._preflight("reapply", lambda: self._write_letters(plain)) is None:
+            return
+        self._retry = lambda: self._write_letters(plain)
+        self._start("Reapplying", lambda folder: symptoms.write_letters(folder, plain, self._log, test),
+                    operation="reapply")
 
     def _restore(self, ask=True):
         if ask and not theme.ask(self.root, self.colors, "Restore", "Restore the original game files?\nYour "
@@ -1965,16 +2015,17 @@ class App:
         return None if self._busy() else gui_glossary.open_window(self)
 
     def _glossary_saved(self, count, profile_path=None):
-        """The glossary has changed: the machine translations that do not respect it can be redone at once."""
+        """The glossary, or the main character, has changed: the machine translations that do not respect it can be
+        redone at once."""
         self._log("Glossary saved (terms: %d): press 'Analyze and translate' to use it in the game." % count)
         backend = self._backend()
         try:
-            texts = project.Project(profile_path, lambda *_: None, test=backend == "fake").glossary_texts(
+            texts = project.Project(profile_path, lambda *_: None, test=backend == "fake").to_adapt(
                 backend in FOLLOW_GLOSSARY) if profile_path else []
         except (OSError, ValueError, RuntimeError):
             texts = []
         if texts and theme.choose(
-                self.root, self.colors, "Re-translate now?", "Translations that don't respect your glossary: %d. "
+                self.root, self.colors, "Re-translate now?", "Translations that don't respect your choices: %d. "
                 "PatchSmith can re-translate only these now, and write them into the game.\n\nOtherwise they are "
                 "redone at the next \"Analyze and translate\"." % len(texts),
                 [("Re-translate now", "now"), ("Later", None)], "question") == "now":

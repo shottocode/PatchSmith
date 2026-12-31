@@ -27,8 +27,8 @@ import tkinter as tk  # noqa: E402
 import fake_web_game  # noqa: E402
 from test_ai_service import KEY, Network, Response  # noqa: E402
 from test_terms import sentences  # noqa: E402
-from patchsmith import (ai_service, auto as automatic, glossary, gui, ollama, outcome, project,  # noqa: E402
-                        theme, ui_language as ui, xunity_service)
+from patchsmith import (ai_service, auto as automatic, glossary, gui, main_character, ollama, outcome,  # noqa: E402
+                        project, theme, ui_language as ui, xunity_service)
 
 OUTCOMES = []
 WINDOWS = []  # (title, text, buttons)
@@ -289,11 +289,36 @@ def main(base):
         until(root, lambda: not app._busy(), 60)
         sent = [t for c in network.contents()[before - len(network.requests):] for t in c["texts"].values()]
         check("saved: it asks, with how many (%r)" % WINDOWS[0][1][:60], WINDOWS[0][0] == "Re-translate now?"
-              and WINDOWS[0][1].startswith("Translations that don't respect your glossary: 4."))
+              and WINDOWS[0][1].startswith("Translations that don't respect your choices: 4."))
         check("only its sentences are redone, not the one fixed by hand (%r)" % sent, sent and set(sent) == {
             t for t, v in extra.items() if "artefatto" in v and t != fixed})
         ANSWERS[:] = [None]
         check("'Later': nothing starts", not app._glossary_saved(1, path) and not app._busy())
+
+        # --- 7. the main character
+        p = project.Project(path, print)
+        p.memory.update({"You are tired": "Sei stanco", "The king is tired": "Il re è stanco"})
+        p._save_memory()
+        p._update_machine(["You are tired", "The king is tired"])
+        window = app._glossary()
+        check("the main character is not specified by itself", window.character.get() == "Not specified"
+              and list(window.names.values()) == [None, "woman", "man"])
+        window.character.set("A woman")
+        ANSWERS[:] = [None]
+        check("close with this change: it asks", not window.close() and not window.is_closed)
+        del WINDOWS[:]
+        ANSWERS[:] = ["now", True]
+        before = len(network.requests)
+        window.save()
+        until(root, lambda: not app._busy(), 60)
+        asked = network.contents()[before - len(network.requests):]
+        sent = [t for c in asked for t in c["texts"].values()]
+        notes = [n for c in asked for n in (c.get("notes") or {}).values()]
+        check("saved, and only the sentences said to them are redone (%r, %r)" % (sent, notes),
+              main_character.chosen(profile) == "woman" and "You are tired" in sent and "The king is tired" not in sent
+              and len(notes) == len(sent) and all("who is a woman" in n for n in notes))
+        window = app._glossary()
+        check("opened again: the choice is there", window.character.get() == "A woman" and window.close())
         leaks = []
         for folder, _dirs, files in os.walk(base):
             for name in files:

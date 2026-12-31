@@ -123,7 +123,7 @@ def state_path(profile_path):
 
 
 def read_state(profile_path):
-    """{last_check, seen: {signal: value}, remedies: {key: [{signal, when, ts, success, detail}]},
+    """{last_check, seen: {signal: value}, remedies: {key: [{signal, when, ts, success, detail}]}, started,
     journal_until, forced_entrypoint, last: {when, fixed_count, to_do, problems}}; empty if missing."""
     try:
         with open(state_path(profile_path), encoding="utf-8") as f:
@@ -402,10 +402,10 @@ def _missing_letters(c, logs):
             if our_translations is None:
                 machine = read_memory(memory_path(c.profile)[:-len(".json")] + ".automatiche.json")
                 our_translations = our_values(c.profile, memory, machine)[0]
-            new_value = adapt_without(v, all_, a)
+            new_value = adapt_without(v, all_, a, partly=True)
             if v in our_translations.get(t, ()) and new_value and new_value != v:
                 lines[t] = (v, new_value)
-            else:
+            if t not in lines or any(ch in all_ for ch in new_value):
                 by_hand += 1
         used = {ch for v in entries.values() for ch in v if ch in found}
     else:
@@ -1475,6 +1475,66 @@ def _installed(c):
     return any(_entry_info(c, v) for v in c.profile.get("file") or [])
 
 
+def is_installed(profile_path):
+    """True if PatchSmith's translation is in the game of this game profile. Read only."""
+    return _installed(_Context(profile_path, _read_profile(profile_path), {}, None, False, None))
+
+
+def never_started(profile_path):
+    """True if a Unity game was never started from its folder with the translation (as far as its logs tell; for the
+    other engines it is not known: False). Read only."""
+    c = _Context(profile_path, _read_profile(profile_path), read_state(profile_path), None, False, None)
+    c.reference = reference(c)
+    return c.engine == "unity" and not c.state.get("started") and not _started(c)
+
+
+def _started(c):
+    """True if the logs say that a Unity game was started from its folder: BepInEx's one is only there with the
+    translation, Unity's counts if it came after PatchSmith's last write."""
+    return os.path.isfile(os.path.join(c.folder, *adapter_unity.BEPINEX_LOG.split("/"))) or bool(_player_logs(c))
+
+
+def crash_seen_by_windows(profile_path):
+    """What the check says of a crash that is only in the Windows log (message, or None), for the engines whose check
+    looks for it elsewhere. Read only."""
+    c = _Context(profile_path, _read_profile(profile_path), read_state(profile_path), None, False, None)
+    if c.engine not in ("unity", "web-live"):
+        return None
+    c.reference = reference(c)
+    try:
+        problems = _verify_crash_events(c, None)
+    except Exception:  # noqa: BLE001 - the Windows log is just an extra clue
+        return None
+    return problems[0].message if problems else None
+
+
+def forget_fix(profile_path, key):
+    """A fix made by the check that the player has undone: if the problem comes back it is fixed again."""
+    state = read_state(profile_path)
+    if (state.get("remedies") or {}).pop(key, None):
+        _save_state(profile_path, state)
+
+
+def fixed_last_time(profile_path, codes):
+    """The outcome of the last check, if it fixed a problem with one of these codes and the game has not been started
+    since (known only for Unity, from the logs), otherwise None. Read only."""
+    profile, state = _read_profile(profile_path), read_state(profile_path)
+    if profile.get("engine") != "unity" or signals(profile_path, profile) != (state.get("seen") or {}):
+        return None
+    if not any(isinstance(p, dict) and p.get("code") in codes and p.get("state") == "fixed"
+               for p in last(profile_path).get("problems") or ()):
+        return None
+    return saved_outcome(profile_path)
+
+
+def choose_added_language(profile_path, log=print):
+    """GameMaker: the added language with the translation is chosen again in the game's options, also if the player had
+    chosen another one. True if it is the chosen one now."""
+    c = _Context(profile_path, _read_profile(profile_path), {}, log, True, None)
+    _put_back_added_language(c, force=True)
+    return not _verify_added_language(c)
+
+
 def _entry_info(c, entry):
     rel = entry.get("path") if isinstance(entry, dict) else None
     if not rel:
@@ -1713,6 +1773,8 @@ def check(profile_path, apply=True, log=print, translator=None, events=None, ret
     log("  Only what happened after PatchSmith last wrote to the game (%s) counts."
         % _when(c.reference))
     if c.engine == "unity":
+        if _started(c):
+            state["started"] = True  # (it stays when PatchSmith writes in the game again)
         problems = _verify_unity(c)
     elif c.engine == "web-live":
         problems = _verify_web_live(c)

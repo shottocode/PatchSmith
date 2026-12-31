@@ -16,6 +16,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -307,6 +308,14 @@ def test_after(base):
         moves += 1
     check("update cut short after any of its %d steps: finished at the next opening, user's data included (wrong: %s)"
           % (moves - 1, wrong), moves > 10 and not wrong)
+    folder = ready(base, "only-in-the-new")
+    piece = os.path.join(folder, "patchsmith")
+    shutil.rmtree(os.path.join(updater.folder(), "new", "patchsmith"))
+    os.rename(piece, os.path.join(updater.folder(), "new", "patchsmith"))
+    updater.clean()
+    check("the program's code is only in the update's folder: it is not deleted", os.path.isfile(os.path.join(
+        updater.folder(), "new", "patchsmith", "__init__.py")))
+    os.rename(os.path.join(updater.folder(), "new", "patchsmith"), piece)
     folder = ready(base, "cut-short-in-use")
     cut_short(folder, 5)
     with open(os.path.join(folder, "docs", "TECHNICAL.md"), encoding="utf-8"):

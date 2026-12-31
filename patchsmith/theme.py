@@ -138,9 +138,9 @@ ICONS = {"info": ("i", "accent"), "warning": ("!", "#d39b2a"), "error": ("✕", 
 ON_SHOW = None  # function(kind) called when a dialog appears (the main window: the sounds)
 
 
-def window(parent, c, title_text, text, kind="info", buttons=(("OK", True),), cancel=None):
-    """Modal dialog. buttons: [(label, value)], the first is the default one (Enter).
-    Esc or the window's X return `cancel`."""
+def window(parent, c, title_text, text, kind="info", buttons=(("OK", True),), cancel=None, column=False):
+    """Modal dialog. buttons: [(label, value)], the first is the default one (Enter, if no other is chosen); column:
+    one below the other, from the first (a list of choices). Esc or the window's X return `cancel`."""
     top = tk.Toplevel(parent)
     top.withdraw()
     top.title(title_text)
@@ -167,14 +167,19 @@ def window(parent, c, title_text, text, kind="info", buttons=(("OK", True),), ca
         top.grab_release()
         top.destroy()
 
-    button_widgets = []
-    for label, value_ in reversed(list(buttons)):
+    button_widgets, values = [], {}
+    for label, value_ in buttons if column else reversed(list(buttons)):
         # minimum width of 10 characters: longer labels ("Use the local translator") are not cut
         b = ttk.Button(footer, text=label, width=-10, command=lambda v=value_: close(v))
-        b.pack(side="right", padx=(0, 12), pady=12)
+        if column:
+            b.pack(fill="x", padx=12, pady=(6 if button_widgets else 12, 12 if len(button_widgets) == len(buttons) - 1
+                                            else 0))
+        else:
+            b.pack(side="right", padx=(0, 12), pady=12)
         button_widgets.append(b)
+        values[b] = value_
     default = buttons[0][1]
-    top.bind("<Return>", lambda _e: close(default))
+    top.bind("<Return>", lambda _e: close(values.get(top.focus_get(), default)))
     top.bind("<Escape>", lambda _e: close(cancel))
     top.protocol("WM_DELETE_WINDOW", lambda: close(cancel))
 
@@ -190,7 +195,7 @@ def window(parent, c, title_text, text, kind="info", buttons=(("OK", True),), ca
         except Exception:  # noqa: BLE001 - a sound must never prevent the dialog
             pass
     top.grab_set()
-    button_widgets[-1].focus_set()  # the first button (default)
+    button_widgets[0 if column else -1].focus_set()  # the first button (default)
     parent.wait_window(top)
     return result["value"]
 
@@ -212,10 +217,10 @@ def ask(parent, c, title_text, text):
     return bool(window(parent, c, title_text, text, "question", (("Yes", True), ("No", False)), cancel=False))
 
 
-def choose(parent, c, title_text, text, buttons, kind="info"):
+def choose(parent, c, title_text, text, buttons, kind="info", column=False):
     """Dialog with several buttons [(label, value)] (e.g. "OK", "Show remaining", "Create report"): returns
     the value of the button pressed. The first is the default (Enter); Esc or the X return None."""
-    return window(parent, c, title_text, text, kind, buttons, cancel=None)
+    return window(parent, c, title_text, text, kind, buttons, cancel=None, column=column)
 
 
 def color_text(widget, c):

@@ -800,6 +800,7 @@ def _trial(folder, reports):
               calls == [{"force": True, "translate_anyway": True}])
 
     _trial_check(app, root, folder)
+    _trial_symptoms(app, root, folder)
     _trial_retranslate(app, root)
     _trial_preflight(app, root, folder)
     _trial_install(app, root)
@@ -843,6 +844,70 @@ def _trial(folder, reports):
     path = automatic.find_profile(folder)
     root.destroy()
     return path, outcome_ok
+
+
+def _trial_symptoms(app, root, folder):
+    """"Something wrong?": the list of what the player can see in the game, and what each choice opens."""
+    from patchsmith import symptoms
+    opened, asked, answers = [], [], []
+    real = theme.choose, app._fix, app._glossary, app._restore
+
+    def choose(_g, _c, title_text, text, buttons, kind="info", column=False):
+        asked.append((title_text, text, [v for _, v in buttons], column))
+        return answers.pop(0) if answers else None
+
+    app._fix = lambda filter_=None: opened.append(("fix", filter_))
+    app._glossary = lambda: opened.append("glossary")
+    app._restore = lambda ask=True: opened.append("restore")
+    theme.choose = choose
+    try:
+        answers[:] = ["wrong"]
+        app._symptoms()
+        answers[:] = ["names"]
+        app._symptoms()
+        answers[:] = []
+        app._symptoms()
+        check("Something wrong?: the list, one below the other; wrong phrases and names open their windows, closing "
+              "it does nothing", opened == [("fix", None), "glossary"] and len(asked) == 3 and all(
+                  a[0] == "Something wrong?" and a[2] == [s for _, s in symptoms.SYMPTOMS] and a[3] for a in asked))
+        work = app.work
+        answers[:] = ["original"]
+        app._symptoms()
+        _wait_for(app, root)
+        check("Something wrong? The game is still in its original language: looked for, put back in the game, and how "
+              "to see it (%s)" % (asked[-1][:2],), app.work is not work and asked[-1][0] == "Translation reapplied"
+              and asked[-1][1].startswith("PatchSmith found nothing wrong") and "Start the game" in asked[-1][1])
+        from patchsmith.outcome import Outcome
+        before = Outcome("OK", "", extra={"checks": [], "to_do": 5, "game": "x",
+                                          "profile": automatic.find_profile(folder)})
+        app.check_outcomes = [before]
+        app._update_check_line()
+        answers[:] = ["crash", "restore"]
+        app._symptoms()
+        _wait_for(app, root)
+        check("Something wrong? The line of the after-play check is the one of now (%s)" % app.check_status.get(),
+              app.check_outcomes[0] is not before and "5" not in app.check_status.get())
+        check("Something wrong? The game closes: \"Restore originals\" from the same window",
+              asked[-1][0] == "What to do" and "restore" in asked[-1][2] and opened[-1] == "restore")
+        app.folder.set("")
+        windows = len(asked)
+        app._symptoms()
+        check("Something wrong? without a game: it asks for the folder", len(asked) == windows)
+    finally:
+        theme.choose, app._fix, app._glossary, app._restore = real
+        app.folder.set(folder)
+    pressed = []
+    for steps in (0, 2):  # Enter: the first one, or the one chosen with Tab
+        def press(n=steps):
+            top = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == "Keys")
+            buttons = [b for f in top.winfo_children() for b in f.winfo_children() if b.winfo_class() == "TButton"]
+            buttons[n].focus_force()
+            top.update()
+            buttons[n].event_generate("<Return>")
+        root.after(300, press)
+        pressed.append(theme.window(root, app.colors, "Keys", "?", buttons=(("a", "a"), ("b", "b"), ("c", "c")),
+                                    column=True))
+    check("Enter presses the button that is chosen (%s)" % pressed, pressed == ["a", "c"])
 
 
 def _trial_check(app, root, folder):

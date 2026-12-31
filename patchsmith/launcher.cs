@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -42,24 +43,51 @@ static class Launcher
         }
     }
 
+    static readonly string[] Pieces = { "runtime", "patchsmith", "PatchSmith.pyw" };
+    static readonly string[] Sides = { "new", "old" };
+
     // An update cut short (the PC turned off) exactly between the two renames of update_swap.py: without its Python or
     // its code PatchSmith could not open to finish it, so the new piece (already tested), or the old one, goes in place.
+    // A file can be in use for a moment (the antivirus reads it, update_swap.py is still at work): it tries again for
+    // ten seconds, only while a piece is missing.
     static void FinishUpdate(string folder)
     {
         string update = Path.Combine(folder, "patchsmith-update");
-        if (!Directory.Exists(update))
-            return;
+        for (int attempt = 0; attempt < 40 && Missing(folder, update); attempt++)
+        {
+            if (attempt > 0)
+                Thread.Sleep(250);
+            PutBack(folder, update);
+        }
+    }
+
+    static bool Exists(string path)
+    {
+        return Directory.Exists(path) || File.Exists(path);
+    }
+
+    static bool Missing(string folder, string update)
+    {
+        foreach (string piece in Pieces)
+            foreach (string side in Sides)
+                if (!Exists(Path.Combine(folder, piece)) && Exists(Path.Combine(update, side, piece)))
+                    return true;
+        return false;
+    }
+
+    static void PutBack(string folder, string update)
+    {
         try
         {
             string helper = Path.Combine(update, "run", "runtime", "pythonw.exe");
             if (File.Exists(helper))
                 // while it runs Windows refuses to open it for writing (for reading it does not): nothing is written
                 using (new FileStream(helper, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
-            foreach (string piece in new[] { "runtime", "patchsmith", "PatchSmith.pyw" })
-                foreach (string side in new[] { "new", "old" })
+            foreach (string piece in Pieces)
+                foreach (string side in Sides)
                 {
                     string from = Path.Combine(update, side, piece), to = Path.Combine(folder, piece);
-                    if (Directory.Exists(to) || File.Exists(to))
+                    if (Exists(to))
                         break;
                     if (Directory.Exists(from))
                         Directory.Move(from, to);
@@ -69,7 +97,7 @@ static class Launcher
         }
         catch (Exception)
         {
-            // update_swap.py is still at work, or a file is in use: it goes on as usual
+            // update_swap.py is still at work, or a file is in use: it tries again, then it goes on as usual
         }
     }
 

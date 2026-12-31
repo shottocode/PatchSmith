@@ -62,10 +62,16 @@ def lacks_letters(allowed, translations, dest_lang):
     return any(c.isalpha() and adapt_chars(c, Filter(allowed), dest_lang) is None for c in new)
 
 
-def adapt_without(text, excluded, target_lang):
+# the letters that Unicode does not take apart into a common one and its accent
+_PLAIN = {"ß": "ss", "ẞ": "SS", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE",
+          "œ": "oe", "Œ": "OE", "ı": "i"}
+
+
+def adapt_without(text, excluded, target_lang, partly=False):
     """The text without the 'excluded' characters (the ones the game said it cannot draw), replaced only with ASCII
     characters (è -> e', ò -> o': for the other accented characters it is not known whether the font has them), the
-    text itself if it has none, None if one cannot be replaced (e.g. an emoji)."""
+    text itself if it has none, None if one cannot be replaced (e.g. an emoji). partly: that one stays, as in the
+    texts written into the games, where the others must change all the same."""
     if not excluded or not isinstance(text, str) or not any(c in excluded for c in text):
         return text
     safe_chars = Filter(ASCII, excluded)
@@ -76,7 +82,11 @@ def adapt_without(text, excluded, target_lang):
             continue
         substitute = adapt_chars(c, safe_chars, target_lang)
         if substitute is None:
-            return None
+            substitute = _PLAIN.get(c)
+        if substitute is None:
+            if not partly:
+                return None
+            substitute = c
         output.append(substitute)
     return "".join(output)
 

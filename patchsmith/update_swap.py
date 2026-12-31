@@ -34,6 +34,7 @@ RESULT = "result.json"
 # the code nor the Python: there a file that the new version no longer has must go away
 KEEP = (os.path.join("patchsmith", "ui_language"), "data", "docs")
 FIRST = ("runtime", "patchsmith")
+VITAL = FIRST + ("PatchSmith.pyw",)  # without one of these PatchSmith does not open (see launcher.cs)
 CLOSING = 60  # seconds for PatchSmith to close
 PATIENCE = 20  # seconds for a file in use to be released (an antivirus reading the new files...)
 

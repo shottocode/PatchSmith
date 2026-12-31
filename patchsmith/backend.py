@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import glossary, interruption, legacy, progress
+from . import glossary, interruption, legacy, main_character, progress
 from .system import https_context
 from .text import DETAIL
 
@@ -603,6 +603,9 @@ PROMPT_HY_TASKS = ("[Source Text]\n{text}\n\n[Translation Tasks]\n{tasks}\n{last
 PROMPT_HY_LENGTH = ("The translation must be at most %d characters long: use a shorter word or synonym if needed, "
                     "keeping the meaning.")
 PROMPT_HY_ROOM = "The translation must be at most %d characters long: say the same thing in fewer words."
+# for the sentences said to the main character (see main_character)
+PROMPT_HY_STYLE = ("Please translate the following text into {tl}. Note that the translation style must strictly "
+                   "conform to [{style}]:\n\n{text}")
 # how each model marks the user's turn and its own (the request goes to the model as it is, without Ollama's template)
 TURN_HY = {"1.8b": "<\uff5chy_begin\u2581of\u2581sentence\uff5c><\uff5chy_User\uff5c>%s<\uff5chy_Assistant\uff5c>",
            "7b": "<|startoftext|>%s<|extra_0|>"}
@@ -641,6 +644,8 @@ ROOM_CONTEXT = ("In the game this text has little space: the %s translation must
                 "Say the same thing in fewer words.\n")
 # the terms of the glossary the user wrote for this game (see glossary.py)
 GLOSSARY_CONTEXT = "Translate these terms as given, adapting them to the sentence (plural, articles): %s\n"
+# the main character is a woman or a man (see main_character)
+PROMPT_LISTENER = "This text is said to the main character of the game, who is a %s.\n"
 _CONTROL_CHARS = re.compile(r"<\s*/?\s*(?:end_of_turn|start_of_turn)\s*>|<\|[^|>]*\|>|<｜[^｜>]*｜?>")
 _PREAMBLE = re.compile(r"^\s*(?:translation|translated text|traduzione|testo tradotto|here is the translation|"
                         r"here's the translation|ecco la traduzione|note|nota)\b[^:\n]{0,40}:", re.I)
@@ -1041,6 +1046,8 @@ class Local(Backend):
             lines += CHARS_FIX % " ".join(do_not_use)
         if context.get("glossary"):
             lines += GLOSSARY_CONTEXT % "; ".join("%s = %s" % x for x in context["glossary"].items())
+        if context.get("listener"):
+            lines += PROMPT_LISTENER % context["listener"]
         width = context.get("width")
         if isinstance(width, int) and width > 0:  # (only when a label is requested shorter)
             lines += (ROOM_CONTEXT if context.get("sentence") else WIDTH_CONTEXT) % (
@@ -1063,8 +1070,11 @@ class Local(Backend):
         maximum length and the characters that the game's font does not have."""
         tl, tasks = self._english_name(dest_lang), self._tasks_hy(context)
         terms = "\n".join(PROMPT_HY_TERM % x for x in (context.get("glossary") or {}).items())
-        prompt = PROMPT_HY.format(tl=tl, text=text) if not tasks else PROMPT_HY_TASKS.format(
-            tl=tl, text=text, tasks="\n".join("%d. %s" % x for x in enumerate(tasks, 1)), last=len(tasks) + 1)
+        if context.get("style"):
+            prompt = PROMPT_HY_STYLE.format(tl=tl, text=text, style=context["style"])
+        else:
+            prompt = PROMPT_HY.format(tl=tl, text=text) if not tasks else PROMPT_HY_TASKS.format(
+                tl=tl, text=text, tasks="\n".join("%d. %s" % x for x in enumerate(tasks, 1)), last=len(tasks) + 1)
         return TURN_HY[self.key] % ((PROMPT_HY_TERMS % terms if terms else "") + prompt)
 
     def _attempts(self, text, round_):
@@ -1185,7 +1195,7 @@ class Local(Backend):
 
     def _translate_one(self, text, origin, dest_lang, context=None, round_=0):
         if len(text) > 1500:
-            terms = {"glossary": (context or {}).get("glossary")}
+            terms = {k: (context or {}).get(k) for k in ("glossary", "listener")}
             pieces = [self._translate_one(p, origin, dest_lang, terms, round_) for p in _split_long(text, 1500)]
             return "" if any(not p for p in pieces) else " ".join(pieces)
         from .text import _TOKEN
@@ -1258,6 +1268,39 @@ class Local(Backend):
         # between the codes
         return last
 
+    def _said_to(self, text, plain, origin, dest_lang, context):
+        """The translation 'plain' of a sentence said to the main character, with the words that change if they are a
+        woman or a man: the sentence is asked again in the two ways (see main_character). In doubt it stays as it
+        is."""
+        who = (context or {}).get("listener")
+        if not who or not plain or self.key not in TURN_HY or translation_problems(text, plain, dest_lang):
+            return plain
+        other, answers = (main_character.MAN if who == main_character.WOMAN else main_character.WOMAN), []
+        for style in (who, other):
+            asked = {"glossary": context.get("glossary"), "style": main_character.STYLE_WORDS[style]}
+            pieces = []
+            for piece in _split_long(text, 1500) if len(text) > 1500 else [text]:
+                interruption.check()
+                try:
+                    raw, end, _used = self._chat(piece, origin, dest_lang, *self.ATTEMPTS[0],
+                                                 min(1024, 64 + len(piece)), asked)
+                except _SlowLine:
+                    return plain
+                if end == "length":
+                    return plain
+                pieces.append(self._clean(clean(raw), piece, dest_lang))
+            answers.append(" ".join(pieces))
+        said = main_character.swap(plain, *answers, who)
+        terms, width = context.get("glossary"), context.get("width")
+        if translation_problems(text, said, dest_lang) or \
+                len(glossary.missing(terms, said)) > len(glossary.missing(terms, plain)):
+            return plain
+        # what was asked of 'plain' and not of the other two: its space, and the letters that the font lacks
+        if width and len(said) > max(width, len(plain)) or \
+                any(c in (context.get("do_not_use") or "") and not c.isspace() and c not in plain for c in said):
+            return plain
+        return said
+
     def translate_lines(self, lines, origin, dest_lang, contexts=None, rounds=None):
         """Translates the lines, 'parallel' at a time (the graphics card processes several together); the order stays
         that of the lines. With 'Stop' or an error, those already translated are in e.partials. rounds: for each line
@@ -1272,8 +1315,9 @@ class Local(Backend):
 
         def one(i):
             interruption.check()
-            return self._translate_one(lines[i], origin, dest_lang, contexts[i] if i < len(contexts) else None,
-                                     rounds[i] if i < len(rounds) else 0)
+            context = contexts[i] if i < len(contexts) else None
+            translated = self._translate_one(lines[i], origin, dest_lang, context, rounds[i] if i < len(rounds) else 0)
+            return self._said_to(lines[i], translated, origin, dest_lang, context)
         try:
             if self.parallel <= 1 or len(lines) <= 1:
                 for i in range(len(lines)):

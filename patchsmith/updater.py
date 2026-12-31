@@ -270,9 +270,10 @@ def clean(seconds=0):
                 return
             try:
                 if not _in_progress():
-                    old = os.path.join(folder(), "old")
+                    old, new = (os.path.join(folder(), n) for n in ("old", "new"))
+                    needed = update_swap.pieces(old) + [p for p in update_swap.pieces(new) if p in update_swap.VITAL]
                     if update_swap.half_done(PROGRAM) or any(not os.path.lexists(os.path.join(PROGRAM, p))
-                                                             for p in update_swap.pieces(old)):
+                                                             for p in needed):
                         return
                     _delete(folder())
             except (OSError, system.SysError):

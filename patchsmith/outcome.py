@@ -12,7 +12,7 @@ CODES = ("OK", "PARTIAL", "NOTHING_TO_DO", "OFFICIAL", "NOT_SUPPORTED", "ANTICHE
 # actions proposed after an outcome (each becomes a button, except choose_language which is an instruction)
 ACTIONS = ("close_game", "use_local", "install_local", "show_remaining", "create_report", "reapply",
           "choose_language", "translate_anyway", "experimental", "restore", "translate", "retranslate", "fix",
-          "quality", "start_game")
+          "quality", "start_game", "plain_letters", "all_letters")
 MAX_EXAMPLES = 20  # texts left untranslated to show (the first ones)
 LIVE = {"local": "PatchSmith, with the local translator (on your PC)",
             "online": "PatchSmith, with the online translator (with pauses that avoid getting blocked)",
@@ -172,7 +172,7 @@ OPERATION_TITLES = {("reapply", "OK"): "Translation reapplied", ("retranslate", 
                      ("restore", "OK"): "Originals restored",
                      ("restore", "PARTIAL"): "Almost complete restoration",
                      ("check", "OK"): "Check after playing", ("check", "PARTIAL"): "Something to do",
-                     ("check", "NOTHING_TO_DO"): "Nothing to check"}
+                     ("check", "NOTHING_TO_DO"): "Nothing to check", ("symptom", "OK"): "What to do"}
 STATE = {
     "OK": "completed.", "PARTIAL": "partially completed.", "NOTHING_TO_DO": "nothing to do.",
     "OFFICIAL": "the game already has the official language.", "NOT_SUPPORTED": "game not supported yet.",
@@ -188,10 +188,11 @@ BUTTONS = {"show_remaining": "Show remaining", "create_report": "Create report",
             "translate_anyway": "Translate anyway", "close_game": "Try again",
             "experimental": "Try it out experimentally", "restore": "Restore originals",
             "translate": "Analyze and translate", "retranslate": "Re-translate the phrases", "fix": "Fix translations",
-            "quality": "Redo with Quality", "start_game": "Start the game"}
+            "quality": "Redo with Quality", "start_game": "Start the game",
+            "plain_letters": "Write without these letters", "all_letters": "Put the letters back"}
 OPERATION_NAMES = {"translate": "Analyze and translate", "try": "Try 20 phrases", "reapply": "Reapply",
                    "restore": "Restore originals", "check": "Check after playing",
-                   "retranslate": "Re-translate"}
+                   "retranslate": "Re-translate", "symptom": "Something wrong?"}
 # operations after which, with texts left untranslated or translations the game cannot show, "Fix translations"
 # is proposed (the window with the right list already chosen)
 WITH_FIXES = ("translate", "reapply", "retranslate")
@@ -287,6 +288,8 @@ def window(e, operation="translate", local_ready=False, current=None, can_start=
                      "assisting you with PatchSmith.")
     elif operation == "check" and "checks" in e.extra:
         lines += check_text(e)
+    elif operation == "symptom":  # (symptoms.look: the reason says it all)
+        lines.append(e.reason)
     elif operation in OUTSIDE_GAME:
         lines += [e.reason, "You can create a report to send to anyone who helps you with PatchSmith."]
     elif operation == "restore":
@@ -301,6 +304,8 @@ def window(e, operation="translate", local_ready=False, current=None, can_start=
         lines += _problem_text(e, op, other)
     if e.extra.get("retranslation") and operation == "retranslate":
         lines.insert(0, _retranslation_text(e.extra["retranslation"]))
+    if e.extra.get("note"):  # (symptoms.py: what was found, or done, before writing the translations again)
+        lines.insert(0, e.extra["note"])
     buttons = [("OK", None)]
     if can_start and to_play(e, operation):
         buttons.append((BUTTONS["start_game"], "start_game"))
@@ -340,6 +345,8 @@ def to_fix(e, operation="translate"):
 
 def fixes_filter(e):
     """The list to show in "Fix translations" when opened from this outcome (see corrections.FILTERS)."""
+    if e is not None and e.extra.get("fix"):
+        return e.extra["fix"]
     if e is not None and (e.extra.get("hand_fixes_discarded") or (
             e.extra.get("discarded") and e.remaining <= e.extra["discarded"] and not e.extra.get("retried"))):
         return "game"  # (only translations the game could not show were left out of the game)

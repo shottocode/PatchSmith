@@ -1,4 +1,5 @@
-"""The "Glossary" window: how the user wants some terms of a game translated ("Slime" -> "Melma"), or left as they are.
+"""The "Glossary" window: how the user wants some terms of a game translated ("Slime" -> "Melma"), or left as they are,
+and whether the main character is a woman or a man (main_character.py), in the languages where the words change.
 
 A list of terms, with the fields to add, change or remove one. Nothing is filled in by the program: the "To check" tab
 only shows the terms that the translations call in different ways (terms.py), with the words used, and the user chooses.
@@ -10,7 +11,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from . import glossary, language, shared_file, terms, theme, ui_language as ui
+from . import glossary, language, main_character, shared_file, terms, theme, ui_language as ui
 
 EXPLANATION = ("Write here how you want some terms of the game translated: names of characters and places, items, "
                "skills. A text that is only the term always gets this translation; inside the sentences the local "
@@ -22,6 +23,9 @@ TO_CHECK = "To check"
 SEARCHING = "Looking for the terms translated in different ways…"
 NOTHING_FOUND = "No term of this game is translated in different ways."
 CHOOSE_ONE = "Choose a term to see how it was translated: then press the right word, or write another one below."
+# the choice of the main character: {what is shown: what is saved}
+CHARACTERS = {"Not specified": None, "A woman": main_character.WOMAN, "A man": main_character.MAN}
+CHARACTER_NOTE = "For the sentences said to them, with the local translator and the AI services."
 MAX_WORDS = 5  # buttons with the words used for a term
 EXAMPLE = 160  # characters of a sentence shown as an example
 
@@ -34,6 +38,8 @@ class Window:
         self.file = glossary.path(profile, test)
         self.base = glossary.read(self.file)  # ValueError or OSError: the main window explains it
         self.terms = dict(self.base)
+        self.profile, self.test = profile, test
+        self.character_before = main_character.chosen(profile, test)
         self.is_closed = False
         top = self.top = tk.Toplevel(app.root, bg=self.c["background"])
         top.withdraw()
@@ -96,8 +102,10 @@ class Window:
         ttk.Label(frame, text=AFTERWARDS, style="Status.TLabel", wraplength=640, justify="left").grid(
             row=5, column=0, sticky="w", pady=(4, 0))
 
+        self._build_character(frame)
+
         buttons = ttk.Frame(frame)
-        buttons.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        buttons.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self.btn_save = ttk.Button(buttons, text="Save", command=self.save)
         self.btn_save.pack(side="left")
         ttk.Button(buttons, text="Close", command=self.close).pack(side="right")
@@ -115,6 +123,26 @@ class Window:
         self._resume()
         self.term_entry.focus_set()
         self._search(profile, test)
+
+    # --- main character --------------------------------------------------------------------------------------------
+
+    def _build_character(self, frame):
+        """"The main character is": a woman, a man or not specified."""
+        self.names = {ui.translate(k): v for k, v in CHARACTERS.items()}
+        self.character = tk.StringVar(value=next(k for k, v in self.names.items() if v == self.character_before))
+        if not main_character.has_effect(self.profile.get("target_language")):
+            return
+        row = ttk.Frame(frame)
+        row.grid(row=6, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(row, text="The main character is:").pack(side="left")
+        self.character_menu = ttk.Combobox(row, textvariable=self.character, values=list(self.names), width=16,
+                                           state="readonly")
+        self.character_menu.pack(side="left", padx=(6, 8))
+        self.character_menu.bind("<Escape>", lambda _e: self.close())
+        ttk.Label(row, text=CHARACTER_NOTE, style="Status.TLabel").pack(side="left")
+
+    def _character_changed(self):
+        return self.names[self.character.get()] != self.character_before
 
     # --- list -------------------------------------------------------------------------------------------------------
 
@@ -324,10 +352,13 @@ class Window:
     def save(self):
         if self._typed() and not self.add():
             return False
-        changed = self.terms != self.base
+        changed = self.terms != self.base or self._character_changed()
         if changed:
             try:
-                glossary.save(self.file, self.terms, self.base)
+                if self.terms != self.base:
+                    glossary.save(self.file, self.terms, self.base)
+                    self.base = dict(self.terms)
+                main_character.choose(self.profile, self.names[self.character.get()], self.test)
             except (OSError, RuntimeError, ValueError) as e:
                 try:
                     theme.warn(self.top, self.c, "Glossary not saved", "I wasn't able to save the glossary: %s" % e)
@@ -340,7 +371,7 @@ class Window:
         return True
 
     def close(self):
-        if self.terms != self.base or self._typed():
+        if self.terms != self.base or self._typed() or self._character_changed():
             try:
                 choice = theme.choose(self.top, self.c, "Save the glossary?", "You changed the glossary: save it?",
                                       [("Save", "save"), ("Don't save", "exit"), ("Cancel", None)], "question")

@@ -26,7 +26,7 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
-               interruption, language, legacy, names as game_names, progress, trial)
+               interruption, language, legacy, main_character, names as game_names, progress, trial)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -635,6 +635,8 @@ class Project:
         self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
+        self._who = None  # the main character is a woman or a man, if the user said it (_prepare_names reads it too)
+        self._said_to = {}  # {text: "woman" or "man"}: the translations made for them (see main_character)
         self._common_words = None
         self._migrate_old_state()
         # invisible characters inserted by Google in translations of previous versions: remove them
@@ -964,6 +966,14 @@ class Project:
                 self._common_words = game_names.common_words(self.memory)
             names = game_names.to_protect(items, self._common_words | game_names.common_words(texts))
         self._names = tuple(dict.fromkeys(tuple(names) + self._glossary.kept))
+        self._read_character()
+
+    def _read_character(self):
+        """The main character of the game, if the user said who they are, and the translations made for them."""
+        self._said_to = main_character.read(main_character.path(self.profile, self.test))
+        self._said_file = shared_file.MergingFile(main_character.path(self.profile, self.test), self._said_to)
+        who = self._said_to.get(main_character.CHOICE)
+        self._who = who if main_character.has_effect(self.profile.get("target_language")) else None
 
     def _protected(self):
         """The game's codes and names to protect in the texts to translate (text.protect)."""
@@ -979,6 +989,72 @@ class Project:
         absent, version = self._glossary.broken(text, v)
         problem = self._problems.get(text) or {}
         return [] if absent and problem.get("glossary") == version and problem.get("value") == v else absent
+
+    def _listener(self, text, orig):
+        """The main character ("woman" or "man") if the user said who they are and the text can be said to them."""
+        who = getattr(self, "_who", None)
+        return who if who and main_character.addressed(text, orig) else None
+
+    def _made_for_someone(self):
+        """True if some translations were made for a woman or for a man."""
+        return any(t != main_character.CHOICE for t in self._said_to)
+
+    def _outside_character(self, text, orig):
+        """True if the saved translation is a machine one, made for a main character that is not the one chosen now."""
+        return (self._who or text in self._said_to) and self.is_machine(text) and \
+            self._listener(text, orig) != self._said_to.get(text)
+
+    def _note_character(self, texts, orig, ready=()):
+        """After a translation: for whom the texts said to the main character were translated. Those tried in vain are
+        noted too, so that they are asked again only if the choice changes. ready: the texts that got their translation
+        without the translator (user's glossary, memory shared among the games)."""
+        if not self._who and not self._made_for_someone():
+            return
+        instructions = getattr(getattr(self, "_current_backend", None), "uses_context", False)
+        failed = set(self.last_failed)
+        for t in texts:
+            if t in self._succeeded or t in failed and instructions:
+                who = self._listener(t, orig) if instructions else None
+                if who:
+                    self._said_to[t] = who
+                else:
+                    self._said_to.pop(t, None)
+        for t in ready:
+            who = self._listener(t, orig)
+            if who:
+                self._said_to[t] = who
+            else:
+                self._said_to.pop(t, None)
+        try:
+            self._said_file.save(self._said_to)
+        except OSError as e:
+            self.log("  ! Translations for the main character not recorded (%s)" % e)
+
+    def _note_by_hand(self, texts, orig):
+        """The translations just fixed by hand for the main character: they are only of this game, also if the user
+        changes the choice later."""
+        before = dict(self._said_to)
+        for t in texts:
+            if self._listener(t, orig):
+                self._said_to[t] = self._who
+            else:
+                self._said_to.pop(t, None)
+        if self._said_to != before:
+            try:
+                self._said_file.save(self._said_to)
+            except OSError as e:
+                self.log("  ! Translations for the main character not recorded (%s)" % e)
+
+    def character_texts(self):
+        """The texts of the translation memory translated for another main character than the one chosen now (see
+        glossary_texts), for a translator that accepts instructions."""
+        from . import shared_translation
+        self._prepare_names()
+        if not self._who and not self._made_for_someone():
+            return []
+        received = shared_translation.still_there(self.profile, self.memory, self.test)
+        orig = self.source_language()
+        return [t for t in self.memory if t not in received and self._outside_character(t, orig)]
 
     def _note_glossary(self, texts):
         """After a translation: the machine translations without a term of the glossary (the translator was asked twice)
@@ -1004,7 +1080,7 @@ class Project:
         if has_changed:
             self._save_problems()
 
-    def _to_redo(self, texts, dest, contexts=None):
+    def _to_redo(self, texts, dest, contexts=None, orig=language.AUTO):
         """The saved translations to redo, {text: reason}: they stay in the translation memory until a better one
         arrives (if the new translation fails, the previous one stays). Only machine translations (fixes made by
         hand are not touched):
@@ -1017,7 +1093,9 @@ class Project:
         without a trace of the machine translation (memories of previous versions). After MAX_ATTEMPTS passes a
         translation is left as it is.
         With a translator that accepts instructions, also those that do not use a term of the user's glossary: once for
-        each version of the terms (see _note_glossary)."""
+        each version of the terms (see _note_glossary), and those made for another main character (see
+        _note_character: they are in self._for_character, and the translation can rightly stay the same)."""
+        self._for_character = set()
         if not self.recovery:
             return {}
         machine = self._read_machine()
@@ -1029,6 +1107,9 @@ class Project:
             v = self.memory.get(t)
             if instructions and isinstance(v, str) and self._outside_glossary(t):
                 redo[t] = "it doesn't use your glossary"
+                continue
+            if instructions and isinstance(v, str) and self._outside_character(t, orig):
+                self._for_character.add(t)
                 continue
             if not isinstance(v, str) or (self._problems.get(t) or {}).get("attempts", 0) >= MAX_ATTEMPTS:
                 continue
@@ -1050,6 +1131,13 @@ class Project:
             example = next(iter(redo))
             self.log("  %d saved translations aren't right (e.g. %r: %s): redoing them; if that fails, the previous "
                      "one stays" % (len(redo), example[:50], redo[example]))
+        if self._for_character:
+            from . import shared_translation
+            self._for_character -= set(shared_translation.still_there(self.profile, self.memory, self.test))
+        if self._for_character:
+            self.log("  %d saved translations were made for another main character: redoing them"
+                     % len(self._for_character))
+            redo.update(dict.fromkeys(self._for_character, "made for another main character"))
         return redo
 
     def _with_fixes(self, texts, contexts):
@@ -1257,11 +1345,15 @@ class Project:
         orig = self.source_language()
         if orig.split("-")[0] == dest.split("-")[0]:
             return changed
+        self._read_character()
+        self._note_by_hand(changed, orig)
         shared = self._shared_memory(orig, dest)  # (also this game's earlier fixes made by hand)
         name, additions = self.profile.get("name"), 0
         for t in changed:
             v = self.memory[t]
             if not _is_short(t) or v.strip() == t.strip() or shared.get(t) == v:
+                continue
+            if t in self._said_to:  # (in another game the main character can be another one)
                 continue
             already = self._shared_origin.get(t) or {}
             if already.get("by_hand") and already.get("game") != name:  # fixed by hand in another game: that one stays
@@ -1311,7 +1403,8 @@ class Project:
                 self._update_machine(succeeded)
             self._note_fast(succeeded)
             if shared is not None:
-                self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t)], before)
+                self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t) and
+                                                         not self._listener(t, orig)], before)
             failed, has_changed = set(self.last_failed), False
             for t in unique:
                 entry = self._problems.get(t)
@@ -1331,6 +1424,7 @@ class Project:
             if has_changed:
                 self._save_problems()
             self._note_glossary(unique)
+            self._note_character(unique, orig)
             self._min_round = {}
         return new_lines, [t for t in unique if t not in new_lines]
 
@@ -1381,7 +1475,7 @@ class Project:
             shared = self._shared_memory(orig, dest)
         else:
             self._read_machine()
-        redo = self._to_redo(unique, dest, contexts)
+        redo = self._to_redo(unique, dest, contexts, orig)
         if self.recovery and redo_extra:
             item_set = set(unique)
             for t, reason in redo_extra.items():
@@ -1402,7 +1496,8 @@ class Project:
             if [t for t in switches if self._problems.pop(t, None) is not None]:
                 self._save_problems()
         own |= set(switches)  # (alone, in another game, it can be another word)
-        own |= {t for t in unique if self._in_glossary(t)}
+        ready = set(switches)
+        own |= {t for t in unique if self._in_glossary(t) or self._listener(t, orig)}
         from . import shared_translation
         # a translation of this game made by someone else, if there is one; the user's glossary comes first
         if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
@@ -1421,6 +1516,7 @@ class Project:
                     self._shared_skipped.add(t)  # old entry that does not pass the checks: translated again
                     continue
                 self.memory[t] = self._machine[t] = v
+                ready.add(t)
                 if t in redo:
                     del redo[t]
                     self.redone += 1
@@ -1434,7 +1530,7 @@ class Project:
         before = {t: self.memory.get(t) for t in redo}  # the translations to redo, as they were
         # the saved translation is already one round: redoing it with the same questions (seeds 42, 7, 11) would give
         # the same answer, so it starts from the new seeds
-        self._min_round = dict.fromkeys(redo, 1)
+        self._min_round = {t: 1 for t in redo if t not in self._for_character}
         redo_contexts = contexts or {}
         contexts = self._with_fixes(missing, contexts)
         self.log("Game texts: %d, already translated: %d%s, to translate: %d" % (
@@ -1458,6 +1554,7 @@ class Project:
                 self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own], before)
             self._update_problems(missing, redo, still)
             self._note_glossary(unique)
+            self._note_character(missing, orig, ready)
             self._record_long()
             self._min_round = {}
 
@@ -1482,6 +1579,11 @@ class Project:
                     output.append(t)
         return output
 
+    def to_adapt(self, instructions=True):
+        """The texts whose machine translation is not as the user wants them now: glossary and main character.
+        instructions: as for glossary_texts."""
+        return list(dict.fromkeys(self.glossary_texts(instructions) + (self.character_texts() if instructions else [])))
+
     def _still_to_redo(self, redo, before, dest, contexts):
         """{text: reasons} of the saved translations redone now that are still not good: equal to the previous one or
         not passing the current checks (entry_problems: the local translator checks less, for example not the
@@ -1498,7 +1600,7 @@ class Project:
                 continue
             references = ((contexts or {}).get(t) or {}).get("references") or {}
             reasons = entry_problems(t, v, dest, pattern, list(references.values()))
-            if not reasons and v == before.get(t):
+            if not reasons and v == before.get(t) and t not in self._for_character:
                 reasons = ["the same as before"]
             if reasons:
                 still[t] = reasons
@@ -1534,6 +1636,8 @@ class Project:
                 continue
             auto = self._machine.get(t)
             if auto is None or v == auto:  # machine translation, or from before they were recorded: not a fix
+                continue
+            if self._listener(t, orig) or t in self._said_to:  # (in another game it can be another one)
                 continue
             if v.strip() == t.strip():  # left as it is (e.g. a name): holds only for this game
                 continue
@@ -1721,7 +1825,7 @@ class Project:
                 c = (contexts or {}).get(t) or {}
                 requests.append({"key": c.get("key"), "references": c.get("references") or {},
                                   "do_not_use": c.get("do_not_use"), "width": max(1, int(long_labels[t])),
-                                  "glossary": self._glossary.found(t)})
+                                  "glossary": self._glossary.found(t), "listener": self._listener(t, orig)})
             try:
                 responses = backend.translate_lines([protected[t][0] for t in group], orig, dest, contexts=requests)
             except BackendError as e:  # the others are asked next time
@@ -1920,10 +2024,13 @@ class Project:
         unchanged.update({n: v for n, v in ((n, terms.exact(n)) for n in cores if terms) if v is not None})
         to_ask = [n for n in cores if n not in unchanged]
         extra = {}
-        if (contexts or terms) and getattr(backend, "uses_context", False):
+        if (contexts or terms or getattr(self, "_who", None)) and getattr(backend, "uses_context", False):
             extra["contexts"] = _core_contexts(split_parts, to_ask, contexts or {})
             if terms:
                 extra["contexts"] = terms.contexts([protected[n][0] for n in to_ask], extra["contexts"])
+            said = {n: self._who for t, parts in split_parts.items() if self._listener(t, orig) for _, n, _ in parts}
+            extra["contexts"] = [dict(c or {}, listener=said[n]) if n in said else c
+                                 for n, c in zip(to_ask, extra["contexts"])]
         rounds = {}
         if getattr(backend, "varying_seeds", False) and getattr(self, "recovery", True):
             already = self._rounds(split_parts)
@@ -2061,8 +2168,9 @@ class Project:
         if rounds and getattr(backend, "varying_seeds", False) and any(piece_round.values()):
             extra["rounds"] = [piece_round[p] for p in unique_pieces]
         terms = getattr(self, "_glossary", None)
-        if terms and getattr(backend, "uses_context", False):
-            extra["contexts"] = terms.contexts(unique_pieces)
+        if (terms or getattr(self, "_who", None)) and getattr(backend, "uses_context", False):
+            extra["contexts"] = [dict(c or {}, listener=self._who) if self._listener(p, orig) else c for p, c in zip(
+                unique_pieces, terms.contexts(unique_pieces) if terms else [None] * len(unique_pieces))]
         translated_items = dict(zip(unique_pieces, backend.translate_lines(unique_pieces, orig, dest, **extra))) \
             if unique_pieces else {}
         output = {}
@@ -2295,7 +2403,7 @@ class Project:
                             ", ".join(str(p[-1]) for p in rejected[:3])))
             self._rejected += len(rejected) + len(undrawable)
         else:
-            replacements = {p: self.memory[t] for p, t in units if t in self.memory}
+            replacements = {p: self.plain(self.memory[t]) for p, t in units if t in self.memory}
         missing = len(units) - len(replacements) - originals
         if entry.get("ink"):  # with what each string of the story has around its text
             replacements = {p: adapter_ink.put_back(adapter_webjson.at_path(f.data, p), t, replacements[p])
@@ -2407,7 +2515,7 @@ class Project:
                     self._allowed = set(ASCII)
             elif font == "xna":  # None if the game has no XNB fonts: no limit
                 self._allowed = adapter_xna.font_chars(self.profile["game_folder"], self.log)
-        is_ready = translated
+        is_ready = translated = self.plain(translated)
         allowed = self._allowed
         if lowercase and gamemaker:
             if not hasattr(self, "_allowed_sprite"):
@@ -2419,6 +2527,18 @@ class Project:
         if is_ready is not None and gamemaker and repair:
             is_ready = adapter_gamemaker.repair(original, is_ready)
         return is_ready
+
+    def plain(self, translated):
+        """A translation without the letters that the game doesn't have, when the player, or the game, said which they
+        are (profile["missing_chars"], see symptoms.py): è -> e'."""
+        excluded = self.profile.get("missing_chars")
+        if not excluded or not isinstance(translated, str):
+            return translated
+        return adapt_without(translated, excluded, self.profile["target_language"], partly=True) or translated
+
+    def for_game(self):
+        """The saved translations, as they go into the game (see plain)."""
+        return {t: self.plain(v) for t, v in self.memory.items()} if self.profile.get("missing_chars") else self.memory
 
     def _missing_chars(self, translated, original, lowercase=False):
         """The characters of the translation the game's fonts cannot draw, not even adapted (see _adapt)."""
@@ -2605,7 +2725,8 @@ class Project:
             if translated == text:  # e.g. only a name: the lines stay as the game has them
                 done.add(pos)
                 continue
-            is_ready = adapt_chars(translated, Filter(chars, added=text), dest) if chars else translated
+            is_ready = adapt_chars(self.plain(translated), Filter(chars, added=text), dest) if chars else \
+                self.plain(translated)
             if is_ready is None and f.settings.get("version", "MV") in adapter_rpgmaker.BROWSER:
                 is_ready = translated
             if is_ready is None:
@@ -2650,7 +2771,7 @@ class Project:
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
             return 0, 0
-        replacements = {pos: self.memory[text] for pos, text in units
+        replacements = {pos: self.plain(self.memory[text]) for pos, text in units
                         if isinstance(self.memory.get(text), str) and self.memory[text].strip()}
         originals = dict(units)
         data_bytes, rejected = f.serialize({pos: t for pos, t in replacements.items() if t != originals[pos]},
@@ -2828,7 +2949,7 @@ class Project:
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
             return 0, 0
-        dictionary = {t: self.memory[t] for _, t in units if t in self.memory}
+        dictionary = {t: self.plain(self.memory[t]) for _, t in units if t in self.memory}
         missing = len(units) - len(dictionary)
         self._remaining(t for _, t in units if t not in dictionary)
 

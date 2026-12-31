@@ -2,6 +2,20 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.9.0
+
+**A woman or a man?**
+- In **Glossary…** you can say whether the main character is a woman or a man: the sentences said to them then use the right words, "Sei stanca?" instead of "Sei stanco?". It works with the local translator and the AI services, in Italian, Spanish, French, Portuguese, Romanian, Russian, Ukrainian, Polish, Czech, Greek, Hebrew, Arabic and Hindi.
+- In a game already translated, only those sentences are redone, and never the ones you corrected. The sentences that the main character says ("I'm tired") stay as they are: the game's files don't say who speaks.
+
+**Something wrong?**
+- The new **Something wrong?** button asks what you see in the game: still in its original language, phrases not translated or wrong, letters missing or shown as squares, a game that closes. PatchSmith looks for the cause, fixes what it can and offers the rest with a button.
+- If the game shows squares instead of some letters, you can now ask for the translations without them ("è" becomes "e'"), whatever the engine, and have them back later. Before, it happened only when PatchSmith found out by itself which letters the game lacks. For alphabets without common letters, such as Russian or Greek, it isn't possible.
+
+**Fixes**
+- If the PC was turned off during an update and a file is still in use at the next start, PatchSmith keeps trying for ten seconds before giving up.
+- In a question with more buttons, Enter now presses the one you chose with Tab, not always the first.
+
 ## 0.8.4
 
 **Games that already have your language**

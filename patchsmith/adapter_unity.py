@@ -938,7 +938,7 @@ def write_xunity_cache(folder, a, translations, log=print, substitute=None, coun
     substitute = substitute or {}
     if excluded:
         from .characters import adapt_without
-        translations = {t: (adapt_without(v, excluded, a) or v) for t, v in translations.items()}
+        translations = {t: (adapt_without(v, excluded, a, partly=True) or v) for t, v in translations.items()}
     lines, bom = [], False
     if os.path.exists(path):
         with open(path, "rb") as f:

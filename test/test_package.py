@@ -153,10 +153,15 @@ def test_update(base, package_folder, archive):
               and os.path.normcase(opened[1]) == runtime and opened[2]["ok"] and new_runtime)
         check("Update: the user's data is identical and the update's folder is deleted",
               opened and not opened[3] and user_data() == before)
-        # the PC turned off exactly while the Python was being replaced: PatchSmith.exe puts it in place and opens
-        os.makedirs(os.path.join(folder, update_swap.FOLDER, "new"))
-        os.rename(os.path.join(folder, "runtime"), os.path.join(folder, update_swap.FOLDER, "new", "runtime"))
+        # the PC turned off exactly while the Python was being replaced (the previous one already moved, the new one
+        # not yet): PatchSmith.exe puts it in place and opens, also if a file is in use for a few seconds
+        update = os.path.join(folder, update_swap.FOLDER)
+        shutil.copytree(os.path.join(folder, "runtime"), os.path.join(update, "new", "runtime"))
+        # (the PatchSmith just opened may still be closing, and the antivirus reading its files)
+        update_swap._move(os.path.join(folder, "runtime"), os.path.join(update, "old", "runtime"), 30)
         os.remove(os.path.join(folder, "opened.json"))
+        in_use = open(os.path.join(update, "new", "runtime", "LICENSE.txt"), "rb")
+        threading.Timer(3, in_use.close).start()
         subprocess.Popen([os.path.join(folder, "PatchSmith.exe")], cwd=folder)
         opened = _wait_opened(folder, 60)
         check("Update cut short without its Python: PatchSmith.exe puts it back in place and opens (%s)" % (opened,),
