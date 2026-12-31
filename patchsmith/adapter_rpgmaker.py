@@ -93,6 +93,9 @@ _BROKEN = re.compile(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]")
 _BREAK_TAG = re.compile(r"<(?:br|line break)>", re.I)
 _WRAP_TAG = re.compile(r"<wordwrap>", re.I)
 
+# \n<Eileen>, and \nc<Eileen>, \nr<Eileen>...: the box with the name, in the middle, on the right
+_NAME_CODE = re.compile(r"\s*(?:\\(?!n[clr]?<)[A-Za-z]+(?:\[[^\]]*\]|<[^>]*>)?)*\\n[clr]?<([^<>\n]+)>", re.I)
+
 Unit = collections.namedtuple("Unit", "pos kind text lines groups tail")
 Group = collections.namedtuple("Group", "text first hang")  # a sentence of a message, with its indentation
 
@@ -454,7 +457,23 @@ class RpgMakerFile:
         """Reads the texts (self.units, {position: Unit}) with these settings."""
         self.settings = settings
         self.keep = set(settings.get("keep") or ())
+        self._said = {}  # {position of a message: name of who says it}
         self.units = {u.pos: u for u in self._units()}
+
+    def said(self):
+        """[(text, name)] of the messages with the name of who speaks (speakers.py): the field of MZ, or the codes of
+        Yanfly's and VisuStella's plugins at the start of the message."""
+        output = []
+        for pos, u in self.units.items():
+            m = _NAME_CODE.match(u.text) if u.kind in MESSAGES else None
+            name = self._said.get(pos) or (m.group(1) if m else None)
+            if name:
+                output.append((u.text, name))
+        return output
+
+    def actors(self):
+        """{number: name} of the characters of the party (\\N[1] in the messages)."""
+        return {int(i): name for i, name in (self.settings.get("actors") or {}).items() if i.isdecimal()}
 
     def _shape(self):
         if self.name == "system.json":
@@ -560,6 +579,8 @@ class RpgMakerFile:
             code, values = _command(commands[i])
             here = path + (i, "parameters")
             i += 1
+            speaker = values[4] if code == 101 and self.settings.get("version") == "MZ" and len(values) > 4 and \
+                isinstance(values[4], str) else None
             if code == 101 and self.settings.get("version") == "MZ" and len(values) > 4:
                 yield from self._simple(here + (4,), values[4], "speaker")
             if code in (101, 105):
@@ -572,6 +593,8 @@ class RpgMakerFile:
                         "message"
                     rows = "\n".join(v[0] for v in lines)
                     if _has_words(rows) and not _BROKEN.search(rows):
+                        if speaker:
+                            self._said[path + (start,)] = speaker
                         yield self._several(path + (start,), kind, rows.split("\n"))
             elif code == 102 and values and isinstance(values[0], list):
                 for n, choice in enumerate(values[0]):

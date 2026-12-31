@@ -27,8 +27,8 @@ import tkinter as tk  # noqa: E402
 import fake_web_game  # noqa: E402
 from test_ai_service import KEY, Network, Response  # noqa: E402
 from test_terms import sentences  # noqa: E402
-from patchsmith import (ai_service, auto as automatic, glossary, gui, main_character, ollama, outcome,  # noqa: E402
-                        project, theme, ui_language as ui, xunity_service)
+from patchsmith import (ai_service, auto as automatic, glossary, gui, interruption, main_character,  # noqa: E402
+                        ollama, outcome, project, speakers, theme, ui_language as ui, xunity_service)
 
 OUTCOMES = []
 WINDOWS = []  # (title, text, buttons)
@@ -317,8 +317,55 @@ def main(base):
         check("saved, and only the sentences said to them are redone (%r, %r)" % (sent, notes),
               main_character.chosen(profile) == "woman" and "You are tired" in sent and "The king is tired" not in sent
               and len(notes) == len(sent) and all("who is a woman" in n for n in notes))
+        interruption.request_stop()  # (of the work done before)
         window = app._glossary()
+        check("opened after a stop: it can read the game", not interruption.request())
         check("opened again: the choice is there", window.character.get() == "A woman" and window.close())
+
+        # --- 8. the other characters, in the engines that write who speaks
+        check("a game that does not write who speaks: no tab", len(window.lines_of) == 0 and not os.path.exists(
+            speakers.path(profile)))
+        p = project.Project(path, print)
+        said = {"I am tired": "Sono stanco", "I am ready": "Sono pronto", "I am here": "Sono qui"}
+        p.memory.update(said)
+        p._save_memory()
+        p._update_machine(list(said))
+        p.note_speakers([("I am tired", "Eileen"), ("I am ready", "Eileen"), ("I am here", "Tom")])
+        window = app._glossary()
+        root.update()
+        rows = [window.people.item(i, "values") for i in window.people.get_children()]
+        check("the characters, who speaks most first, not chosen by the program (%r)" % rows, [
+            (r[0], int(r[1]), r[2]) for r in rows] == [("Eileen", 2, ""), ("Tom", 1, "")]
+            and window.tabs.tab(2, "text") == "Characters")
+        check("nobody selected: the buttons are off", all("disabled" in b.state() for b in window.who_buttons.values()))
+        window.tabs.select(2)
+        root.update()
+        check("with the characters, what is about the terms is not shown", not any(
+            part.winfo_ismapped() for part in (window.explanation, window.editor, window.actions)))
+        window.people.selection_set("0")
+        root.update()
+        window.who_buttons["woman"].invoke()
+        check("a click says who they are", window.who == {"Eileen": "woman"}
+              and window.people.item("0", "values")[2] == "A woman" and window.people.selection() == ("0",))
+        window.who_buttons[None].invoke()
+        check("'Not specified' takes it back", window.who == {} and window.close())
+        window = app._glossary()
+        window.people.selection_set("0")
+        root.update()
+        window.who_buttons["woman"].invoke()
+        window.tabs.select(0)
+        root.update()
+        check("back to the terms: the fields are there", window.editor.winfo_ismapped())
+        ANSWERS[:] = ["now", True]
+        before = len(network.requests)
+        window.save()
+        until(root, lambda: not app._busy(), 60)
+        asked = network.contents()[before - len(network.requests):]
+        sent = sorted(t for c in asked for t in c["texts"].values())
+        notes = [n for c in asked for n in (c.get("notes") or {}).values()]
+        check("saved, and only her sentences are redone (%r, %r)" % (sent, notes), speakers.read(
+            speakers.path(profile))[0] == {"Eileen": "woman"} and sent == ["I am ready", "I am tired"]
+            and all("said by a woman" in n for n in notes))
         leaks = []
         for folder, _dirs, files in os.walk(base):
             for name in files:

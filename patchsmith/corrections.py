@@ -491,7 +491,7 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
     new_lines = []
     try:
         new_lines, _ = p.retranslate(texts, translator, orig, dest, game_contexts(p, game),
-                               round_=_new_round() if selected else 0)
+                               round_=_new_round() if selected else 0, adapt=for_glossary)
     finally:
         changed = [t for t in before if isinstance(p.memory.get(t), str) and p.memory.get(t) != before[t]]
         if p.profile.get("engine") == "unity" and not test and changed:

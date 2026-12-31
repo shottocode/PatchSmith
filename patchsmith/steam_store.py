@@ -43,7 +43,11 @@ _LANGUAGE_WORDS = {
 _NOT_THE_GAME = re.compile("godotengine|rpgmaker(mv|mz|vxace)|rgssplayer|adobeair|java|electron|nwjs|renpy|unityplayer|"
                            "unrealengine|steam|launcher|setup|ealink|.*(bootstrap|configurationtool|redistributable).*")
 _OWN_FOLDERS = {"desktop", "documents", "downloads", "music", "pictures", "videos"}  # (their names on disk)
-_TECHNICAL_FOLDERS = {"bin", "binaries", "win32", "win64", "x64", "x86"}  # (of a program: not the game's name)
+# folders of a program, which are not the game's name (the last ones are Ren'Py's), and what is added to that name
+_TECHNICAL_FOLDERS = re.compile(r"bin|binaries|win32|win64|x64|x86|lib|(?:py\d-)?windows-(?:i686|x86_64)", re.I)
+# ("Born to Win" and "Broken Windows" are names)
+_ADDED = re.compile(r"(?i)\s*[\[(](?:win(?:32|64|dows)?|pc|\d+(?:\.\d+)+)[\])]|-\d+(?:\.\d+)+(?:-(?:alpha|beta))?$|"
+                    r"(?:[ ._-]+win(?:32|64)|[_-]+(?:win(?:dows)?|pc))(?:[ ._-]+(?:ia32|x64|x86|arm64))?$")
 _ANSWERS = {}  # address -> answer, until PatchSmith closes: a trial and then the translation ask only once
 
 
@@ -89,7 +93,8 @@ def _folder_name(folder):
     users = {_key(os.path.basename(os.path.expanduser("~"))), _key(os.environ.get("USERNAME") or "")}
     if _is_own(folder) or any(u and u in _key(name) for u in users):
         return None
-    return " ".join(re.sub(r"[._]", " ", re.sub(r"(?i)[ ._-]+v\d.*$", "", name)).split())
+    name = re.sub(r"(?i)[ ._-]+v\d.*$", "", name)
+    return " ".join(re.sub(r"[._]", " ", _ADDED.sub("", _ADDED.sub("", name)) or name).split())
 
 
 def _programs(folder):
@@ -111,7 +116,7 @@ def _main_folder(folder, programs):
     if first[0] and len(set(first) - {"", "engine"}) > 1:
         return None
     parts = programs[0].split("/")[:-1]
-    while parts and parts[-1] in _TECHNICAL_FOLDERS:
+    while parts and _TECHNICAL_FOLDERS.fullmatch(parts[-1]):
         parts.pop()
     return os.path.join(folder, *parts)
 

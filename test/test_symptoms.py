@@ -144,7 +144,7 @@ def test_web(base):
     automatic.reapply(game, silent)
     check("and \"Reapply\" does what was asked", read(texts) == plain)
     symptoms.write_letters(game, False, silent)
-    check("the main character's gender only where the words change", symptoms.choices(game) == symptoms.SYMPTOMS)
+    check("the gender of the characters only where the words change", symptoms.choices(game) == symptoms.SYMPTOMS)
     german = os.path.join(base, "german.json")
     scan.save_json(german, dict(checks._read_profile(path), target_language="de"))
     real, automatic.find_profile = automatic.find_profile, lambda _folder: german

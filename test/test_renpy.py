@@ -81,8 +81,9 @@ _CLASSES = {
         "If": "entries", "Jump": "target expression", "Pass": "", "Python": "code hide store", "Define":
         "varname code store operator index", "Translate": "identifier language block", "EndTranslate": "",
         "TranslateSay": "who what identifier language alternate", "TranslateString": "language old new newloc",
-        "TranslateBlock": "block language", "Screen": "screen", "Style": "style_name parent properties clear take",
-        "Scene": "imspec layer atl", "UserStatement": "line block parsed", "ParameterInfo":
+        "TranslateBlock": "block language", "Screen": "screen", "Default": "varname code store",
+        "Style": "style_name parent properties clear take", "Scene": "imspec layer atl",
+        "UserStatement": "line block parsed", "ParameterInfo":
         "parameters positional extrapos extrakw"},
     "renpy.parameter": {"Signature": "parameters", "Parameter": "name kind default"},
     "renpy.sl2.slast": {"SLScreen": "keyword children tag modal", "SLDisplayable":
@@ -558,6 +559,39 @@ def main(base):
                   found.dialogues, found.titles, found.variable, found.unread)
         check("texts read from a game with %s: dialogues, menus, screens, marked texts and the engine's own menus; not "
               "the code, the names of the files, the title, the variables alone" % kind, ok)
+        said = [t for t, name in found.said if name == "Eileen"]
+        check("who speaks (%s): the character's name, also after 'extend'; nobody for the narrator (%r)" % (kind, said),
+              len(said) == len(found.said) == 5 and set(said) == {
+                  HELLO, COST.replace("%%", "%"), " Or not.", *DIALOGUES[7:]} and set(said) <= set(found.sources()))
+    cases = (  # a script, and the names of who says "Hi."
+        ('define e = Character("Eileen", color="#fff")', "e", "Eileen"),
+        ("define e = Character(None, kind=nvl)", "e", None), ("define e = Character(kind=adv, name=None)", "e", None),
+        ('$ e = Character(name="Eileen")', "e", "Eileen"), ('"Hi."', "", None), ("", "narrator", None),
+        ('default who = "???"\ndefine t = DynamicCharacter("who")\nlabel met:\n    $ who = "Tom"', "t", "Tom"),
+        ("define t = Character(who)", "t", "t"), ('define t = Character("who", dynamic=True)\n$ who = _("Tom")', "t",
+                                                  "Tom"),
+        ('define e = Character("Eileen")\ndefine t = Character(kind=e, what_italic=True)', "t", "Eileen"),
+        ("define e = Character(None, kind=nvl)\ndefine t = Character(kind=e)", "t", None),
+        ('define t = Character(what_prefix=")", color=c("#fff", name="x"), name=_("Tom"))', "t", "Tom"),
+        ("define a = Character(kind=b)\ndefine b = Character(kind=a)", "a", "a"),
+        ("", '"A voice"', "A voice"), ('define ch.e = Character(_("Eileen"))', "ch.e", "Eileen"), ("", "m", "m"))
+    wrong = []
+    for n, (script, who, expected) in enumerate(cases):
+        folder = game(os.path.join(base, "Who %d" % n), "rpy", script="%s\nlabel start:\n    %s \"Hi.\"\n" % (
+            script, who))
+        said = dict(renpy.read_texts(renpy.Game(folder), "it").said)
+        if said.get("Hi.") != expected:
+            wrong.append((script, who, said))
+    check("the names of the characters, however they are defined (wrong: %s)" % wrong, not wrong)
+    texts = renpy.Texts()
+    with Engine() as k:
+        def assigned(kind, name, source):
+            return kind(store="store", varname=name, code=_PyCode(_PyExpr(source), "eval"))
+        renpy.read_compiled(rpyc([
+            assigned(k.ast.Default, "who", '"Tom"'), assigned(k.ast.Default, "e", 'Character("Eileen")'),
+            assigned(k.ast.Define, "t", 'DynamicCharacter("who")')]), texts)
+    named = [renpy.speaker_name(n, texts.characters, texts.strings) for n in ("t", "e")]
+    check("...also with 'default', in a compiled script (%r)" % named, named == ["Tom", "Eileen"])
     check("the text to translate is the one the original language shows (translate None strings)", (
         read["rpa"].entries["Are you sure you want to quit?"][0][0] == "Do you really want to leave the train?"
         and read["rpa"].entries["{#weekday}Monday"][0][0] == "luned\u00ec"))

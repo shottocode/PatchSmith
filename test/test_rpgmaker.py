@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_unity  # noqa: E402
 from patchsmith import (adapter_rpgmaker as rpg, auto as automatic, checks, corrections,  # noqa: E402
-                        outcome as outcomes, project, scan, system as computer)
+                        outcome as outcomes, project, scan, speakers, system as computer)
 from patchsmith.backend import Local, create_backend  # noqa: E402
 
 OUTCOMES = []
@@ -322,6 +322,15 @@ def one_file(base, name, data, settings=None):
 
 def test_file(base):
     ruler = rpg.Ruler(rpg.default_settings())
+    says = ("\\n<Eileen>I'm tired.", "\\C[2]\\nc<\\c[3]Old man\\c[0]>Good night.", "\\n[1] is here.", "Nobody speaks.",
+            "\\nr<\\n[1]>I'm Reid.")
+    f = one_file(base, "Map009.json", map_file("", [None, event(1, "E", [c for t in says for c in message(t)] + END)]))
+    said = speakers.collect(f.said(), {1: "Reid"})
+    check("MV: who speaks, in the codes of the plugins with the name (%r)" % said, sorted(said.values()) == [
+        ["Eileen"], ["Old man"], ["Reid"]] and all(t.split(">")[-1] in ("I'm tired.", "Good night.", "I'm Reid.")
+                                                   for t in said))
+    f = one_file(base, "Map009.json", map_file("", []), {"actors": {"1": "Reid", "None": "Mary", "2.0": "Ann"}})
+    check("the actors with a strange number are left out (%r)" % f.actors(), f.actors() == {1: "Reid"})
     f = one_file(base, "Items.json", records([None, item(1, "Potion", "Restores a little health to one ally.")]))
     pos = (1, "description")
     check("description: two rows at most, otherwise it is not written",
@@ -670,9 +679,9 @@ def test_mz(base):
           and settings["font"] == "fonts/main-font.woff" and settings["font_size"] == 26)
     d = {p: b for p, _a, b in changed(folder, original, "data/Map001.json")}
     commands = data_of(folder, "data/Map001.json")["events"][1]["pages"][0]["list"]
-    speakers = [c["parameters"][4] for c in commands if c["code"] == 101]
+    boxes = [c["parameters"][4] for c in commands if c["code"] == 101]
     check("MZ: speaker's name translated, not a code nor an actor's name (%s); plugin command and its text stay"
-          % speakers, speakers == ["[it] Village Elder", "\\N[1]", "Reid"]
+          % boxes, boxes == ["[it] Village Elder", "\\N[1]", "Reid"]
           and [c for c in commands if c["code"] in (357, 657)]
           == [c for c in data_of(original, "data/Map001.json")["events"][1]["pages"][0]["list"]
               if c["code"] in (357, 657)])
@@ -685,6 +694,16 @@ def test_mz(base):
           "\"Holy Water\"" in items and "[it] Caf\\u00e9 Latte" in items and items.isascii()
           and json.dumps(troops, indent=2) == read(folder, "data/Troops.json").decode("utf-8") and texts
           and read(folder, "data/CommonEvents.json").startswith(b"\xef\xbb\xbf["))
+    with open(path, encoding="utf-8") as f:
+        profile = json.load(f)
+    file = speakers.path(profile, True)
+    said = speakers.read(file)[1]
+    check("MZ: who says each sentence, with the actors' names (%r)" % said, said == {
+        "Our village needs a hero like you, my friend. Will you help us?": ["Village Elder"],
+        "\\FS[20]I am ready.": ["Reid"], "Reid is here.": ["Reid"]})
+    os.remove(file)
+    project.Project(path, log.append, test=True).read_speakers()
+    check("...also read again without translating", speakers.read(file)[1] == said)
     automatic.restore(folder, log.append, outcome={})
     check("MZ: Restore originals identical", fingerprints(folder) == before)
 

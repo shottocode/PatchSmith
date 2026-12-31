@@ -228,7 +228,8 @@ class Analysis:
         # before 2022, and later on request, the engine deletes the spaces in the values of the tags (not the tabs)
         keeps = b"KeepSpaceInParameterValue" in parser and options.get("KeepSpaceInParameterValue") != "1"
         self.settings = {"quotes": b"start_quot" in parser or not parser, "tabs": not keeps, "names": [], "kept": [],
-                         "macros": {}}
+                         # shown: {name in the scripts: the one the player reads}; speakers: {macro: who speaks after}
+                         "macros": {}, "shown": {}, "speakers": {}}
         self.cuts = options.get("WordBreak") == "false" or options.get("defaultChEffect", "none") not in (
             "none", "fadeIn", "")
         lang = os.path.join(root, "data", "others", "lang")  # (version 6: translations made by the authors)
@@ -284,17 +285,25 @@ class Analysis:
                 if e.name == "chara_new" and "name" in e.params and \
                         e.params["name"].value not in self.settings["names"]:
                     self.settings["names"].append(e.params["name"].value)
+                if e.name == "chara_new" and {"name", "jname"} <= set(e.params):
+                    self.settings["shown"][e.params["name"].value] = e.params["jname"].value
 
     def _macros(self, elements):
         """The macros of the game whose parameters end up in a text shown to the player, and only there."""
         macros, current, added = self.settings["macros"], None, False
+        speakers, depth = {}, 0  # depth: how many [if] it is in, where who speaks is known only while playing
         shown, other = {}, {}
         for e in elements:
             if e.kind == "tag" and e.name == "macro":
-                current = e.params["name"].value if "name" in e.params else None
+                current, depth = e.params["name"].value if "name" in e.params else None, 0
             elif e.kind == "tag" and e.name == "endmacro":
                 current = None
-            elif current and e.kind == "tag":
+            elif current and e.kind in ("speaker", "tag"):
+                who = _sets_speaker(e, self.settings["speakers"])
+                depth += (e.name == "if") - (e.name == "endif")
+                if who is not None:
+                    speakers[current] = "" if (depth or "cond" in e.params) and speakers.get(current) != who else who
+            if current and e.kind == "tag" and e.name != "macro":
                 if "*" in e.params:  # it receives all the parameters of the macro
                     shown.setdefault(current, set()).update(
                         k for k in shown_parameters(e.name, macros) if k not in e.params)
@@ -313,6 +322,9 @@ class Analysis:
                 used = {a or b for a, b in _USED.findall(e.text)}
                 other.setdefault(current, set()).update(used)
                 self._in_scripts.setdefault(current, set()).update(used)
+        for macro, who in speakers.items():
+            if self.settings["speakers"].get(macro) != who:
+                self.settings["speakers"][macro], added = who, True
         for macro, names in shown.items():
             names = sorted(names - other.get(macro, set()) - set(macros.get(macro, ())))
             if names and macro not in TEXTS:
@@ -335,6 +347,26 @@ def lacking(root, letters):
                     found[name.split("/")[-1]] = missing
                 break
     return found
+
+
+def _sets_speaker(e, macros):
+    """The name in the scripts that an element gives to who speaks ("" for nobody); None if it says nothing about it.
+    macros: those of the game that do it, with the name (see Analysis)."""
+    if e.kind == "speaker":
+        return e.text
+    if e.kind == "label":
+        return ""
+    if e.kind != "tag":
+        return None
+    if e.name in ("macro", "endmacro"):
+        return ""
+    if e.name == "chara_ptext":  # (what the engine does with #Eileen)
+        return e.params["name"].value if "name" in e.params else ""
+    name = macros.get(e.name)
+    received = _ARGUMENT.match(name or "")
+    if not received:
+        return name
+    return e.params[received.group(1)].value if received.group(1) in e.params else ""
 
 
 def shown_parameters(tag, macros):
@@ -362,6 +394,38 @@ class TyranoFile:
     def texts(self):
         """[(position, text)]; {1}, {2}... are the tags inside a sentence."""
         return [(pos, u["text"]) for pos, u in self._units.items()]
+
+    def said(self):
+        """[(text, name)] of the sentences after the name of who speaks (#Eileen; see speakers.py)."""
+        shown = {e.params["name"].value: e.params["jname"].value for e in self._elements
+                 if e.kind == "tag" and e.name == "chara_new" and {"name", "jname"} <= set(e.params)}
+        shown = dict(self.settings.get("shown") or {}, **shown)
+        at = {u["at"][0]: u["text"] for (kind, _), u in self._units.items() if kind == "line"}
+        output, speaker = [], None
+        choices = []  # for each [if] it is in: who spoke before, and who may speak after it
+        for i, e in enumerate(self._elements):
+            who = _sets_speaker(e, self.settings.get("speakers") or {})
+            if who is not None:  # (a value known only while playing: nobody)
+                before, speaker = speaker, None if who[:1] in ("&", "%") else shown.get(who, who)
+                speaker = None if "cond" in e.params and before != speaker else speaker
+            elif e.kind == "tag" and e.name == "if":
+                choices.append((speaker, [speaker]))
+            elif e.kind == "tag" and e.name in ("elsif", "else", "endif") and choices:
+                before, ends = choices[-1]
+                ends.append(speaker)
+                speaker = before
+                if e.name == "else":
+                    del ends[0]  # (one of the parts is always played)
+                elif e.name == "endif":
+                    choices.pop()
+                    speaker = ends[0] if len(set(ends)) == 1 else None
+            if i in at and speaker:
+                output.append((at[i], speaker))
+        return output
+
+    @staticmethod
+    def actors():
+        return {}
 
     @staticmethod
     def key_of(pos):

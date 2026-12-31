@@ -6,6 +6,7 @@ Usage: python -I test/test_main_character.py <empty_temp_folder>
 - the local translator: the sentence asked again in the two ways, with the glossary; in doubt the normal translation;
 - in a game: only the sentences said to someone, with the translators that accept instructions; when the choice changes
   only their machine translations are redone, once; those fixed by hand never; without a choice nothing changes;
+- the same for who speaks, in the games that write their name (speakers.py): who they are is chosen for each name;
 - these translations stay out of the memory shared by the games; the choice follows the game copied elsewhere.
 No network, no Ollama, no real game.
 """
@@ -18,9 +19,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_local import FakeServer  # noqa: E402
 from patchsmith import (auto as automatic, backend, corrections, glossary, main_character, project,  # noqa: E402
-                        shared_file)
-from patchsmith.main_character import MAN, WOMAN, addressed, swap  # noqa: E402
+                        shared_file, speakers)
+from patchsmith.main_character import MAN, WOMAN, addressed, can_be_called, swap, swap_called  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
+from patchsmith.text import protect  # noqa: E402
 
 OUTCOMES = []
 
@@ -53,6 +55,13 @@ SENTENCES = {
     "You have a key": ("Hai una chiave", "Hai una chiave", "Hai una chiave"),
     "Options": ("Opzioni", "Opzioni", "Opzioni"),
 }
+SAID = {  # said by someone of the game
+    "I'm tired": ("Sono stanco", "Sono stanca", "Sono stanco"),
+    "I saw you, you look tired": ("Ti ho visto, sembri stanco", "Ti ho vista, sembri stanca",
+                                  "Ti ho visto, sembri stanco"),
+    "I am ready": ("Sono pronto", "Sono pronta", "Sono pronto"),
+    "The king is asleep, let him rest": ("Il re dorme, lascialo riposare",) * 3,
+}
 
 
 class Translator(backend.Backend):
@@ -66,9 +75,21 @@ class Translator(backend.Backend):
         output = []
         for i, line in enumerate(lines):
             who = (contexts[i] or {}).get("listener") if contexts else None
-            self.asked.append((line, who))
-            output.append(SENTENCES[line][{None: 0, WOMAN: 1, MAN: 2}[who]])
+            speaker = (contexts[i] or {}).get("speaker") if contexts else None
+            self.asked.append((line, (who, speaker) if speaker else who))
+            output.append(SENTENCES[line][{None: 0, WOMAN: 1, MAN: 2}[speaker or who]])
         return output
+
+
+class Fixed(Translator):
+    """Whole texts, with their lines and codes."""
+
+    def __init__(self, said):
+        super().__init__()
+        self.said = {protect(a)[0]: b for t, v in said.items() for a, b in zip(t.split("\n"), v.split("\n"))}
+
+    def translate_lines(self, lines, origin, dest_lang, contexts=None):
+        return [self.said[x].replace("{1}", "[[1]]").replace("{0}", "[[0]]") for x in lines]
 
 
 def test_words():
@@ -104,16 +125,106 @@ def test_words():
         ("Jesteś gotowy?", "Jesteś gotowa?", "Jesteś gotowy?", "Jesteś gotowa?"),
         ("Bentornato, eroe!", "Ben ritrovata!", "Ben ritrovato!", "Ben ritrovata!"),  # (said in another way)
         ("Sei stanco", "", "Sei stanco", "Sei stanco"),
-        # other words too: the whole sentence, never "la tasto giusta"
+        # other words too: they go with the one that changes, never "la tasto giusta"
         ("Hai il tasto giusto.", "Hai la chiave giusta.", "Hai il tasto giusto.", "Hai la chiave giusta."),
         ("Il tasto è giusto.", "La chiave è giusta.", "Il tasto è giusto.", "La chiave è giusta."),
         ("Zostałeś zaproszony?", "Byłaś zaproszona?", "Zostałeś zaproszony?", "Byłaś zaproszona?"),
         ("T'as l'air inquiet.", "T\u2019as l\u2019air inquiète.", "T'as l'air inquiet.", "T'as l'air inquiète."),
+        # the rest of the text stays as it was, also when the two answers say it in another way
+        ("Sei proprio il tipo giusto! Penso sia ora di cacciare quei Xer.",
+         "Sei proprio la donna giusta! Penso che sia ora di cacciare quei bastardi.",
+         "Sei proprio il tipo giusto! Penso che sia ora di cacciare quei Xer.",
+         "Sei proprio la donna giusta! Penso sia ora di cacciare quei Xer."),
+        ("Sei stanco e quei Xer lo sanno.", "Sei stanca e quei bastardi lo sanno.", "Sei stanco e quei Xer lo sanno.",
+         "Sei stanca e quei Xer lo sanno."),
+        ("Eccoti! Bentornato, eroe! Quei Xer sono qui.", "Eccoti! Ben ritrovata! Quei bastardi sono qui.",
+         "Eccoti! Ben ritrovato! Quei Xer sono qui.", "Eccoti! Ben ritrovata! Quei Xer sono qui."),
+        ("La ragazza con cui hai cresciuto.", "La ragazza con cui sei cresciuta.", "La ragazza con cui sei cresciuto.",
+         "La ragazza con cui sei cresciuta."),
+        ("Hai cresciuto qui.", "Sei cresciuta qui.", "Sei cresciuto qui.", "Sei cresciuta qui."),
+        ("Conta che sei arrivato qui.", "Conta che sei arrivata fin qui.", "Conta che sei arrivato qui.",
+         "Conta che sei arrivata qui."),
+        ("Sono sposato, sai.", "Sono sposata, lo sai.", "Sono sposato, sai.", "Sono sposata, sai."),
+        # the words for a person, not next to the others that change
+        ("L'uomo che sei diventato.", "La donna che sei diventata.", "L'uomo che sei diventato.",
+         "La donna che sei diventata."),
+        ("Widzę, że Pan jest zmęczony.", "Widzę, że Pani jest zmęczona.", "Widzę, że Pan jest zmęczony.",
+         "Widzę, że Pani jest zmęczona."),
+        ("Monsieur, vous êtes prêt ?", "Madame, vous êtes prête ?", "Monsieur, vous êtes prêt ?",
+         "Madame, vous êtes prête ?"),
+        ("אתה באמת טוב בזה", "את באמת טובה בזה", "אתה באמת טוב בזה", "את באמת טובה בזה"),
+        # the same word, said of someone else
+        ("Bonjour, monsieur Dupont vous attend.", "Bonjour madame, monsieur Dupont vous attend.",
+         "Bonjour monsieur, monsieur Dupont vous attend.", "Bonjour madame, monsieur Dupont vous attend."),
+        ("Il gatto è stanco, lo vedi?", "Il gatto è stanco e sei stanca, lo vedi?",
+         "Il gatto è stanco e sei stanco, lo vedi?", "Il gatto è stanco e sei stanca, lo vedi?"),
+        ("Sono sposato, sai.", "Sono sposata, sai.", "Sono sposato, lo sai.", "Sono sposata, sai."),
     ]
     wrong = [(p, swap(p, w, m, WOMAN)) for p, w, m, expected in cases if swap(p, w, m, WOMAN) != expected]
     check("the words for a woman in the normal translation, the rest as it was (wrong: %s)" % wrong, not wrong)
+    cases = [  # with a name in front: normal, for a woman, for a man -> only the words that change
+        ("Ti va di scoprirlo da solo?", "Maria, ti va di scoprirlo da sola?", "Marco, ti va di scoprirlo da solo?",
+         "Ti va di scoprirlo da sola?"),
+        ("Se sei pigro sarai schiavo.", "Maria, se sei pigra sarai schiava.", "Marco, se sei pigro sarai schiavo.",
+         "Se sei pigra sarai schiava."),
+        ("Pronto?", "Maria, pronta?", "Marco, pronto?", "Pronta?"),
+        ("Sei il re.", "Maria, sei la re.", "Marco, sei il re.", "Sei il re."),
+        ("Questo D-Tech ti serve.", "Maria, questa D-Tech ti serve.", "Marco, questo D-Tech ti serve.",
+         "Questo D-Tech ti serve."),
+        ("Eccoti, eroe!", "Maria, ben ritrovata!", "Marco, ben ritrovato!", "Eccoti, eroe!"),  # (never whole)
+        ("Hai il tasto giusto.", "Maria, hai la chiave giusta.", "Marco, hai il tasto giusto.", "Hai il tasto giusto."),
+        ("Sei solo.", "Sei sola, Maria.", "Sei solo, Marco.", "Sei solo."),  # (the name is not where it was)
+        ("Sei solo.", "", "Marco, sei solo.", "Sei solo."),
+        ("Ты готов?", "Мария, ты готова?", "Марко, ты готов?", "Ты готова?"),
+    ]
+    wrong = [(p, swap_called(p, w, m, WOMAN)) for p, w, m, expected in cases if swap_called(p, w, m, WOMAN) != expected]
+    check("asked with a name in front (wrong: %s)" % wrong, not wrong)
+    check("which sentences: in English, only about who is spoken to", can_be_called("Are you alone?", "en")
+          and not any((can_be_called("I'm glad you came", "en"), can_be_called("You know me", "en"),
+                       can_be_called("¿Estás solo?", "es"))))
     check("and those for a man", swap("Sembri stanca, ragazza.", "Sembri stanco, ragazzo.", "Sembri stanca, ragazza.",
                                       MAN) == "Sembri stanco, ragazzo.")
+    # in Hebrew the "you" for a woman is written like the sign of the object
+    wrong = [(p, swap(p, m, w, MAN)) for p, m, w in (
+        ("ראית את הבית?", "אתה ראית את הבית?", "את ראית את הבית?"),
+        ("אתה כבר רואה את הבית?", "כבר אתה רואה את הבית?", "כבר את רואה את הבית?"),
+        ("Znasz męża pani Kowalskiej?", "Czy pan zna męża pani Kowalskiej?", "Czy pani zna męża pani Kowalskiej?"))
+        if swap(p, m, w, MAN) not in (p, m)]
+    check("the same word with another use stays (wrong: %s)" % wrong, not wrong)
+
+
+def test_who_speaks():
+    names = {"{color=#f00}Eileen{/color}": "Eileen", "\\C[3]Old  man\\C[0]:": "Old man", "\\N[2]": "Reid", "???": "",
+             "\\N[7]": "\\N[7]", " ": "", "<b>Tom</b>": "Tom", "x" * 80: "", "[name]": "[name]", "あかね": "あかね", None: ""}
+    wrong = {n: speakers.clean_name(n, {2: "Reid"}) for n, expected in names.items()
+             if speakers.clean_name(n, {2: "Reid"}) != expected}
+    check("the names as the player reads them (wrong: %r)" % wrong, not wrong)
+    found = speakers.collect([("Hi", "Tom"), ("Hi", "Eileen"), ("Hi", "Tom"), ("Bye", "Tom"), ("...", "???")])
+    check("the sentences of each, who speaks most first", found == {"Hi": ["Tom", "Eileen"], "Bye": ["Tom"]}
+          and speakers.names(found) == [("Tom", 2), ("Eileen", 1)])
+    yes = ("I'm tired", "That's for me, not for you, dear friend", "Thanks for coming here so late tonight",
+           "We are ready to leave this old town", "Tired already.")
+    no = ("The king is asleep in his room", "Are you ready?", "You look tired", "You are tired of all this, admit it")
+    check("which sentences can say something of who speaks", all(main_character.about_speaker(t, "en") for t in yes)
+          and not any(main_character.about_speaker(t, "en") for t in no) and main_character.about_speaker(no[0], "ja"))
+    codes = [main_character.persons(a, b) for a in (None, WOMAN) for b in (None, MAN)]
+    check("how it is noted (%r)" % codes, codes == [None, "/man", "woman", "woman/man"] and [
+        main_character.context(c) for c in codes] == [{}, {"speaker": MAN}, {"listener": WOMAN},
+                                                      {"listener": WOMAN, "speaker": MAN}])
+
+    def asked(*a):
+        return [(who, [[x[0] or x[1] for x in q[:2]] for q in all_of])
+                for who, all_of in main_character.questions(*a)]
+    got = asked("I'm tired", "en", None, WOMAN)
+    check("asked: who speaks of themself (%r)" % got, got == [(WOMAN, [
+        ["a woman speaking about herself", "a man speaking about himself"], ["Maria: %s", "Marco: %s"]])])
+    got = asked("I think you are alone", "en", MAN, WOMAN)
+    check("...and speaks to someone, one at a time (%r)" % got, got == [
+        (WOMAN, [["a woman addressing a man", "a man addressing a man"]]),
+        (MAN, [["a woman addressing a man", "a woman addressing a woman"]])])
+    got = asked("I'm tired", "ja", None, MAN)
+    check("...and for a man once, not with a name in the other languages (%r)" % got, got == [
+        (MAN, [["a man speaking about himself", "a woman speaking about herself"]])])
 
 
 def test_local():
@@ -142,12 +253,37 @@ def test_local():
           ask(answers, {"listener": MAN})[0] == "Sembri stanco" and len(ask(answers, None)[1]) == 1)
     done, prompts = ask(answers, {"listener": WOMAN, "glossary": {"tired": "stanco"}})
     check("the glossary is in all the requests", all("tired translates to stanco" in p for p in prompts))
-    other = [("addressing a woman", "Oggi mi sembri stanca"), ("addressing a man", "Adesso mi sembri stanco"),
+    other = [("addressing a woman", "Oggi mi sembri stremata"), ("addressing a man", "Oggi mi sembri stremato"),
              ("", "Sembri stanco")]
     check("said with other words: whole, unless it is longer than its space",
-          ask(other, {"listener": WOMAN})[0] == "Oggi mi sembri stanca"
+          ask(other, {"listener": WOMAN})[0] == "Oggi mi sembri stremata"
           and ask(other, {"listener": WOMAN, "width": 20})[0] == "Sembri stanco"
           and ask(answers, {"listener": WOMAN, "width": 10})[0] == "Sembri stanca")
+    named = [("addressing", "Sembri stanco"), ("Maria, ", "Maria, sembri stanca"), ("Marco, ", "Marco, sembri stanco"),
+             ("", "Sembri stanco")]
+    done, prompts = ask(named, {"listener": WOMAN})
+    check("nothing changed: asked again with a name in front (%r, %d requests)" % (done, len(prompts)),
+          done == "Sembri stanca" and len(prompts) == 5)
+    check("not for a man, nor if who speaks says something of themself", len(ask(named, {"listener": MAN})[1]) == 3
+          and len(ask(named, {"listener": WOMAN}, text="I think you look tired")[1]) == 3)
+    done, prompts = ask(answers, {"listener": WOMAN, "plain": "Hai l'aria di chi è stanco"})
+    check("the saved translation: only its words change (%r, %d requests)" % (done, len(prompts)),
+          done == "Hai l'aria di chi è stanca" and len(prompts) == 2)
+    called = [("addressing", "Tutto qui"), ("Maria, ", "Maria, sei sola"), ("Marco, ", "Marco, sei solo")]
+    check("for a man too, if the saved translation could be for a woman",
+          ask(called, {"listener": MAN, "plain": "Sei sola"}, text="You are alone")[0] == "Sei solo")
+    check("unless it is wrong, or without a term of the glossary",
+          ask(answers, {"listener": WOMAN, "plain": "Sembri stanco 200"})[0] == "Sembri stanca"
+          and len(ask(answers, {"listener": WOMAN, "plain": "Sembri esausto", "glossary": {"tired": "stanco"}})[1]) > 2)
+    both = [("a woman addressing a man", "Sono stanca, amico"), ("a man addressing a man", "Sono stanco, amico"),
+            ("a woman addressing a woman", "Sono stanca, amica"), ("", "Sono stanco, amico")]
+    done, prompts = ask(both, {"listener": WOMAN, "speaker": WOMAN}, text="I'm tired, my friend, and you know it")
+    check("who speaks and who listens (%r, %d requests)" % (done, len(prompts)), done == "Sono stanca, amica"
+          and len(prompts) == 5)
+    alone = [("about herself", "Ora sono sveglia"), ("about himself", "Ora sono sveglio"), ("", "Sono sveglio")]
+    done, prompts = ask(alone, {"speaker": WOMAN}, text="I'm awake")
+    check("who speaks of themself (%r, %d requests)" % (done, len(prompts)), done == "Sono sveglia"
+          and len(prompts) == 3)
     broken = [("addressing a woman", "Sembri stanca 200"), ("addressing a man", "Sembrava 100"), ("", "Sembri stanco")]
     check("a wrong answer: the normal translation stays", ask(broken, {"listener": WOMAN})[0] == "Sembri stanco")
     slow = [("addressing", ("Sembri stan", "length")), ("", "Sembri stanco")]
@@ -252,10 +388,190 @@ def test_game(base):
     check("on more lines: all of them, with the glossary (%r)" % seen, dict(seen) == {
         "You look": {"listener": WOMAN}, "very tired": {"listener": WOMAN, "glossary": {"tired": "stanco morto"}},
         "The king sleeps": None})
+    seen.clear()
+
+    class Kept(Codes):
+        def translate_lines(self, lines, origin, dest_lang, contexts=None):
+            seen.extend(zip(lines, contexts))
+            return [(c or {}).get("plain") or x.replace("You are", "Tu sei") for x, c in zip(lines, contexts)]
+    path, data = profile_of(base, "kept")
+    said = {"You look tired,\n{0}": "Sembri stanco,\n{0}", "You are {0}, {1}": "{1}, sei {0}"}
+    Project(path, silent).translate_texts(list(said), Fixed(said), "en", "it")
+    main_character.choose(data, WOMAN)
+    Project(path, silent).translate_texts(list(said), Kept(), "en", "it")
+    ready = {t: (c or {}).get("plain") for t, c in seen}
+    check("the saved translation is given line by line, with the same lines and codes (%r)" % ready, ready == {
+        "You look tired,": "Sembri stanco,", "You are [[0]], [[1]]": None})
     with open(main_character.path(data), "w", encoding="utf-8") as f:
         f.write("{damaged")
     check("damaged file: as without a choice", main_character.chosen(data) is None
           and Project(path, silent).to_adapt() == [])
+
+
+def test_speakers(base):
+    """The characters of a game, chosen one by one."""
+    SENTENCES.update(SAID)
+    texts = list(SAID) + ["You look tired"]
+    path, data = profile_of(base, "speakers")
+    said = [(t, "Eileen") for t in SAID] + [("You look tired", "Tom"), ("I am ready", "Tom")]
+
+    def translate():
+        t = Translator()
+        p = Project(path, silent)
+        p.translate_texts(texts, t, "en", "it")
+        return dict(t.asked), Project(path, silent)
+    Project(path, silent).note_speakers(said)
+    file = speakers.path(data)
+    first, p = translate()
+    check("noted who speaks; without a choice nothing changes (%r)" % first, os.path.basename(file) ==
+          "speakers.it.speakers.json" and len(speakers.read(file)[1]) == 5 and not any(first.values())
+          and not p.to_adapt() and not os.path.exists(main_character.path(data)))
+    speakers.save(file, who={"Eileen": WOMAN, "Nobody": "?"})
+    asked, p = translate()
+    check("only her sentences that speak of her, not the one said by two (%r)" % asked, asked == {
+        "I'm tired": (None, WOMAN), "I saw you, you look tired": (None, WOMAN)}
+        and p.memory["I'm tired"] == "Sono stanca" and speakers.read(file)[0] == {"Eileen": WOMAN})
+    check("the time after: nothing to redo", not translate()[0])
+    speakers.save(file, who={"Eileen": WOMAN, "Tom": WOMAN})
+    check("said by two who are both women", translate()[0] == {"I am ready": (None, WOMAN)})
+    main_character.choose(data, MAN)
+    asked = translate()[0]
+    check("with the main character too: who is spoken to, and who speaks (%r)" % asked, asked == {
+        "I saw you, you look tired": (MAN, WOMAN), "You look tired": MAN})
+    speakers.save(file, who={"Eileen": speakers.MAIN})
+    asked, p = translate()
+    check("'The main character' speaks of themself, not to themself (%r)" % asked, asked == {
+        "I'm tired": (None, MAN), "I saw you, you look tired": (None, MAN)} and p.memory["I'm tired"] == "Sono stanco")
+    noted = main_character.read(main_character.path(data))
+    check("the file of the translations made for someone (%r)" % noted, noted["I'm tired"] == "/man"
+          and noted["You look tired"] == MAN)
+    p = Project(path, silent)
+    p.note_speakers(said + [("I am new here", "Eileen")])
+    SENTENCES["I am new here"] = ("Sono nuovo qui", "Sono nuova qui", "Sono nuovo qui")
+    new = Translator()
+    p.translate_texts(["I am new here"], new, "en", "it")
+    check("a sentence added by an update of the game: at once for who says it (%r)" % new.asked, new.asked == [
+        ("I am new here", (None, MAN))])
+    Project(path, silent).note_speakers(said[:1])
+    check("the sentences follow the game, the choices stay", speakers.read(file) == (
+        {"Eileen": speakers.MAIN}, {"I'm tired": ["Eileen"]}))
+    speakers.save(file, who={})
+    main_character.choose(data, None)
+    texts = texts + ["I am new here"]
+    translate()
+    check("choices removed: back to the usual translation", not Project(path, silent).to_adapt()
+          and not main_character.read(main_character.path(data)))
+    with open(file, "w", encoding="utf-8") as f:
+        f.write('{"who": [1], "lines": {"I am ready": "Tom"}}')
+    check("damaged file: as without it", speakers.read(file) == ({}, {}) and not translate()[0])
+    data["target_language"] = "de"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    Project(path, silent).note_speakers(said)
+    noted = os.path.exists(speakers.path(data))
+    speakers.save(speakers.path(data), who={"Eileen": WOMAN}, lines={"I'm tired": ["Eileen"]})
+    check("not in the languages where the words do not change", not noted and not Project(
+        path, silent)._someone_known())
+
+
+class Model(Translator):
+    """The local translator, as far as the project can see: a model, few texts at a time, an answer that can be rejected
+    the first time. With a saved translation it changes only the words, as Local does."""
+    name = "local"
+    max_texts = 1
+
+    def __init__(self, key="1.8b", rejected=()):
+        super().__init__()
+        self.key, self.rejected = key, list(rejected)
+
+    def translate_lines(self, lines, origin, dest_lang, contexts=None):
+        output = super().translate_lines(lines, origin, dest_lang, contexts)
+        for i, line in enumerate(lines):
+            if line in self.rejected:
+                self.rejected.remove(line)
+                output[i] = None
+            elif not (contexts and (contexts[i] or {}).get("plain")):
+                output[i] = output[i].replace("Sono", "Io sono" if self.key == "1.8b" else "Sono")
+            elif output[i] != contexts[i]["plain"]:
+                output[i] = contexts[i]["plain"].replace("stanco", "stanca")
+        return output
+
+
+def test_same_sentence(base):
+    """A sentence for more than one person, or for one who changes."""
+    SENTENCES.update(SAID, **{"The night is long": ("La notte è lunga",) * 3})
+    wrong = []
+    for n, who in enumerate((("Anna", "Bob"), ("Bob", "Anna"), ("Anna", None), (None, "Anna"))):
+        path, data = profile_of(base, "shared%d" % n)
+        texts = ["I'm tired\nI am ready", "I'm tired\nThe night is long", "I'm tired"]
+        said = list(zip(texts, who + who[:1]))
+        Project(path, silent).note_speakers([(t, name) for t, name in said if name])
+        speakers.save(speakers.path(data), who={"Anna": WOMAN, "Bob": MAN})
+        p = Project(path, silent)
+        p.translate_texts(texts, Translator(), "en", "it")
+        wrong += [(name, t, p.memory[t]) for t, name in said
+                  if ("stanca" in p.memory[t]) != (name == "Anna")] + p.to_adapt()
+    check("a line said by two characters: for each of them (wrong: %r)" % wrong, not wrong)
+
+    path, data = profile_of(base, "rejected")
+    Project(path, silent).note_speakers([("I'm tired", "Anna")])
+    speakers.save(speakers.path(data), who={"Anna": WOMAN})
+    main_character.choose(data, WOMAN)
+    p, model = Project(path, silent), Model(rejected=["I'm tired", "You look tired"])
+    p.translate_texts(["I'm tired", "You look tired", "The night is long", "Options"], model, "en", "it")
+    check("an answer that is rejected: asked again for the same person (%r)" % model.asked, [
+        w for t, w in model.asked if t == "I'm tired"] == [(None, WOMAN)] * 2 and [
+        w for t, w in model.asked if t == "You look tired"] == [WOMAN] * 2 and p.memory["You look tired"] ==
+        "Sembri stanca" and len(p.memory) == 4)
+
+    # made for a woman who listens, then for who says it only
+    path, data = profile_of(base, "no longer")
+    text = "I saw you, you look tired"
+    Project(path, silent).note_speakers([(text, "Eileen")])
+    main_character.choose(data, WOMAN)
+    Project(path, silent).translate_texts([text], Model(), "en", "it")
+    before = Project(path, silent).memory[text]
+    speakers.save(speakers.path(data), who={"Eileen": speakers.MAIN})
+    main_character.choose(data, MAN)
+    p = Project(path, silent)
+    p.translate_texts([text], Model(), "en", "it")
+    check("made for someone who does not listen any more: from scratch (%r, %r)" % (before, p.memory[text]),
+          "vista" in before and p.memory[text] == "Ti ho visto, sembri stanco" and not p.to_adapt())
+
+
+TIRED = "I'm tired, let me sleep now"  # (long enough not to be shared among the games)
+
+
+def test_other_model(base):
+    """The Fast model's translations, and what the user asks to redo with the other one."""
+    SENTENCES[TIRED] = SENTENCES["I'm tired"]
+    def ready(name):
+        path, data = profile_of(base, name)
+        Project(path, silent).translate_texts([TIRED], Model(), "en", "it")
+        Project(path, silent).note_speakers([(TIRED, "Anna")])
+        speakers.save(speakers.path(data), who={"Anna": WOMAN})
+        return path
+    path = ready("words")
+    p = Project(path, silent)
+    p.translate_texts([TIRED], Model("7b"), "en", "it")
+    check("only the words: the rest is still the Fast model's, and it is still in its list (%r)" % p.memory,
+          p.memory[TIRED] == "Io sono stanca" and Project(path, silent).fast_texts() == [TIRED])
+    for name, texts, options in (("fast", None, {"for_fast": True}), ("all", None, {}), ("one", [TIRED], {})):
+        path = ready(name)
+        corrections.retranslate(path, texts, Model("7b"), silent, **options)
+        p = Project(path, silent)
+        check("asked to redo (%s): really translated by the other model (%r)" % (name, p.memory), p.memory[
+            TIRED] == "Sono stanca" and not p.fast_texts() and not p.to_adapt())
+    # a term that the saved translation does not use: the whole sentence is made again
+    path = ready("term")
+    glossary.save(glossary.path(automatic._read_profile(path)), {"sleep": "dormire"}, {})
+    corrections.retranslate(path, None, Model("7b"), silent, for_glossary=True)
+    p = Project(path, silent)
+    check("redone for a term too: by the other model, and noted (%r)" % p.memory, p.memory[TIRED] == "Sono stanca"
+          and not p.fast_texts())
+    path = ready("glossary")
+    corrections.retranslate(path, None, Model("7b"), silent, for_glossary=True)
+    check("redone for the choice: only the words", Project(path, silent).memory[TIRED] == "Io sono stanca")
 
 
 def main(base):
@@ -266,8 +582,12 @@ def main(base):
     project.PROJECT_FOLDER = project.DATA_ROOT = os.path.join(base, "patchsmith")  # never the user's data
     os.makedirs(os.path.join(project.PROJECT_FOLDER, "memory"))
     test_words()
+    test_who_speaks()
     test_local()
     test_game(base)
+    test_speakers(base)
+    test_same_sentence(base)
+    test_other_model(base)
     passed = sum(e for _, e in OUTCOMES)
     print("\nRESULT: %d/%d checks passed" % (passed, len(OUTCOMES)))
     return 0 if passed == len(OUTCOMES) else 1

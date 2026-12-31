@@ -30,7 +30,7 @@ BACKUP_SUFFIX = ".patchsmith-originale"  # must match project.BACKUP_SUFFIX
 
 SCRIPT_NAME = "patchsmith-traduzione.js"
 TAG = '<script src="%s" data-patchsmith="1"></script>' % SCRIPT_NAME
-EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__"}
+EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", "__macosx"}
 MAX_SIZE = 10 * 1024 * 1024
 MAX_BUNDLE = 300 * 1024 * 1024  # read only to take out the pictures and the sounds written inside
 MAX_REGEX = 400  # beyond this length a "regex" is almost certainly a misread division

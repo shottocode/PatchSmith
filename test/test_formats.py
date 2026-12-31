@@ -614,6 +614,10 @@ def test_web(base):
     texts = adapter_webui.extract_texts(web)
     check("test/web/index-inline.html: the PLAY and OK buttons are in the dictionary (with the other texts)",
               "PLAY" in texts and "OK" in texts and "Quit Game" in texts and "Delete" in texts)
+    os.makedirs(os.path.join(web, "__MACOSX"))
+    write_bytes(os.path.join(web, "__MACOSX", "._index.html"), b"\0\5\x16\7<button>Added by a Mac</button>")
+    check("what a Mac adds to its zips is not a page", [os.path.basename(p) for p in adapter_webui.web_files(web)] == [
+        "index.html"] and not any("__MACOSX" in p for p in scan._game_files(web)))
     code = ('function m(){var b=document.getElementById("b");b.textContent="QUIT";ctx.fillText("GO",1,2);'
               'var x={label:"Back",id:"left"};var k="left";el.className="NONE";'
               'this.add.text(1,2,"MENU",{fontFamily:"Arial",align:"center"});b.innerText="ok";'

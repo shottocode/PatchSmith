@@ -7,6 +7,7 @@ from . import (adapter_csv, adapter_gamemaker, adapter_gettext, adapter_ink, ada
 from .text import is_readable_text
 
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader",
+                    "__macosx",  # what a Mac adds to its zips: "._index.html" is not a page
                     # Steam emulators: not part of the game, PatchSmith does not touch them
                     # (e.g. steam_settings/achievements.json)
                     "steam_settings", "steamsettings", "smartsteamemu", "steamemu", "ali213"}

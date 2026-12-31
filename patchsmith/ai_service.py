@@ -86,6 +86,7 @@ NOTE_WORDS = {
     "width": "little space: at most %d characters",
     "do_not_use": "the game's font cannot draw these characters, do not use them: %s",
     "listener": "said to the main character, who is a %s: use the words for a %s",
+    "speaker": "said by a %s: use the words for a %s when they speak of themself",
     "retry": "a previous translation was wrong: %s",
 }
 # what to say at the second attempt, for each reason of translation_problems and of _problems
@@ -601,7 +602,8 @@ class AIService(Backend):
             context = contexts[i] if i < len(contexts) else None
             pieces = _split_long(text, self.LONG_LINE) if len(text) > self.LONG_LINE else [text]
             if len(pieces) > 1:  # the key and the official translations are of the whole text
-                context = {k: v for k, v in (context or {}).items() if k in ("glossary", "do_not_use", "listener")}
+                context = {k: v for k, v in (context or {}).items() if k in (
+                    "glossary", "do_not_use", "listener", "speaker")}
             jobs += [_Line(i, p, context) for p in pieces]
         for job in jobs:
             if job.text in self._given_up:
@@ -727,8 +729,9 @@ class AIService(Backend):
         do_not_use = "".join(x for x in dict.fromkeys(c.get("do_not_use") or "") if not x.isspace())
         if do_not_use:
             parts.append(NOTE_WORDS["do_not_use"] % " ".join(do_not_use))
-        if c.get("listener"):
-            parts.append(NOTE_WORDS["listener"] % ((c["listener"],) * 2))
+        for who in ("listener", "speaker"):
+            if c.get(who):
+                parts.append(NOTE_WORDS[who] % ((c[who],) * 2))
         if retry and job.problems:
             parts.append(NOTE_WORDS["retry"] % ", ".join(dict.fromkeys(
                 ADVICE_WORDS.get(p) or _IN_TARGET_WORDS % target for p in job.problems)))

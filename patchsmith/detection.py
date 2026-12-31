@@ -333,7 +333,7 @@ def _game_pages(items, pages):
 def _web_framework(folder, items):
     """Recognizes the web frameworks in the folders that contain index.html (also inside .asar)."""
     found = {}
-    roots = [p for p in items if p.lower().endswith("index.html") and "node_modules/" not in p]
+    roots = [p for p in items if p.lower().endswith("index.html") and not re.search(r"node_modules/|(?i:__macosx)/", p)]
     for asar in (p for p in items if p.lower().endswith(".asar")):
         for v in archive_entries(os.path.join(folder, asar)):
             if v.lower().endswith("index.html") and "node_modules/" not in v:

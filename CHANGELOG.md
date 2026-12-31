@@ -2,11 +2,27 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.10.0
+
+**Who is speaking?**
+- In Ren'Py, RPG Maker and TyranoScript games, **Glossary…** has a new **Characters** tab with who speaks in the game. Say who is a woman and who is a man, and the sentences they say use the right words: "Sono stanca" instead of "Sono stanco". PatchSmith doesn't guess it from the names.
+- One of them can be the main character: then the choice you made for them also counts for what they say.
+- In a game already translated, only those sentences are redone, and never the ones you corrected. It works with the local translator and the AI services, in the same languages as the choice for the main character.
+
+**The main character**
+- More sentences become feminine if the main character is a woman, also with "da solo" ("da sola") or "sei pigro" ("sei pigra"), which stayed masculine. If you made the choice in 0.9.0, the sentences already redone stay as they are: to redo them, choose them in **Fix translations…**.
+- Only the words for your character change. Before, a sentence could also change other words: in our tests even a name of the game was replaced with another word.
+- In a game already translated, the local translator starts from the translation you have, instead of translating those sentences from scratch: it is faster, and the rest of each sentence stays as you know it.
+
+**Fixes**
+- For a game zipped on a Mac, the hidden files that the Mac adds are no longer taken for pages of the game.
+- When PatchSmith asks Steam's store about a game, it leaves out the version and the system written in the folder's name ("-win32-ia32", "-2.20-pc"), so it finds more games.
+
 ## 0.9.0
 
 **A woman or a man?**
 - In **Glossary…** you can say whether the main character is a woman or a man: the sentences said to them then use the right words, "Sei stanca?" instead of "Sei stanco?". It works with the local translator and the AI services, in Italian, Spanish, French, Portuguese, Romanian, Russian, Ukrainian, Polish, Czech, Greek, Hebrew, Arabic and Hindi.
-- In a game already translated, only those sentences are redone, and never the ones you corrected. The sentences that the main character says ("I'm tired") stay as they are: the game's files don't say who speaks.
+- In a game already translated, only those sentences are redone, and never the ones you corrected. The sentences that the main character says ("I'm tired") stay as they are.
 
 **Something wrong?**
 - The new **Something wrong?** button asks what you see in the game: still in its original language, phrases not translated or wrong, letters missing or shown as squares, a game that closes. PatchSmith looks for the cause, fixes what it can and offers the rest with a button.

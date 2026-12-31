@@ -26,10 +26,10 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
-               interruption, language, legacy, main_character, names as game_names, progress, trial)
+               interruption, language, legacy, main_character, names as game_names, progress, speakers, trial)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
-from .backend import BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
+from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
 from .system import game_open
 from .text import _TOKEN, split_lines, is_readable_text, protect, reassemble_lines, restore_placeholders
 from .text import DETAIL, words_only
@@ -399,6 +399,9 @@ def _groups(texts, texts_limit, max_chars=None):
     return groups
 
 
+SAY_WHO = ("rpgmaker", "tyrano")  # the formats that write who speaks next to the sentences (and Ren'Py, see auto.py)
+
+
 def _core_contexts(split_parts, cores, contexts):
     """The context of each line to translate: that of the text it comes from; of the official translations the
     matching line is given if they have the same number of lines, the whole text if there is only one line, nothing if
@@ -632,10 +635,14 @@ class Project:
         self._problems_file = shared_file.MergingFile(self.problems_path, self._problems)
         self._machine = None  # read when needed (_read_machine)
         self._fast = None  # (_read_fast)
+        # for whom the current lines are translated, the lines already translated for each of them, the texts where only
+        # the words for them can change, and True while the user has the translations made from scratch
+        self._person, self._cores_of, self._only_words, self._from_scratch = None, {}, set(), False
         self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
         self._who = None  # the main character is a woman or a man, if the user said it (_prepare_names reads it too)
+        self._characters, self._lines_of = {}, {}  # the same for who speaks: {name: who they are}, {text: [names]}
         self._said_to = {}  # {text: "woman" or "man"}: the translations made for them (see main_character)
         self._common_words = None
         self._migrate_old_state()
@@ -723,14 +730,20 @@ class Project:
             self._fast_file = shared_file.MergingFile(path, self._fast)
         return self._fast
 
-    def _note_fast(self, texts):
-        """The texts just translated enter the Fast model's list, or leave it if another translator made them."""
+    def _local_model(self):
+        """The model of the local translator in use; None for the other translators."""
         b = getattr(self, "_current_backend", None)
         b = getattr(b, "_backend", b)  # (as in _provenance)
-        model = getattr(b, "key", None) if getattr(b, "name", None) == "local" else None
+        return getattr(b, "key", None) if getattr(b, "name", None) == "local" else None
+
+    def _note_fast(self, texts):
+        """The texts just translated enter the Fast model's list, or leave it if another translator made them. Those
+        where only the words for who speaks or listens changed stay as they were."""
+        model = self._local_model()
         from . import ollama
         fast = self._read_fast()
-        changed = [t for t in texts if t in self._succeeded and (t in fast) != (model in ollama.FAST)]
+        changed = [t for t in texts if t in self._succeeded and t not in self._only_words and
+                   (t in fast) != (model in ollama.FAST)]
         for t in changed:
             if model in ollama.FAST:
                 fast[t] = model
@@ -969,11 +982,14 @@ class Project:
         self._read_character()
 
     def _read_character(self):
-        """The main character of the game, if the user said who they are, and the translations made for them."""
+        """The main character of the game and the others, if the user said who they are, and the translations made for
+        them."""
         self._said_to = main_character.read(main_character.path(self.profile, self.test))
         self._said_file = shared_file.MergingFile(main_character.path(self.profile, self.test), self._said_to)
         who = self._said_to.get(main_character.CHOICE)
-        self._who = who if main_character.has_effect(self.profile.get("target_language")) else None
+        effect = main_character.has_effect(self.profile.get("target_language"))
+        self._who = who if effect else None
+        self._characters, self._lines_of = speakers.read(speakers.path(self.profile, self.test)) if effect else ({}, {})
 
     def _protected(self):
         """The game's codes and names to protect in the texts to translate (text.protect)."""
@@ -990,10 +1006,83 @@ class Project:
         problem = self._problems.get(text) or {}
         return [] if absent and problem.get("glossary") == version and problem.get("value") == v else absent
 
-    def _listener(self, text, orig):
-        """The main character ("woman" or "man") if the user said who they are and the text can be said to them."""
-        who = getattr(self, "_who", None)
-        return who if who and main_character.addressed(text, orig) else None
+    def _someone_known(self):
+        """True if the user said who the main character, or another one, is."""
+        return bool(getattr(self, "_who", None) or getattr(self, "_characters", None))
+
+    def _persons(self, text, orig):
+        """For whom a text is translated (main_character.persons), if the user said who they are: the main character, if
+        the text can be said to them, and who says it. None if nobody."""
+        if not self._someone_known():
+            return None
+        speaker = None
+        if self._characters:  # (said by more than one: only if they are all the same)
+            kinds = {self._characters.get(n) for n in self._lines_of.get(text) or ()}
+            speaker = kinds.pop() if len(kinds) == 1 else None
+        listener = None
+        if self._who and speaker != speakers.MAIN and main_character.addressed(text, orig):
+            listener = self._who
+        speaker = self._who if speaker == speakers.MAIN else speaker
+        if speaker and not main_character.about_speaker(text, orig):
+            speaker = None
+        return main_character.persons(listener, speaker)
+
+    def note_speakers(self, said, actors=None):
+        """Saves who says each sentence of the game, if the words change with it in this language. said: the
+        (text, name) of the readers (see speakers.py)."""
+        if not main_character.has_effect(self.profile.get("target_language")):
+            return
+        lines = self._lines_of = speakers.collect(said, actors)
+        if trial.running():  # (nothing is written)
+            return
+        try:
+            speakers.save(speakers.path(self.profile, self.test), lines=lines)
+        except OSError as e:
+            self.log("  ! Characters of the game not recorded (%s)" % e)
+
+    def says_who(self):
+        """True if the game's engine writes who speaks next to the sentences."""
+        return self.profile.get("engine") == "renpy" or any(
+            entry.get("format") in SAY_WHO for entry in self.profile["file"])
+
+    def read_speakers(self):
+        """Reads the game only to know who speaks (for the "Glossary" window, if it is not known yet)."""
+        if self.profile.get("engine") == "renpy":
+            from . import adapter_renpy
+            self.note_speakers(adapter_renpy.read_texts(adapter_renpy.Game(self.profile["game_folder"]),
+                                                        self.profile["target_language"]).said)
+            return
+        said, actors = [], {}
+        for entry in self.profile["file"]:
+            f, units = self._load(entry, update=False)
+            if units and entry.get("format") in SAY_WHO:
+                said += f.said()
+                actors.update(f.actors())
+        if said:
+            self.note_speakers(said, actors)
+
+    def _ready_for_character(self, split_parts, protected, orig):
+        """{line: {"plain": its saved translation}} of the texts already translated where only the words for who speaks
+        or listens have to change: the rest of the sentence stays as it is. Not if it was made for someone who is no
+        longer known: the words for them would stay."""
+        output, dest = {}, self.profile["target_language"]
+        for t, parts in split_parts.items():
+            if self._from_scratch or self._min_round.get(t) or not self._outside_character(t, orig) or \
+                    set(main_character.context(self._said_to.get(t))) - set(main_character.context(self._person)):
+                continue
+            saved = split_lines(self.memory[t])
+            if len(saved) != len(parts):
+                continue
+            for (_, n, _), (_, v, _) in zip(parts, saved):
+                if n in protected and v:
+                    v, codes = protect(v, self._protected())
+                    # with the same codes, in the same order, and as good as a new one must be
+                    if codes == protected[n][1] and not glossary.missing(self._glossary.found(
+                            protected[n][0]), v) and not translation_problems(protected[n][0], v, dest):
+                        output[n] = {"plain": v}
+            if all(n in output for _, n, _ in parts if n in protected) and self._local_model() in TURN_HY:
+                self._only_words.add(t)
+        return output
 
     def _made_for_someone(self):
         """True if some translations were made for a woman or for a man."""
@@ -1001,26 +1090,26 @@ class Project:
 
     def _outside_character(self, text, orig):
         """True if the saved translation is a machine one, made for a main character that is not the one chosen now."""
-        return (self._who or text in self._said_to) and self.is_machine(text) and \
-            self._listener(text, orig) != self._said_to.get(text)
+        return (self._someone_known() or text in self._said_to) and self.is_machine(text) and \
+            self._persons(text, orig) != self._said_to.get(text)
 
     def _note_character(self, texts, orig, ready=()):
         """After a translation: for whom the texts said to the main character were translated. Those tried in vain are
         noted too, so that they are asked again only if the choice changes. ready: the texts that got their translation
         without the translator (user's glossary, memory shared among the games)."""
-        if not self._who and not self._made_for_someone():
+        if not self._someone_known() and not self._made_for_someone():
             return
         instructions = getattr(getattr(self, "_current_backend", None), "uses_context", False)
         failed = set(self.last_failed)
         for t in texts:
             if t in self._succeeded or t in failed and instructions:
-                who = self._listener(t, orig) if instructions else None
+                who = self._persons(t, orig) if instructions else None
                 if who:
                     self._said_to[t] = who
                 else:
                     self._said_to.pop(t, None)
         for t in ready:
-            who = self._listener(t, orig)
+            who = self._persons(t, orig)
             if who:
                 self._said_to[t] = who
             else:
@@ -1035,8 +1124,8 @@ class Project:
         changes the choice later."""
         before = dict(self._said_to)
         for t in texts:
-            if self._listener(t, orig):
-                self._said_to[t] = self._who
+            if self._persons(t, orig):
+                self._said_to[t] = self._persons(t, orig)
             else:
                 self._said_to.pop(t, None)
         if self._said_to != before:
@@ -1050,7 +1139,7 @@ class Project:
         glossary_texts), for a translator that accepts instructions."""
         from . import shared_translation
         self._prepare_names()
-        if not self._who and not self._made_for_someone():
+        if not self._someone_known() and not self._made_for_someone():
             return []
         received = shared_translation.still_there(self.profile, self.memory, self.test)
         orig = self.source_language()
@@ -1233,10 +1322,13 @@ class Project:
     def translate(self, backend):
         orig = self.profile.get("source_language", language.AUTO)
         dest = self.profile["target_language"]
-        texts, contexts = [], {}
+        texts, contexts, said, actors = [], {}, [], {}
         for entry in self.profile["file"]:
             f, units = self._load(entry, update=not trial.running())
             texts += [t for _, t in units or []]
+            if units and entry.get("format") in SAY_WHO:
+                said += f.said()
+                actors.update(f.actors())
             if units and entry.get("format") in ("rpgmaker", "tyrano"):  # what each text is, except for the dialogues
                 for pos, t in units:
                     if f.key_of(pos):
@@ -1257,6 +1349,8 @@ class Project:
             self.translation_reason = "The game is already in %s: there's nothing to translate." % name
             interruption.check()
             return False if trial.running() else self.apply()
+        if said:
+            self.note_speakers(said, actors)
         present = set(texts)
         old_files = [t for t in self._problems if t not in present]  # texts the game no longer has
         for t in old_files:
@@ -1370,14 +1464,15 @@ class Project:
             self._save_origin()
         return changed
 
-    def retranslate(self, texts, backend, orig, dest, contexts=None, round_=1):
+    def retranslate(self, texts, backend, orig, dest, contexts=None, round_=1, adapt=False):
         """Re-translates the given texts now, as requested with "Fix translations": also those already in the
         translation memory and those fixed by hand (the choice is the user's). If the new translation fails the previous
         one stays. round_: which round the local translator's seeds start from (1 or more = new seeds and slightly
         higher temperatures: the same question would give the same answer; 0 = the questions of the first round, for
-        example with the other model). The new translations become machine translations (.automatiche.json) and the
-        short texts go into the shared translation memory as in a normal translation. Returns (texts with a new
-        translation, texts left as they were)."""
+        example with the other model). adapt: only for what the user chose later (glossary, characters): where the words
+        for who speaks or listens are enough, the rest stays as it is. The new translations become machine translations
+        (.automatiche.json) and the short texts go into the shared translation memory as in a normal translation.
+        Returns (texts with a new translation, texts left as they were)."""
         unique = [t for t in dict.fromkeys(texts) if isinstance(t, str) and _to_translate(t)]
         self._prepare_names(unique)
         self._current_backend = backend
@@ -1390,7 +1485,7 @@ class Project:
         else:
             self._read_machine()
         before = {t: self.memory.get(t) for t in unique}
-        self._min_round = dict.fromkeys(unique, round_) if round_ else {}
+        self._min_round, self._from_scratch = dict.fromkeys(unique, round_) if round_ else {}, not adapt
         contexts = self._with_fixes(unique, contexts)
         self.log("Retranslating %d texts (%d characters)%s" % (len(unique), sum(len(t) for t in unique),
                                                          " with new prompts" if round_ else ""))
@@ -1404,7 +1499,7 @@ class Project:
             self._note_fast(succeeded)
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t) and
-                                                         not self._listener(t, orig)], before)
+                                                         not self._persons(t, orig)], before)
             failed, has_changed = set(self.last_failed), False
             for t in unique:
                 entry = self._problems.get(t)
@@ -1425,7 +1520,7 @@ class Project:
                 self._save_problems()
             self._note_glossary(unique)
             self._note_character(unique, orig)
-            self._min_round = {}
+            self._min_round, self._from_scratch = {}, False
         return new_lines, [t for t in unique if t not in new_lines]
 
     def game_texts(self):
@@ -1497,7 +1592,7 @@ class Project:
                 self._save_problems()
         own |= set(switches)  # (alone, in another game, it can be another word)
         ready = set(switches)
-        own |= {t for t in unique if self._in_glossary(t) or self._listener(t, orig)}
+        own |= {t for t in unique if self._in_glossary(t) or self._persons(t, orig)}
         from . import shared_translation
         # a translation of this game made by someone else, if there is one; the user's glossary comes first
         if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
@@ -1637,7 +1732,7 @@ class Project:
             auto = self._machine.get(t)
             if auto is None or v == auto:  # machine translation, or from before they were recorded: not a fix
                 continue
-            if self._listener(t, orig) or t in self._said_to:  # (in another game it can be another one)
+            if self._persons(t, orig) or t in self._said_to:  # (in another game it can be another one)
                 continue
             if v.strip() == t.strip():  # left as it is (e.g. a name): holds only for this game
                 continue
@@ -1825,7 +1920,8 @@ class Project:
                 c = (contexts or {}).get(t) or {}
                 requests.append({"key": c.get("key"), "references": c.get("references") or {},
                                   "do_not_use": c.get("do_not_use"), "width": max(1, int(long_labels[t])),
-                                  "glossary": self._glossary.found(t), "listener": self._listener(t, orig)})
+                                  "glossary": self._glossary.found(t),
+                                  **main_character.context(self._persons(t, orig))})
             try:
                 responses = backend.translate_lines([protected[t][0] for t in group], orig, dest, contexts=requests)
             except BackendError as e:  # the others are asked next time
@@ -1880,8 +1976,27 @@ class Project:
         self._save_problems()
         self._too_long = {}
 
+    def _by_person(self, texts, orig):
+        """The texts, separated by for whom the translator is asked for them (see _persons): a line said by two
+        characters is asked for each of them."""
+        output = {}
+        for t in texts:
+            output.setdefault(self._asked_for(t, orig), []).append(t)
+        return list(output.values())
+
+    def _asked_for(self, text, orig):
+        """_persons, or None if the translator accepts no instructions."""
+        return self._persons(text, orig) if getattr(
+            getattr(self, "_current_backend", None), "uses_context", False) else None
+
+    def _start_person(self, text, orig):
+        """The next lines are for whom this text is for: they do not use those translated for someone else."""
+        self._person = self._asked_for(text, orig)
+        self._cores_ok = self._cores_of.setdefault(self._person, {})
+
     def _translate_missing(self, missing, backend, orig, dest, contexts=None):
         self._cores_ok, self._steps, self._seen_rejects, self._failure_reasons = {}, 1, {}, {}
+        self._person, self._cores_of, self._only_words = None, {}, set()
         if not missing:
             # (only the saved translations: the translator is started if needed)
             if self._long_labels(contexts, backend):
@@ -1906,8 +2021,10 @@ class Project:
                 self.log("  ! Translation not started: %s" % e)
                 self.translation_outcome, self.translation_reason = "TRANSLATOR_BLOCKED", str(e)
                 return len(missing)
-        groups = _groups(missing, min(TEXTS_PER_GROUP, getattr(backend, "max_texts", TEXTS_PER_GROUP)),
-                         getattr(backend, "max_chars", None))
+        groups = [g for texts in self._by_person(missing, orig) for g in _groups(
+            texts, min(TEXTS_PER_GROUP, getattr(backend, "max_texts", TEXTS_PER_GROUP)),
+            getattr(backend, "max_chars", None))]
+        missing = [t for g in groups for t in g]
         if hasattr(backend, "estimate"):
             from .limiter import NAMES, describe_duration
             requests = backend.requests(missing) if hasattr(backend, "requests") else \
@@ -1943,7 +2060,7 @@ class Project:
                 failed = self._recover(backend, failed, orig, dest, contexts)
             if failed and self.recovery:
                 self._seen_rejects.update(getattr(backend, "rejects", None) or {})
-                self._failure_reasons = self._reasons(failed)
+                self._failure_reasons = self._reasons(failed, orig)
             self._shorten(backend, orig, dest, contexts)  # before closing the local translator
         finally:
             if hasattr(backend, "close"):  # local translator: frees the graphics card and closes the server
@@ -1975,6 +2092,7 @@ class Project:
                 interruption.check()
                 if start and hasattr(backend, "confirm"):  # (asks only if the lines asked twice were too many)
                     backend.confirm(self.profile.get("name"), missing[start:])
+                self._start_person(group[0], orig)
                 failed += self._translate_group(backend, group, orig, dest, contexts)
             except interruption.Interrupted:
                 self.log("  Stopped: the translations done so far are saved (%d in memory) and next time it resumes "
@@ -2024,13 +2142,14 @@ class Project:
         unchanged.update({n: v for n, v in ((n, terms.exact(n)) for n in cores if terms) if v is not None})
         to_ask = [n for n in cores if n not in unchanged]
         extra = {}
-        if (contexts or terms or getattr(self, "_who", None)) and getattr(backend, "uses_context", False):
+        if (contexts or terms or self._someone_known()) and getattr(backend, "uses_context", False):
             extra["contexts"] = _core_contexts(split_parts, to_ask, contexts or {})
             if terms:
                 extra["contexts"] = terms.contexts([protected[n][0] for n in to_ask], extra["contexts"])
-            said = {n: self._who for t, parts in split_parts.items() if self._listener(t, orig) for _, n, _ in parts}
-            extra["contexts"] = [dict(c or {}, listener=said[n]) if n in said else c
-                                 for n, c in zip(to_ask, extra["contexts"])]
+            if self._person:
+                ready = self._ready_for_character(split_parts, protected, orig)
+                extra["contexts"] = [dict(c or {}, **main_character.context(self._person), **ready.get(n, {}))
+                                     for n, c in zip(to_ask, extra["contexts"])]
         rounds = {}
         if getattr(backend, "varying_seeds", False) and getattr(self, "recovery", True):
             already = self._rounds(split_parts)
@@ -2101,28 +2220,29 @@ class Project:
         Returns the texts still without a translation."""
         self.log("  %d texts rejected by the checks: retrying them right away in a different way (separate phrases, "
                  "different parameters)" % len(failed))
-        split_parts = {t: split_lines(t) for t in failed}
-        rounds = self._rounds(split_parts)
-        lines = list(dict.fromkeys(n for t in failed for _, n, _ in split_parts[t]
-                                   if _to_translate(n) and n not in self._cores_ok))
         self._steps = 2
-        stopped = False
-        try:
-            fallback = self._translate_in_pieces(backend, lines, orig, dest, sentences=True,
-                                            rounds={n: rounds.get(n, 0) + 1 for n in lines})
-        except BackendError as e:  # translator stopped or blocked: resumes at the next run
-            self.log("  ! new pass interrupted: %s" % e)
-            self.translation_outcome, self.translation_reason, self.last_error = "TRANSLATOR_BLOCKED", str(e), e
-            fallback, stopped = {}, True
-        except Exception as e:  # noqa: BLE001 - the new rounds are an extra: the translations made are written anyway
-            self.log("  ! new pass failed (%s: %s)" % (type(e).__name__, e))
-            self.last_error = e
+        remaining, stopped = [], False
+        for texts in self._by_person(failed, orig):
+            self._start_person(texts[0], orig)
+            split_parts = {t: split_lines(t) for t in texts}
+            rounds = self._rounds(split_parts)
+            lines = list(dict.fromkeys(n for parts in split_parts.values() for _, n, _ in parts
+                                       if _to_translate(n) and n not in self._cores_ok))
             fallback = {}
-        for n, r in fallback.items():
-            if r:
-                self._cores_ok[n] = capitalize_like(n, r)
-        remaining = self._in_memory(split_parts, {})
-        self._save_memory()
+            try:
+                if not stopped:
+                    fallback = self._translate_in_pieces(backend, lines, orig, dest, sentences=True,
+                                                         rounds={n: rounds.get(n, 0) + 1 for n in lines})
+            except BackendError as e:  # translator stopped or blocked: resumes at the next run
+                self.log("  ! new pass interrupted: %s" % e)
+                self.translation_outcome, self.translation_reason, self.last_error = "TRANSLATOR_BLOCKED", str(e), e
+                stopped = True
+            except Exception as e:  # noqa: BLE001 - the new rounds are an extra: the translations made are written
+                self.log("  ! new pass failed (%s: %s)" % (type(e).__name__, e))
+                self.last_error = e
+            self._cores_ok.update({n: capitalize_like(n, r) for n, r in fallback.items() if r})
+            remaining += self._in_memory(split_parts, {})
+            self._save_memory()
         # no automatic model switch: the one chosen by the user is used (the Quality model instead of the Fast
         # one would take minutes and the graphics card without being asked); the remaining ones can be re-translated
         # with the Quality model from 'Fix translations', if wanted
@@ -2130,12 +2250,13 @@ class Project:
         self.log("  More passes: %d texts translated, %d still untranslated" % (recovered, len(remaining)))
         return remaining
 
-    def _reasons(self, failed):
+    def _reasons(self, failed, orig):
         """{text: why it was left without a translation} for problemi.json, from the rejected proposals of the local
         translator (the checks they did not pass)."""
         output = {}
         for t in failed:
             reasons = []
+            self._start_person(t, orig)
             for _, n, _ in split_lines(t):
                 if not n or not _to_translate(n) or n in self._cores_ok:
                     continue
@@ -2168,9 +2289,10 @@ class Project:
         if rounds and getattr(backend, "varying_seeds", False) and any(piece_round.values()):
             extra["rounds"] = [piece_round[p] for p in unique_pieces]
         terms = getattr(self, "_glossary", None)
-        if (terms or getattr(self, "_who", None)) and getattr(backend, "uses_context", False):
-            extra["contexts"] = [dict(c or {}, listener=self._who) if self._listener(p, orig) else c for p, c in zip(
-                unique_pieces, terms.contexts(unique_pieces) if terms else [None] * len(unique_pieces))]
+        person = main_character.context(self._person)
+        if (terms or person) and getattr(backend, "uses_context", False):
+            extra["contexts"] = [dict(c or {}, **person) or None for c in (
+                terms.contexts(unique_pieces) if terms else [None] * len(unique_pieces))]
         translated_items = dict(zip(unique_pieces, backend.translate_lines(unique_pieces, orig, dest, **extra))) \
             if unique_pieces else {}
         output = {}

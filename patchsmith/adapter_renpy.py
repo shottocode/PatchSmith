@@ -695,19 +695,92 @@ _LANGUAGE_MENU = re.compile(
     r"|\w+\s*\(\s*_preferences\s*,\s*[\"']language[\"']|config\.(?:default_)?language\s*=(?!=)\s*(?!None\b)[A-Za-z_(])")
 
 
+# define e = Character("Eileen", color="#fff"), $ e = DynamicCharacter("player_name"), Character(None, kind=nvl)
+_CHARACTER = re.compile(r"(?<![\w.])([A-Za-z_]\w*(?:\.\w+)*)\s*=\s*(?:\w+\.)*\w*Character\s*\(\s*"
+                        r"(?:name\s*=\s*)?(_*p?\(\s*)?")
+# the characters of the engine, who are nobody
+_NOBODY = {"narrator", "centered", "vcentered", "nvl", "adv", "extend", "nvl_narrator", "name_only", "bubble"}
+
+
+_ASSIGNED = re.compile(r"^[ \t]*(?:\$[ \t]*)?([A-Za-z_]\w*(?:\.\w+)*)[ \t]*=[ \t]*(?:_+\([ \t]*)?(?=[\"'])", re.M)
+
+
+# the pieces of a call to look at, to find an argument by its name
+_CALL = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[(\[{]|[)\]}]|"
+                   r"(?<![\w.])(name|kind)\s*=(?!=)\s*(?:_+p?\(\s*)?", re.S)
+_VARIABLE = re.compile(r"([A-Za-z_]\w*(?:\.\w+)*)\s*[,)]")
+
+
+def _named_arguments(source, pos):
+    """{"name", "kind": where its value is} of the call whose arguments start at pos."""
+    output, depth = {}, 0
+    for m in _CALL.finditer(source, pos):
+        if m.group(1):
+            if not depth:
+                output.setdefault(m.group(1), m.end())
+            depth += m.group().count("(")
+        elif m.group() in "([{":
+            depth += 1
+        elif m.group() in ")]}":
+            depth -= 1
+            if depth < 0:
+                break
+    return output
+
+
+def _character_name(source, m):
+    """The name of a character from its definition (m: _CHARACTER); None if it has none, (variable,) if it is in a
+    variable (DynamicCharacter("eileen_name"), Character(eileen_name)), ("", variable) if it is that of the character
+    it is made from (Character(kind=e)), the character's own if it is not known."""
+    start = m.end()
+    if re.compile(r"[A-Za-z_]\w*\s*=(?!=)").match(source, start):  # (the name is not the first argument)
+        named = _named_arguments(source, start)
+        if "name" not in named:
+            kind = _VARIABLE.match(source, named["kind"]) if "kind" in named else None
+            return ("", kind.group(1)) if kind else None
+        start = named["name"]
+    name, end = _python_strings(source, start)
+    rest = source[_BLANK.match(source, end).end():]
+    if name is not None and rest[:1] in (")", ","):
+        dynamic = "dynamic" in m.group().lower() or re.match(r"[^)]*?\bdynamic\s*=\s*True", rest)
+        return (name.strip(),) if dynamic else name
+    if name is None and re.compile(r"None\b|[)*]").match(source, start):
+        return None
+    variable = _VARIABLE.match(source, start)
+    return (variable.group(1),) if variable else m.group(1)
+
+
+def speaker_name(expression, characters, strings):
+    """The name of who says a line ('e', '"Eileen"', 'e.friend'), or None. characters, strings: those of the whole game
+    (see Texts)."""
+    expression = (expression or "").strip()
+    if not expression or expression in _NOBODY:
+        return None
+    name = literal(expression)
+    name = name if name is not None else characters.get(expression, expression)
+    for _ in range(9):  # made from another character, which can be made from another one
+        if isinstance(name, tuple) and len(name) == 2:
+            name = None if name[1] in _NOBODY else characters.get(name[1])
+    return strings.get(name[0], expression) if isinstance(name, tuple) else name
+
+
 class Texts:
     """What the scripts say, in order: 'events' are ("say", continues the previous one, text), ("menu", captions,
     choices) and ("string", text); 'default' the pairs of "translate None strings"; 'foreign' {language: (dialogues,
     {old: new})} of the translations inside the game (only of the wanted languages); 'fonts' {setting: [files]}; 'start'
-    the translation of the game it starts in, if it says so; 'language_menu' True if the player can change it."""
+    the translation of the game it starts in, if it says so; 'language_menu' True if the player can change it;
+    'speakers' the expression of who says each "say" event (None: nobody), 'characters' {variable: name, None if it is
+    one without a name, a tuple if the name is elsewhere: see _character_name}, 'strings' {variable: its first text}."""
 
     def __init__(self, wanted=lambda name: False, styles=False):
         self.wanted, self.styles = wanted, styles  # styles: the fonts of the translations count too
         self.start, self.language_menu = None, False
         self.events, self.default, self.foreign, self.fonts, self.titles = [], {}, {}, {}, set()
+        self.speakers, self.characters, self.strings = {}, {}, {}  # speakers: {place in 'events': expression}
 
     def say(self, who, what):
         if isinstance(what, str) and what:
+            self.speakers[len(self.events)] = who
             self.events.append(("say", who == "extend", what))
 
     def menu(self, captions, choices):
@@ -721,6 +794,12 @@ class Texts:
         """A piece of Python code: only the marked texts, the fonts and the game's title."""
         for text in marked_strings(source):
             self.string(text)
+        for m in _CHARACTER.finditer(source) if "Character" in source else ():
+            self.characters[m.group(1)] = _character_name(source, m)
+        for m in _ASSIGNED.finditer(source) if "=" in source else ():
+            text = _python_strings(source, m.end())[0]
+            if text and text.strip("? "):  # ("???" until the player meets them)
+                self.strings.setdefault(m.group(1), text)
         if "font" in source:
             for m in _FONT_SET.finditer(source):
                 self.fonts[m.group(1)] = _FONT_FILE.findall(m.group(2))
@@ -851,7 +930,7 @@ def read_compiled(data, texts):
             items = [i for i in items if isinstance(i, (tuple, list)) and len(i) == 3 and isinstance(i[0], str)] \
                 if isinstance(items, list) else []
             texts.menu([i[0] for i in items if i[2] is None], [i[0] for i in items if i[2] is not None])
-        elif kind == "define":
+        elif kind in ("define", "default"):
             f = _fields(o)
             store, code = f.get("store"), f.get("code")
             source = code.state[1] if isinstance(code, _Stub) and isinstance(code.state, tuple) \
@@ -905,7 +984,7 @@ def _say_parts(text):
     if said is not None:
         second, end2 = script_string(text, end)
         if second is not None:  # "Eileen" "Hello": a name written on the spot
-            return "", second, end2
+            return text[:end].strip(), second, end2
         return None, said, end
     m = _SAY.match(text)
     if not m or m.group(1) in _NOT_SAY:
@@ -1048,9 +1127,13 @@ def read_script(text, texts, python=False):
     # names that begin with two underscores belong to one file: the engine changes them while it reads the .rpy, so the
     # text shown is not the one written here
     private = re.compile(r"\b__\w")
-    for e in found.events:
+    for n, e in enumerate(found.events):
         if not any(private.search(t) for t in ([e[-1]] if isinstance(e[-1], str) else e[1] + e[2])):
+            if n in found.speakers:
+                texts.speakers[len(texts.events)] = found.speakers[n]
             texts.events.append(e)
+    texts.characters.update(found.characters)
+    texts.strings.update((k, v) for k, v in found.strings.items() if k not in texts.strings)
     texts.default.update(found.default)
     texts.fonts.update(found.fonts)
     texts.titles |= found.titles
@@ -1147,6 +1230,7 @@ class Found:
         self.own = 0  # how many entries are of the game: the others are of the engine's menus
         self.labels, self.story = set(), set()  # texts of the screens; of the dialogues and choices
         self.start, self.language_menu = None, False
+        self.said = []  # [(source text, name of who says it)]
 
     def sources(self):
         """The texts to translate, once each and in order."""
@@ -1179,9 +1263,10 @@ class Found:
         return None
 
 
-def _entries(texts, found, common=False, calendar=None):
+def _entries(texts, found, common=False, calendar=None, characters=None, strings=None):
     """Adds the texts of a script to the entries, with the keys the engine will look for. calendar: the names of days
-    and months in the chosen language (the dates of the saves: "{#weekday_short}Sun")."""
+    and months in the chosen language (the dates of the saves: "{#weekday_short}Sun"). characters, strings: those of
+    the whole game (see Texts)."""
     default, calendar = found.default, calendar or {}
 
     def add(key, parts):
@@ -1206,8 +1291,8 @@ def _entries(texts, found, common=False, calendar=None):
         if key != raw:  # (with config.old_substitutions turned off the text stays as it is written)
             add(raw, [(p[0], PERCENT if p[1] else LITERAL)])
 
-    previous = []
-    for e in texts.events:
+    previous, speaker = [], None
+    for n, e in enumerate(texts.events):
         if e[0] == "string":
             date = re.match(r"\{#(?:weekday|month)(?:_short)?\}(\w+)$", e[1])
             if date and date.group(1) in calendar:
@@ -1222,6 +1307,9 @@ def _entries(texts, found, common=False, calendar=None):
             found.dialogues.append(e[2])
             found.story.add(e[2])
             both(e[2])
+            speaker = speaker if e[1] else speaker_name(texts.speakers.get(n), characters or {}, strings or {})
+            if speaker:
+                found.said.append((spoken(e[2])[1][0], speaker))
             # "extend" shows the previous line again with the new piece: that whole text is the one looked for
             previous = previous + [e[2]] if e[1] and previous else [] if e[1] else [e[2]]
             # (two of them may be the two ways of an "if": then the second one comes right after the line)
@@ -1317,8 +1405,10 @@ def read_texts(game, dest_lang, log=None, check=None):
         common = list(_common_texts(game, check))
     found.language_menu = found.language_menu or bool(found.unread)
     calendar = language.calendar_names(dest_lang)
+    characters = {name: shown for texts in own for name, shown in texts.characters.items()}
+    strings = {name: text for texts in reversed(own) for name, text in texts.strings.items()}
     for texts in own:
-        _entries(texts, found, calendar=calendar)
+        _entries(texts, found, calendar=calendar, characters=characters, strings=strings)
     found.titles = {t for t in found.titles if t.strip()}
     for t in found.titles:  # the game's name stays as it is
         found.entries.pop(t, None)

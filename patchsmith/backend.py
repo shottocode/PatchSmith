@@ -603,7 +603,7 @@ PROMPT_HY_TASKS = ("[Source Text]\n{text}\n\n[Translation Tasks]\n{tasks}\n{last
 PROMPT_HY_LENGTH = ("The translation must be at most %d characters long: use a shorter word or synonym if needed, "
                     "keeping the meaning.")
 PROMPT_HY_ROOM = "The translation must be at most %d characters long: say the same thing in fewer words."
-# for the sentences said to the main character (see main_character)
+# for the sentences said to the main character, or by someone (see main_character)
 PROMPT_HY_STYLE = ("Please translate the following text into {tl}. Note that the translation style must strictly "
                    "conform to [{style}]:\n\n{text}")
 # how each model marks the user's turn and its own (the request goes to the model as it is, without Ollama's template)
@@ -646,6 +646,7 @@ ROOM_CONTEXT = ("In the game this text has little space: the %s translation must
 GLOSSARY_CONTEXT = "Translate these terms as given, adapting them to the sentence (plural, articles): %s\n"
 # the main character is a woman or a man (see main_character)
 PROMPT_LISTENER = "This text is said to the main character of the game, who is a %s.\n"
+PROMPT_SPEAKER = "This text is said by a %s.\n"
 _CONTROL_CHARS = re.compile(r"<\s*/?\s*(?:end_of_turn|start_of_turn)\s*>|<\|[^|>]*\|>|<｜[^｜>]*｜?>")
 _PREAMBLE = re.compile(r"^\s*(?:translation|translated text|traduzione|testo tradotto|here is the translation|"
                         r"here's the translation|ecco la traduzione|note|nota)\b[^:\n]{0,40}:", re.I)
@@ -1048,6 +1049,8 @@ class Local(Backend):
             lines += GLOSSARY_CONTEXT % "; ".join("%s = %s" % x for x in context["glossary"].items())
         if context.get("listener"):
             lines += PROMPT_LISTENER % context["listener"]
+        if context.get("speaker"):
+            lines += PROMPT_SPEAKER % context["speaker"]
         width = context.get("width")
         if isinstance(width, int) and width > 0:  # (only when a label is requested shorter)
             lines += (ROOM_CONTEXT if context.get("sentence") else WIDTH_CONTEXT) % (
@@ -1195,7 +1198,7 @@ class Local(Backend):
 
     def _translate_one(self, text, origin, dest_lang, context=None, round_=0):
         if len(text) > 1500:
-            terms = {k: (context or {}).get(k) for k in ("glossary", "listener")}
+            terms = {k: (context or {}).get(k) for k in ("glossary", "listener", "speaker")}
             pieces = [self._translate_one(p, origin, dest_lang, terms, round_) for p in _split_long(text, 1500)]
             return "" if any(not p for p in pieces) else " ".join(pieces)
         from .text import _TOKEN
@@ -1268,29 +1271,43 @@ class Local(Backend):
         # between the codes
         return last
 
-    def _said_to(self, text, plain, origin, dest_lang, context):
-        """The translation 'plain' of a sentence said to the main character, with the words that change if they are a
-        woman or a man: the sentence is asked again in the two ways (see main_character). In doubt it stays as it
-        is."""
-        who = (context or {}).get("listener")
-        if not who or not plain or self.key not in TURN_HY or translation_problems(text, plain, dest_lang):
+    def _for_persons(self, text, plain, origin, dest_lang, context):
+        """The translation 'plain' of a sentence with the words that change if who is spoken to, or who speaks, is a
+        woman or a man: the sentence is asked again in the two ways (see main_character.questions). In doubt it stays as
+        it is."""
+        listener, speaker = ((context or {}).get(k) for k in ("listener", "speaker"))
+        if not (listener or speaker) or not plain or self.key not in TURN_HY or \
+                translation_problems(text, plain, dest_lang):
             return plain
-        other, answers = (main_character.MAN if who == main_character.WOMAN else main_character.WOMAN), []
-        for style in (who, other):
-            asked = {"glossary": context.get("glossary"), "style": main_character.STYLE_WORDS[style]}
-            pieces = []
-            for piece in _split_long(text, 1500) if len(text) > 1500 else [text]:
-                interruption.check()
-                try:
-                    raw, end, _used = self._chat(piece, origin, dest_lang, *self.ATTEMPTS[0],
-                                                 min(1024, 64 + len(piece)), asked)
-                except _SlowLine:
-                    return plain
-                if end == "length":
-                    return plain
-                pieces.append(self._clean(clean(raw), piece, dest_lang))
-            answers.append(" ".join(pieces))
-        said = main_character.swap(plain, *answers, who)
+        for who, asked in main_character.questions(text, origin, listener, speaker, bool(context.get("plain"))):
+            before = plain
+            for *both, called in asked:
+                answers = [self._said_as(form % text, origin, dest_lang, context, style) for style, form in both]
+                if all(answers):
+                    said = (main_character.swap_called if called else main_character.swap)(plain, *answers, who)
+                    plain = self._acceptable(text, plain, said, dest_lang, context)
+                if plain != before:
+                    break
+        return plain
+
+    def _said_as(self, text, origin, dest_lang, context, style=None):
+        """The answer for a sentence asked in another way; "" if it takes too long."""
+        asked, pieces = {"glossary": context.get("glossary"), "style": style}, []
+        for piece in _split_long(text, 1500) if len(text) > 1500 else [text]:
+            interruption.check()
+            try:
+                raw, end, _used = self._chat(piece, origin, dest_lang, *self.ATTEMPTS[0], min(1024, 64 + len(piece)),
+                                             asked)
+            except _SlowLine:
+                return ""
+            if end == "length":
+                return ""
+            pieces.append(self._clean(clean(raw), piece, dest_lang))
+        return " ".join(pieces)
+
+    @staticmethod
+    def _acceptable(text, plain, said, dest_lang, context):
+        """'said' if it is as good as the translation 'plain' for the checks, otherwise 'plain'."""
         terms, width = context.get("glossary"), context.get("width")
         if translation_problems(text, said, dest_lang) or \
                 len(glossary.missing(terms, said)) > len(glossary.missing(terms, plain)):
@@ -1316,8 +1333,12 @@ class Local(Backend):
         def one(i):
             interruption.check()
             context = contexts[i] if i < len(contexts) else None
-            translated = self._translate_one(lines[i], origin, dest_lang, context, rounds[i] if i < len(rounds) else 0)
-            return self._said_to(lines[i], translated, origin, dest_lang, context)
+            translated = (context or {}).get("plain")  # the saved translation, if only the words for them can change
+            if not translated or self.key not in TURN_HY or translation_problems(lines[i], translated, dest_lang) or \
+                    glossary.missing(context.get("glossary"), translated):
+                translated = self._translate_one(lines[i], origin, dest_lang, context,
+                                                 rounds[i] if i < len(rounds) else 0)
+            return self._for_persons(lines[i], translated, origin, dest_lang, context)
         try:
             if self.parallel <= 1 or len(lines) <= 1:
                 for i in range(len(lines)):

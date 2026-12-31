@@ -322,6 +322,79 @@ def test_files():
           and "[ptext text=\"空\r\n\\[空\\]\r\n" in after)
 
 
+def test_speakers():
+    """Who says each sentence, for the translations that change with it (speakers.py)."""
+    for scenarios, expected in ((JAPANESE, {"あかね", "健", "少女", "謎の声"}), (game({"first.ks": ENGLISH}), {"Marlo"})):
+        folder = os.path.join(written.base, "speakers%d" % len(expected))
+        write(folder, scenarios)
+        a, said = adapter_tyrano.Analysis(folder), []
+        for rel, _ in a.files:
+            said += adapter_tyrano.TyranoFile(os.path.join(folder, *rel.split("/")), a.settings).said()
+        names = {name for _, name in said}
+        check("who speaks, with the name that is shown (%a)" % said, said and names <= expected and (
+            "おはよう、{1}さん。", "あかね") in said + [("おはよう、{1}さん。", "あかね")] * (len(expected) == 1))
+
+
+    scene = """[macro name="tom_says"]
+#Tom
+[endmacro]
+[macro name="talk"]
+[chara_ptext name=%who]
+[endmacro]
+[macro name="either"]
+[if exp="mp.who == 'a'"]
+#Tom
+[else]
+#Bob
+[endif]
+[endmacro]
+#Eileen
+I am tired.[p]
+[chara_ptext name="Bob"]
+I am Bob.[p]
+[tom_says]
+I am Tom.[p]
+[talk who="Ann"]
+I am Ann.[p]
+[talk]
+Nobody says this.[p]
+@chara_ptext name=Eileen
+I am here again.[p]
+[either who="a"]
+Said by one of two.[p]
+#Bob
+[if exp="f.late"]
+#Tom
+I am late.[p]
+[else]
+I am early.[p]
+[endif]
+Again one of two.[p]
+[if exp="f.late"]
+#Ann
+I am the first.[p]
+[elsif exp="f.early"]
+#Ann
+[else]
+#Ann
+[endif]
+I am always Ann.[p]
+[chara_ptext name="Tom" cond="f.late"]
+Perhaps Tom.[p]
+[chara_ptext name=""]
+The rain falls.[p]
+"""
+    folder = os.path.join(written.base, "speakers in tags")
+    write(folder, game({"first.ks": scene}))
+    a, said = adapter_tyrano.Analysis(folder), []
+    for rel, _ in a.files:
+        said += adapter_tyrano.TyranoFile(os.path.join(folder, *rel.split("/")), a.settings).said()
+    check("who speaks, with the tag and the macros that change it (%r)" % said, dict(said) == {
+        "I am tired.": "Eileen", "I am Bob.": "Bob", "I am Tom.": "Tom", "I am Ann.": "Ann",
+        "I am here again.": "Eileen", "I am late.": "Tom", "I am early.": "Bob", "I am the first.": "Ann",
+        "I am always Ann.": "Ann"})
+
+
 def test_games(base):
     def content(folder, name, container):
         if container is None:
@@ -437,6 +510,7 @@ def main(base):
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
     written.base, written.count = base, 0
     test_files()
+    test_speakers()
     test_games(base)
     test_macros(base)
     test_refused(base)

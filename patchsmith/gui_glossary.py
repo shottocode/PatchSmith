@@ -1,5 +1,6 @@
 """The "Glossary" window: how the user wants some terms of a game translated ("Slime" -> "Melma"), or left as they are,
-and whether the main character is a woman or a man (main_character.py), in the languages where the words change.
+and whether the main character and the others are women or men (main_character.py, speakers.py), in the languages where
+the words change.
 
 A list of terms, with the fields to add, change or remove one. Nothing is filled in by the program: the "To check" tab
 only shows the terms that the translations call in different ways (terms.py), with the words used, and the user chooses.
@@ -11,7 +12,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from . import glossary, language, main_character, shared_file, terms, theme, ui_language as ui
+from . import glossary, language, main_character, shared_file, speakers, terms, theme, ui_language as ui
 
 EXPLANATION = ("Write here how you want some terms of the game translated: names of characters and places, items, "
                "skills. A text that is only the term always gets this translation; inside the sentences the local "
@@ -26,6 +27,11 @@ CHOOSE_ONE = "Choose a term to see how it was translated: then press the right w
 # the choice of the main character: {what is shown: what is saved}
 CHARACTERS = {"Not specified": None, "A woman": main_character.WOMAN, "A man": main_character.MAN}
 CHARACTER_NOTE = "For the sentences said to them, with the local translator and the AI services."
+# the others, in the games that write who speaks: {what is saved: what is shown}
+WHO = {main_character.WOMAN: "A woman", main_character.MAN: "A man", speakers.MAIN: "The main character",
+       None: "Not specified"}
+WHO_NOTE = ("Choose one or more characters and say who they are: the sentences they say will use the right words, with "
+            "the local translator and the AI services. The first ones speak the most.")
 MAX_WORDS = 5  # buttons with the words used for a term
 EXAMPLE = 160  # characters of a sentence shown as an example
 
@@ -40,6 +46,9 @@ class Window:
         self.terms = dict(self.base)
         self.profile, self.test = profile, test
         self.character_before = main_character.chosen(profile, test)
+        self.who_file = speakers.path(profile, test)
+        self.who_before, self.lines_of = speakers.read(self.who_file)
+        self.who = dict(self.who_before)
         self.is_closed = False
         top = self.top = tk.Toplevel(app.root, bg=self.c["background"])
         top.withdraw()
@@ -50,7 +59,8 @@ class Window:
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
-        ttk.Label(frame, text=EXPLANATION, wraplength=640, justify="left").grid(row=0, column=0, sticky="w")
+        self.explanation = ttk.Label(frame, text=EXPLANATION, wraplength=640, justify="left")
+        self.explanation.grid(row=0, column=0, sticky="w")
 
         self.tabs = ttk.Notebook(frame)
         self.tabs.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
@@ -72,8 +82,9 @@ class Window:
         self.tree.bind("<Delete>", lambda _e: self.remove())
         self.tree.bind("<Escape>", lambda _e: self.close())
         self._build_checks()
+        self._build_people()
 
-        editor = ttk.Frame(frame)
+        editor = self.editor = ttk.Frame(frame)
         editor.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         for column in (1, 3):
             editor.columnconfigure(column, weight=1)
@@ -88,7 +99,7 @@ class Window:
         self.translation_entry.bind("<Return>", lambda _e: self.add())
         for entry in (self.term_entry, self.translation_entry):
             entry.bind("<Escape>", lambda _e: self.close())
-        actions = ttk.Frame(frame)
+        actions = self.actions = ttk.Frame(frame)
         actions.grid(row=3, column=0, sticky="w", pady=(6, 0))
         self.btn_add = ttk.Button(actions, text="Add or change", command=self.add)
         self.btn_add.pack(side="left")
@@ -112,7 +123,9 @@ class Window:
         for hotkey in ("<Control-s>", "<Control-S>"):
             top.bind(hotkey, lambda _e: self.save() or "break")
         top.protocol("WM_DELETE_WINDOW", self.close)
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _e: self._tab_changed())
         self._show()
+        self._show_people()
         top.update_idletasks()
         root = app.root
         x = root.winfo_rootx() + max(0, (root.winfo_width() - top.winfo_reqwidth()) // 2)
@@ -142,7 +155,75 @@ class Window:
         ttk.Label(row, text=CHARACTER_NOTE, style="Status.TLabel").pack(side="left")
 
     def _character_changed(self):
-        return self.names[self.character.get()] != self.character_before
+        return self.names[self.character.get()] != self.character_before or self.who != self.who_before
+
+    # --- the other characters (speakers.py) ---------------------------------------------------------------------------
+
+    def _build_people(self):
+        """The "Characters" tab: who speaks in the game, how many sentences they say, who they are. It is there only if
+        the game writes who speaks."""
+        tab = self.people_tab = ttk.Frame(self.tabs)
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+        ttk.Label(tab, text=WHO_NOTE, wraplength=620, justify="left").grid(row=0, column=0, columnspan=2, sticky="w",
+                                                                           pady=(0, 6))
+        self.people = ttk.Treeview(tab, columns=("name", "lines", "who"), show="headings", selectmode="extended",
+                                   height=8)
+        for column, title, width in (("name", "Character", 300), ("lines", "Sentences", 90),
+                                     ("who", "Who they are", 230)):
+            self.people.heading(column, text=title, anchor="w")
+            self.people.column(column, width=width, minwidth=50, anchor="w", stretch=column != "lines")
+        scrollbar = ttk.Scrollbar(tab, command=self.people.yview)
+        self.people.configure(yscrollcommand=scrollbar.set)
+        self.people.grid(row=1, column=0, sticky="nsew")
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.people.bind("<Escape>", lambda _e: self.close())
+        self.people.bind("<<TreeviewSelect>>", lambda _e: self._people_chosen())
+        row = ttk.Frame(tab)
+        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.who_buttons = {}
+        for kind, label in WHO.items():
+            self.who_buttons[kind] = ttk.Button(row, text=label, command=lambda k=kind: self._set_who(k))
+            self.who_buttons[kind].pack(side="left", padx=(0, 6))
+        self._people_chosen()
+
+    def _show_people(self):
+        """The characters, who speaks most first; those chosen before are there also if they no longer speak."""
+        if not main_character.has_effect(self.profile.get("target_language")):
+            return
+        found = speakers.names(self.lines_of)
+        spoken = {name for name, _ in found}
+        found += [(name, 0) for name in sorted(self.who) if name not in spoken]
+        self._people = {str(i): name for i, (name, _) in enumerate(found)}
+        chosen = self.people.selection()
+        self.people.delete(*self.people.get_children())
+        for i, (name, count) in enumerate(found):
+            who = self.who.get(name)
+            self.people.insert("", "end", iid=str(i), values=(name, count, ui.translate(WHO[who]) if who else ""))
+        self.people.selection_set([iid for iid in chosen if iid in self._people])
+        if found and len(self.tabs.tabs()) < 3:
+            self.tabs.add(self.people_tab, text=ui.translate("Characters"))
+
+    def _people_chosen(self):
+        state = ["!disabled"] if self.people.selection() else ["disabled"]
+        for button in self.who_buttons.values():
+            button.state(state)
+
+    def _set_who(self, kind):
+        """A button: who the chosen characters are."""
+        for iid in self.people.selection():
+            name = self._people[iid]
+            if kind:
+                self.who[name] = kind
+            else:
+                self.who.pop(name, None)
+        self._show_people()
+
+    def _tab_changed(self):
+        """What is about the terms is not shown with the characters."""
+        people = self.tabs.select() == str(self.people_tab)
+        for part in (self.explanation, self.editor, self.actions):
+            part.grid_remove() if people else part.grid()
 
     # --- list -------------------------------------------------------------------------------------------------------
 
@@ -212,16 +293,36 @@ class Window:
                 self._read.append(terms.find(self.translations, source, profile["target_language"]))
             except Exception:  # noqa: BLE001 - (no translations yet, or a damaged file: "Fix translations" says so)
                 self._read.append([])
+
+        def people():
+            from . import project
+            try:
+                p = project.Project(self.profile_path, lambda *_: None, test=test)
+                if p.says_who():
+                    p.read_speakers()
+                self._read_who.append(speakers.read(self.who_file)[1])
+            except BaseException:  # noqa: BLE001 - (a game that is no longer there or cannot be read; a stop)
+                self._read_who.append({})
         threading.Thread(target=work, daemon=True).start()
+        self._read_who = []
+        # a game translated before 0.10.0, or never: who speaks is read now from its files
+        if self.profile_path and not self.lines_of and main_character.has_effect(profile.get("target_language")):
+            threading.Thread(target=people, daemon=True).start()
+        else:
+            self._read_who.append(None)
         self._waiting = self.top.after(100, self._wait)
 
     def _wait(self):
         self._waiting = None
-        if not self._read:
+        if self.found is None and self._read:
+            self.found = self._read[0]
+            self._show_checks()
+        if self._read_who and self._read_who[0]:
+            self.lines_of = self._read_who[0]
+            self._read_who[0] = None
+            self._show_people()
+        if self.found is None or not self._read_who:
             self._waiting = self.top.after(100, self._wait)
-            return
-        self.found = self._read[0]
-        self._show_checks()
 
     def _show_checks(self, position=0):
         """The terms still without a choice; position: the row to select (the next one, after a choice)."""
@@ -359,6 +460,8 @@ class Window:
                     glossary.save(self.file, self.terms, self.base)
                     self.base = dict(self.terms)
                 main_character.choose(self.profile, self.names[self.character.get()], self.test)
+                if self.who != self.who_before:
+                    speakers.save(self.who_file, who=self.who)
             except (OSError, RuntimeError, ValueError) as e:
                 try:
                     theme.warn(self.top, self.c, "Glossary not saved", "I wasn't able to save the glossary: %s" % e)
@@ -387,7 +490,8 @@ class Window:
 
 def open_window(app):
     """The "Glossary…" button: the window for the game of the chosen folder, or the reason why there is none yet."""
-    from . import auto as automatic
+    from . import auto as automatic, interruption
+    interruption.reset()  # (a stop of the work done before: the window reads the game)
     folder = app.folder.get().strip().strip('"')
     try:
         path = automatic.find_profile(folder) if folder and os.path.isdir(folder) else None

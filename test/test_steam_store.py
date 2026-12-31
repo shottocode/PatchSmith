@@ -176,6 +176,17 @@ def test_names(base):
         check("names: a folder with more games in it is not asked", store.candidates(several) == (None, []))
     finally:
         names.exe_version = real
+    added = {"SpecialOrder-win32-ia32": "SpecialOrder", "ButterflySoup-2.20-pc": "ButterflySoup", "Twin": "Twin",
+             "ToI SoF (Win) [0.50.1.25]": "ToI SoF", "Doom (2016)": "Doom (2016)",
+             "colobot-0.2.2-alpha-win64": "colobot", "Born to Win": "Born to Win", "Broken Windows": "Broken Windows",
+             "Cozy Time (Winter)": "Cozy Time (Winter)", "Night_Train_win32": "Night Train", "Fox (PC)": "Fox",
+             "The.Devil.in.Me.v2023.02.14": "The Devil in Me", "PC Building Simulator": "PC Building Simulator"}
+    wrong = {n: store._folder_name(os.path.join(base, n)) for n, t in added.items()
+             if store._folder_name(os.path.join(base, n)) != t}
+    check("names: without the version and the system in the folder's name (wrong: %r)" % wrong, not wrong)
+    inside = game(base, "Night Train-1.0-pc", {"lib/windows-i686/Night Train.exe": b"MZ", "game/x.rpa": b""})
+    check("names: not the folder of Ren'Py's programs (%r)" % (store.candidates(inside),),
+          store.candidates(inside) == (None, ["Night Train"]))
     check("names: also when the programs do not say their names", store.candidates(several) == (None, []))
     shutil.rmtree(os.path.join(several, "sun"))
     check("names: a game in a folder of its folder: the name of the inner one",

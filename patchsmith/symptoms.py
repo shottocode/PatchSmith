@@ -10,7 +10,7 @@ from .project import Project
 SYMPTOMS = (("The game is still in its original language", "original"),
             ("Some phrases are not translated", "untranslated"),
             ("Some phrases are wrong, or too long", "wrong"),
-            ("A name, or the main character's gender, is wrong", "names"),
+            ("A name, or the gender of a character, is wrong", "names"),
             ("Some letters are missing, or show as squares", "letters"),
             ("The game doesn't start, or closes by itself", "crash"))
 _NOT_LOADED = ("STARTUP_CRASH", "MOD_CRASH", "BEPINEX_NOT_STARTED", "INCOMPLETE_STARTUP", "MISSING_FILES", "MANIFEST",

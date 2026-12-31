@@ -19,7 +19,7 @@ from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapt
                adapter_webjson, archive, configurator, godot3, godot_texts, shared_file, interruption, names,
                shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import main_character
+from . import main_character, speakers
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -347,7 +347,7 @@ def _copy_translations(from_profile, path, log):
             source, dest_lang = memory_path(old, test), memory_path(new, test)
             if not os.path.exists(source) or os.path.exists(dest_lang):
                 continue
-            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, main_character.TAIL,
+            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, main_character.TAIL, speakers.TAIL,
                          shared_translation.RECEIVED, shared_translation.FROM_SHARED):
                 from_file, target_file = source[:-len(".json")] + tail, dest_lang[:-len(".json")] + tail
                 if os.path.exists(from_file) and not os.path.exists(target_file):
@@ -1010,6 +1010,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         if not test and backend not in ("none", profile.get("backend")):
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
+        project.note_speakers(found.said)
         failed = project.translate_texts(texts, translator, src_lang, a, found.hints())
     interruption.check()
     if system.game_open(folder):
