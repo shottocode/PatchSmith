@@ -25,8 +25,8 @@ import unicodedata
 
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
-from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gettext_files, glossary,
-               interruption, language, legacy, main_character, names as game_names, progress, speakers, trial)
+from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
+               glossary, interruption, language, legacy, main_character, names as game_names, progress, speakers, trial)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -53,6 +53,7 @@ USER_DATA_BEFORE = tuple(ITALIAN_NAMES[n] for n in USER_DATA)
 BACKUP_SUFFIX = adapter_webui.BACKUP_SUFFIX  # ".patchsmith-originale"
 # without a final ".json": Forager (and other GameMaker games) load every local/*.json as a language, ours too
 INFO_SUFFIX = ".patchsmith-info"
+NO_CONSENT = 'to change the game\'s program I need your consent: press "Analyze and translate".'
 OLD_INFO_SUFFIX = ".patchsmith-info.json"  # up to 0.12: still read, and renamed on the first write
 INFO_SUFFIXES = (INFO_SUFFIX, OLD_INFO_SUFFIX)
 TEXTS_PER_GROUP = 150  # the translation memory is saved after each group
@@ -793,6 +794,8 @@ class Project:
                 texts = [t for _, t in adapter_unity_assets.AssetsFile(path, entry["language"]).texts()]
             elif entry.get("format") == "rpgmaker":
                 texts = [t for _, t in self._rpgmaker_file(path, entry).texts()]
+            elif entry.get("format") == "gamemaker-code" and entry.get("data_file"):  # (the program of the game)
+                return gamemaker_native.translated(path)
             elif entry.get("format") == "gamemaker-code":
                 texts = [t for _, t in gamemaker_code.read(path).texts()]
             elif entry.get("format") == "tyrano":
@@ -811,11 +814,26 @@ class Project:
             return False
         # in the file the translations may be adapted to the game (lowercase, font characters, line breaks): only
         # letters and digits are compared, without accents and capitals
-        translated_items = {_text_fingerprint(v) for v in self.memory.values() if isinstance(v, str)}
-        originals = {_text_fingerprint(k) for k in self.memory}
-        ours = sum(1 for t in texts
-                   if _text_fingerprint(t) in translated_items and _text_fingerprint(t) not in originals)
-        return len(texts) >= 3 and ours >= share * len(texts)
+        texts = [_text_fingerprint(t) for t in texts]
+        for memory in self._memories():
+            translated_items = {_text_fingerprint(v) for v in memory.values() if isinstance(v, str)}
+            originals = {_text_fingerprint(k) for k in memory}
+            if len(texts) >= 3 and sum(t in translated_items and t not in originals for t in texts) >= \
+                    share * len(texts):
+                return True
+        return False
+
+    def _memories(self):
+        """The saved translations of the game: in the language of now, then in the others it was translated into."""
+        yield self.memory
+        for other in language.NAMES:
+            if other != self.profile["target_language"]:
+                try:
+                    memory = shared_file.read_json(memory_path(dict(self.profile, target_language=other), self.test))
+                except (OSError, ValueError):  # (most often there is none)
+                    continue
+                if isinstance(memory, dict):
+                    yield memory
 
     def _original(self, path, update=True, entry=None):
         """Path of the file to extract the original texts from (None if the file no longer exists)."""
@@ -859,6 +877,15 @@ class Project:
                  % (os.path.basename(path), old))
         return backup
 
+    def accept_updates(self):
+        """The text files changed by an update of the game after the translation: they become the new originals."""
+        for entry in self.profile["file"]:
+            if entry.get("format", "json") in ("json", "lines", "csv") and not archive.split(entry["path"]):
+                try:
+                    self._original(self._game_path(entry["path"]), entry=entry)
+                except (OSError, RuntimeError, ValueError) as e:  # (it is said again when the file is translated)
+                    self.log("  ! %s" % e)
+
     def _load(self, entry, update=True):
         """(object, [(position, text)]) for the entry; (None, None) if the file no longer exists."""
         path = self._game_path(entry["path"])
@@ -886,7 +913,7 @@ class Project:
             f = self._rpgmaker_file(source, entry)
             return f, f.texts()
         if entry.get("format") == "gamemaker-code":
-            f = self._gamemaker_code(source)
+            f = self._gamemaker_code(source, entry)
             return f, f.texts()
         if entry.get("format") == "tyrano":
             f = adapter_tyrano.TyranoFile(source, self.profile.get("tyrano"))
@@ -898,9 +925,11 @@ class Project:
         """The RPG Maker data file (or its backup, in 'path') with what is known of the game (profile["rpgmaker"])."""
         return adapter_rpgmaker.open_file(path, self.profile.get("rpgmaker"), entry["path"])
 
-    def _gamemaker_code(self, path):
+    def _gamemaker_code(self, path, entry):
         """The texts of the code of a data.win (gamemaker_code.CodeTexts), kept until the file changes: it takes some
-        seconds, and it is needed to translate and then to write."""
+        seconds, and it is needed to translate and then to write. Or those of the program of the game, with YYC."""
+        if entry.get("data_file"):
+            return gamemaker_native.read(path, untranslated(self._game_path(entry["data_file"])))
         info = os.stat(path)
         key = (os.path.normcase(path), info.st_size, info.st_mtime_ns)
         if getattr(self, "_code_texts", (None, None))[0] != key:
@@ -2963,12 +2992,20 @@ class Project:
 
     def _apply_gamemaker_code(self, entry):
         """The texts written in the code of a GameMaker game (gamemaker_code): the translations go at the end of
-        data.win. A translation with other lines, without one of the signs the game's code looks for, or with characters
-        the fonts cannot draw stays untranslated."""
+        data.win, or of the game's program (gamemaker_native: only if the user agreed, see automatic._ask_program). A
+        translation with other lines, without one of the signs the game's code looks for, or with characters the fonts
+        cannot draw stays untranslated."""
         f, units = self._load(entry)
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
             return 0, 0
+        if entry.get("data_file"):
+            from . import configurator
+            problems = configurator.executable_checks()
+            if problems or not configurator.has_consent(self.profile["game_folder"]):
+                self.log("  ! %s skipped: %s" % (entry["path"], problems[0] if problems else NO_CONSENT))
+                self._remaining(t for _, t in units)
+                return 0, len(units)
         replacements, adapted, rejected = {}, 0, set()
         for pos, text in units:
             translated = self.memory.get(text)

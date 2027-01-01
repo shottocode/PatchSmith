@@ -207,6 +207,12 @@ def yyc_compiled(data):
     return "CODE" not in pieces(data)
 
 
+def compiled_natively(path):
+    """The same, for the data.win in 'path'."""
+    with open(path, "rb") as f:
+        return yyc_compiled(f.read())
+
+
 def executables(folder):
     """The game's .exe files in the data.win folder (without uninstallers and the like)."""
     try:

@@ -314,6 +314,7 @@ class App:
         model = saved if self._model_chosen else ollama.default_model()
         self._local_probe = None  # the last test of the local translator (backend.probe_local)
         self._last_folder = None  # the game of the last operation
+        self._refused = None  # the game whose program the user has just chosen not to change
         self._game_start = None  # how to start it (see launch.way)
         self._works_on_a_game = False  # the operation in progress is on that game
         self._then = None  # to redo after installing the local translator (e.g. "Analyze and translate")
@@ -1206,6 +1207,21 @@ class App:
                 self._translate(force=x.get("force", False), translate_anyway=True,
                                 shared=self._choices(e).get("shared"))
             return
+        if x.get("change_program"):  # GameMaker YYC: the texts are inside the game's program
+            self.state.set("%s: %s" % (description, "waiting for your answer."))
+            buttons = [("Yes", "yes"), ("No, only the other files", "files") if x.get("other_files") else ("No", None)]
+            choice = theme.choose(self.root, self.colors, "Change the game's program?",
+                                  e.reason + "\n\nShall I proceed?", buttons, "question")
+            if choice:
+                self._back_to_its_game()
+                choices = self._choices(e)
+                if choice == "files" and x["other_files"] == automatic.EXPERIMENTAL:
+                    choices["force"] = True
+                self._translate(**dict(choices, consent=True if choice == "yes" else None,
+                                       regenerate=x.get("regenerate", False), reuse=x.get("reuse")))
+            else:
+                self.state.set("%s: Not started." % description)
+            return
         if e.code == "NOT_SUPPORTED" and "experimental" in e.actions:
             self.state.set("%s: %s" % (description, outcomes.STATE[e.code]))
             if x.get("left_in"):  # the game's own texts cannot be read: only some files next to them
@@ -1415,10 +1431,14 @@ class App:
 
     def _choices(self, e):
         """force, translate_anyway and shared of the last Analyze and translate (from the outcome, or remembered: an
-        outcome born from an error does not have them); from_scratch if the outcome is from a "Start over" that did not
-        start (translator not ready: with the new one it starts over, it does not just translate)."""
+        outcome born from an error does not have them); consent (None if the user said no); from_scratch if the outcome
+        is from a "Start over" that did not start (translator not ready: with the new one it starts over, it does not
+        just translate)."""
         choices = dict(self._translate_choices)
         choices.update({k: e.extra[k] for k in choices if k in e.extra})
+        # (it is only for the game of the outcome: one born from an error does not have it)
+        choices["consent"] = e.extra.get("consent", None if self._refused and self._refused == self._last_folder and
+                                         not e.extra.get("folder") else False)
         if e.extra.get("from_scratch"):
             choices["from_scratch"] = True
         if e.extra.get("folder"):  # (the after-play check of another game)
@@ -1455,27 +1475,30 @@ class App:
             self._games_window.top.lift()
         return self._games_window
 
-    def _preflight(self, operation, repeat, backend=None):
+    def _preflight(self, operation, repeat, backend=None, reuse=None):
         """Before a long operation, the quick checks of automatic.preflight_checks (game open, languages,
         protected folder, space, translator paused, same game already translated elsewhere), with a
-        dialog for each problem found. Returns the choices to start ({'reuse': profile or None}), or None if it does
+        dialog for each problem found. Returns the choices to start ({'reuse': profile, False (the user said no) or
+        None (not asked); reuse: the one already made, which is not asked again}), or None if it does
         not start: cancelled, or another way chosen ("Try again" and "Use the local translator" redo 'repeat', so
         the checks run again; "Install" installs the local translator and then redoes 'repeat')."""
         folder = self.folder.get().strip().strip('"')
         if self._busy():
             return None
         if not folder or not os.path.isdir(folder):
-            return {"reuse": None}  # "Missing folder" is said by _start
+            return {"reuse": reuse}  # "Missing folder" is said by _start
         try:
             found = automatic.preflight_checks(folder, backend, operation, self._language_code(self.src_lang.get()),
                                                        self._target_lang())
         except Exception as e:  # noqa: BLE001 - a check that fails must not prevent working
             self._log("  ! Pre-start checks failed (%s: %s): starting anyway." % (type(e).__name__, e))
-            return {"reuse": None}
-        choices = {"reuse": None}
+            return {"reuse": reuse}
+        choices = {"reuse": reuse}
         self._last_folder = folder  # after an installation or "Try again": on this game, also if another is chosen
         repeat = self._same_game(repeat)
         for p in found:
+            if p.action == "reuse" and reuse is not None:
+                continue
             title_text, kind = PREFLIGHT_WINDOWS.get(p.code, ("Before starting", "warning"))
             buttons = {
                 "retry": [("Try again", "retry"), ("Cancel", None)],
@@ -1502,7 +1525,9 @@ class App:
                 return None
             if choice == "reuse":
                 choices["reuse"] = p.data.get("profile")
-            elif choice not in ("continue", "start_over"):  # Cancel, OK of a problem that stops, dialog closed
+            elif choice == "start_over":
+                choices["reuse"] = False
+            elif choice != "continue":  # Cancel, OK of a problem that stops, dialog closed
                 self.state.set("%s: Not started." % title_text)
                 return None
         return choices
@@ -1511,21 +1536,25 @@ class App:
         gui_shared.choose(self)
 
     def _translate(self, force=False, translate_anyway=False, consent=False, from_scratch=False, regenerate=False,
-                   shared=None):
+                   shared=None, reuse=None):
         """Analyze and translate. from_scratch ("Start over" in Fix translations): first the game's saved translations
         are set aside in a copy (automatic.start_over) and the game profile is rebuilt (regenerate). Once those are
         set aside, "Try again" (e.g. the game opened halfway through the work) continues the new translation with
         regenerate: it does not set aside again the one just made. shared: the file with a translation of the game made
-        by someone else, already accepted (gui_shared.use): it also works without a translator ready."""
+        by someone else, already accepted (gui_shared.use): it also works without a translator ready. consent: to
+        change the game's executables: True, False (not asked yet) or None (the user said no). reuse: the game profile
+        whose translations to use again, or False for none, if already chosen."""
         from .backend import BackendError
         src_lang, a, backend = self._language_code(self.src_lang.get()), self._target_lang(), self._backend()
         repeat = lambda: self._translate(force=force, translate_anyway=translate_anyway, consent=consent,  # noqa: E731
-                                       from_scratch=from_scratch, regenerate=regenerate, shared=shared)
+                                       from_scratch=from_scratch, regenerate=regenerate, shared=shared, reuse=reuse)
         # (the yes to the game's official language translates nothing: no translator checks)
-        choices = self._preflight("translate", repeat, None if consent or shared and backend != "fake" else backend)
+        choices = self._preflight("translate", repeat, None if consent or shared and backend != "fake" else backend,
+                                  reuse)
         if choices is None:
             return
-        reuse = choices.get("reuse")
+        self._refused = self._last_folder if consent is None else None
+        used = choices["reuse"]
         model = self._model_key() if backend == "local" else ""  # (here: tkinter is only for this thread)
 
         def _work(folder):
@@ -1540,9 +1569,9 @@ class App:
                                                      consent=consent, regenerate=True)
             path, completed, outcome = automatic.analyze_and_translate(
                 folder, src_lang, a, backend, self._log, force=force, regenerate=from_scratch or regenerate,
-                translate_anyway=translate_anyway, consent=consent, reuse=reuse, shared=shared)
+                translate_anyway=translate_anyway, consent=consent, reuse=used, shared=shared)
             e = outcome.get("outcome") or Outcome("OK" if completed else "PARTIAL", written=bool(path))
-            e.extra.update(force=force, translate_anyway=translate_anyway)
+            e.extra.update(force=force, translate_anyway=translate_anyway, consent=None if consent is None else False)
             if model in ollama.QUALITY:
                 automatic.offer_quality(path, e, self._log, model)
             return e

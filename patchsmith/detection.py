@@ -50,8 +50,8 @@ ADVICE = {
              "the executable (override.cfg).",
     "GameMaker": "Supported if the game has external localization files (e.g., Localization/english_*.txt) or if its "
                  "texts are in data.win: PatchSmith translates them with a backup, and of the texts written in the "
-                 "code only those that surely appear on the screen. Games compiled with YYC, without text files: not "
-                 "supported.",
+                 "code only those that surely appear on the screen. In games compiled with YYC those texts are inside "
+                 "the program, and PatchSmith changes it only with your consent (64-bit programs).",
     "Unreal": "Supported (Unreal 4 and 5, also with IoStore) if the paks are not encrypted: PatchSmith translates the "
               ".locres files or, if there are none, the texts of the game's data, and adds a patch pak. Encrypted paks "
               "are not opened: PatchSmith does not bypass developer protections.",

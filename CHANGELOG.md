@@ -2,6 +2,19 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.11.0
+
+**GameMaker games with the texts inside the program**
+- Some GameMaker games (those compiled with "YYC") keep their texts inside the game's `.exe`. PatchSmith can now translate them, if the program is 64-bit. Before changing it, it asks for your consent: it makes a backup, and **Restore originals** puts the program back exactly as it was. If you say no, only the game's text files are translated, if it has them.
+- As in the other GameMaker games, only the texts that surely appear on the screen are translated: the others stay in the original language, because the game may use them to work. Reading the program takes one or two minutes.
+- If Windows' Smart App Control is on, PatchSmith doesn't change the program, because Windows would block it.
+
+**Fixes**
+- In GameMaker games with many texts in their files and many others in the code, the ones in the code are now translated too. Before, with 300 texts or more in the files, they stayed in the original language without a word.
+- In GameMaker games, a common word that the code looks for ("it", for example) no longer has to stay as it is in every sentence: only in the texts where the game looks for it.
+- When an update of the game adds texts to its language files, **Analyze and translate** now translates them at once. Before, they stayed in the original language until you pressed it a second time.
+- A text file that you corrected by hand after the translation no longer replaces the original when you then translate the game into another language: **Restore originals** still puts back the file of the game.
+
 ## 0.10.0
 
 **Who is speaking?**

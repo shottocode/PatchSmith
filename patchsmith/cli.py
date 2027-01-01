@@ -245,9 +245,14 @@ def cmd_auto(a):
         return 0
     path, completed, outcome = automatic.analyze_and_translate(
         a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force, regenerate=a.regenerate,
-        translate_anyway=a.translate_anyway, consent=a.modify_executables, shared=a.shared)
+        translate_anyway=a.translate_anyway, consent=a.modify_executables or None, shared=a.shared)
+    if outcome.get("program_closed") or not path and outcome.get("program"):
+        _log("To translate the texts inside the game's program: repeat with --modify-executables (the consent then "
+             "stays valid for this game)")
     if not path and outcome.get("experimental_possible"):
         _log("To try anyway: add --force")
+    if not path and outcome.get("program"):
+        return 2
     if not path and outcome.get("needs_consent"):
         _log("To activate it: repeat with --modify-executables (the consent then stays valid for this game)")
     elif not path and outcome.get("official_language"):
@@ -441,8 +446,9 @@ def main(argv=None):
     s.add_argument("--translate-anyway", "--traduci-comunque", dest="translate_anyway", action="store_true",
                    help="translates even if the game already officially has the target language")
     s.add_argument("--modify-executables", "--modifica-eseguibili", dest="modify_executables", action="store_true",
-                   help="allows you to modify the game's executables when needed to activate its official language "
-                        "(with a backup; the consent remains valid for that game)")
+                   help="allows you to modify the game's executables when needed to activate its official language, or "
+                        "to translate the texts inside its program (with a backup; the consent remains valid for that "
+                        "game)")
     s.add_argument("--accept-cost", dest="accept_cost", action="store_true", help=ACCEPT_COST)
     s.add_argument("--try", dest="trial", action="store_true",
                    help="translates only 20 phrases and shows them: nothing is written into the game")

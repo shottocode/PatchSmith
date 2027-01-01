@@ -442,6 +442,41 @@ def details():
              [("exit",)])]
     check("a function kept in a variable is followed too",
           any(t == "Kept in a variable" for _, t in gamemaker_code.CodeTexts(game(more=held).build()).units))
+    # function add_level(list, name) { ds_list_add(list, name); string_width(name) }: the same list, from other places
+    add = ("gml_GlobalScript_scr_add", [("b", "after"), ("function", "gml_Script_add_level")] +
+           do("ds_list_add", variable("argument0", BUILTIN), variable("argument1", BUILTIN)) +
+           do("string_width", variable("argument1", BUILTIN)) + [("exit",)] + [("label", "after"), ("exit",)])
+    names, cave = variable("names"), text("The Dark Cave")
+    first = call("ds_list_find_value", names, number(0))
+    used = draw(first) + do("ini_read_real", text("best"), first, number(0)) + [("exit",)]
+    level = [("s", "Level "), *call("string", variable("points")), ("add", "v", "s")]
+    new = let("names", call("ds_list_create"))
+    ways = {"with a text joined to another in it": new + do("ds_list_add", names, level) +
+            do("gml_Script_add_level", names, cave),
+            "through a map that has it": new + do("ds_map_add", variable("chapters"), text("one"), names) +
+            do("gml_Script_add_level", call("ds_map_find_value", variable("chapters"), text("one")), cave),
+            "through a list of lists": new + let("pages", call("@@NewGMLArray@@", names, variable("bosses"))) +
+            do("gml_Script_add_level", call("array_get", variable("pages"), number(0)), cave),
+            "through a variable set by its name": new + do("variable_global_set", text("levels"), names) +
+            do("gml_Script_add_level", variable("levels", GLOBAL), cave),
+            "with the name of a text of another object": new + do("gml_Script_add_level", names, cave)}
+    wrong = []
+    for name, way in ways.items():
+        more = [add, ("gml_Object_obj_a_Create_0", way + used),
+                ("gml_Object_obj_b_Create_0", let("names", text("Old sign")) + [("exit",)])]
+        texts = gamemaker_code.CodeTexts(game(more=more).build())
+        if {texts.strings[i]: why for i, why in texts.kept.items()}.get("The Dark Cave") != "given to ini_read_real":
+            wrong.append(name)
+    check("a list filled by a function, whose texts are also keys: they stay (%d ways)%s" % (
+        len(ways), " " + str(wrong) if wrong else ""), not wrong)
+    # function talk(what) { draw_text(10, 20, string_replace(what, "PLAYER", who)) }, called in a way not followed
+    talk = [("gml_Script_talk", draw(call("string_replace", call("string_replace", variable(
+        "argument0", BUILTIN), text("PLAYER"), variable("who")), text("it"), variable("what"))) + [("exit",)]),
+        ("gml_Object_obj_a_Create_0", do("script_execute", variable("reply"), text(
+            "Hello PLAYER, welcome back to the town: it was empty.")) + [("exit",)])]
+    texts = gamemaker_code.CodeTexts(game(16, 1, False, more=talk).build())
+    check("a word in capitals that the code replaces is always protected, an ordinary one only where it is looked for",
+          "PLAYER" in texts.codes and "it" not in texts.codes)
     many = [("gml_Object_obj_a_Create_0", [x for t in (
         "Le jeu est fini, merci pour votre aide.", "Vous avez perdu la partie, mais ce n'est pas la fin.",
         "\u041f\u0440\u0438\u0432\u0435\u0442, \u0433\u0435\u0440\u043e\u0439!") for x in draw(text(t))])]

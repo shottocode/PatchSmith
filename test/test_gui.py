@@ -717,6 +717,51 @@ def _trial(folder, reports):
               and WINDOWS[-1][1].startswith(reason) and "stays in the original language" in WINDOWS[-1][1]
               and ("Yes", "experimental") in WINDOWS[-1][2])
 
+    # GameMaker YYC: before changing the game's program, the consent; the answer decides how the translation starts
+    started, asked, states, was = [], [], [], (app._translate, theme.choose)
+    app._translate = lambda **k: started.append((k["consent"], k["regenerate"], k["reuse"], k["shared"], k["force"]))
+    app._translate_choices = {"force": False, "translate_anyway": False, "shared": "a file"}
+    for others, answer in ((True, "yes"), ("experimental", "files"), (True, "files"), (False, None)):
+        theme.choose = lambda _g, _c, title_text, text, buttons, kind, a=answer: asked.append(buttons) or a
+        app._show_outcome("Analysis and translation", outcome.Outcome(
+            "NOT_SUPPORTED", "The question.", extra={"change_program": True, "other_files": others, "regenerate": True,
+                                                     "reuse": "a profile"}))
+        states.append(app.state.get())
+    app._translate, theme.choose = was
+    app._translate_choices = {"force": False, "translate_anyway": False, "shared": None}
+    check("texts inside the game's program: yes, only the other files, or nothing at all, with the same choices",
+          started == [(c, True, "a profile", "a file", force) for c, force in (
+              (True, False), (None, True), (None, False))]
+          and [v for _, v in asked[0]] == ["yes", "files"] and [v for _, v in asked[3]] == ["yes", None])
+    check("after that question, without a yes: the window no longer waits for an answer",
+          "waiting" in states[0] and states[3] == "Analysis and translation: Not started.")
+
+    # that answer is only for that game: the next one, translated from the button of a window, asks again
+    works, real_start, real_work = [], app._start, automatic.analyze_and_translate
+    app._start = lambda _d, work, **_k: works.append(work)
+    automatic.analyze_and_translate = lambda *_a, **k: ("a profile", True, {"outcome": outcome.Outcome("OK")})
+    try:
+        for consent in (True, None, False):
+            app._translate(consent=consent)
+        after = [app._choices(w(folder))["consent"] for w in works]
+        other = app._choices(outcome.Outcome("TRANSLATOR_MISSING", "Test"))["consent"]
+        app._translate(consent=None)  # (then the translator is missing, or has to be installed)
+        missing = outcome.Outcome("TRANSLATOR_MISSING", "Test")
+        refused = [app._choices(missing)["consent"]]
+        here, app._last_folder = app._last_folder, os.path.join(folder, "another game")
+        refused.append(app._choices(missing)["consent"])
+        app._last_folder = here
+        app._translate()
+        refused.append(app._choices(missing)["consent"])
+    finally:
+        automatic.analyze_and_translate = real_work
+        app._start = real_start
+        app._translate_choices = {"force": False, "translate_anyway": False, "shared": None}
+    check("the yes to change a program is not remembered for another game; the no stays with its outcome",
+          after == [False, None, False] and other is False and "consent" not in app._translate_choices)
+    check("the no also stays if the translation stops on an error, only for that game and until the next translation",
+          refused == [None, False, False])
+
     # unexpected error during the job: dialog with the type, traceback in the log on disk
     real = automatic.analyze_and_translate
 
@@ -797,7 +842,7 @@ def _trial(folder, reports):
         app._translate_choices = {"force": False, "translate_anyway": False}
         app.translator.set(chosen)
     check("'Use the local translator' after an error: same choices as the last Analyze and translate",
-              calls == [{"force": True, "translate_anyway": True}])
+              calls == [{"force": True, "translate_anyway": True, "consent": False}])
 
     _trial_check(app, root, folder)
     _trial_symptoms(app, root, folder)
@@ -1206,6 +1251,9 @@ def _trial_preflight(app, root, folder):
     try:
         app.folder.set(copy_dir)
         windows = len(WINDOWS)
+        decided = [app._preflight("translate", lambda: None, "fake", reuse)["reuse"] for reuse in (False, "a profile")]
+        check("'Same game already translated?' is not asked again after the answer", decided == [False, "a profile"]
+              and len(WINDOWS) == windows)
         app._translate()
         _wait_for(app, root)
     finally:

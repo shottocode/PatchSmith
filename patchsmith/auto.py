@@ -19,7 +19,7 @@ from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapt
                adapter_webjson, archive, configurator, godot3, godot_texts, shared_file, interruption, names,
                shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import main_character, speakers
+from . import gamemaker_native, main_character, speakers
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -61,6 +61,12 @@ LEFT_IN_LARGE = "A file of the game is too large to be read: its texts stay in t
 LEFT_IN_LETTERS = "The game draws some texts with pictures of the letters: they stay in the original language."
 LEFT_IN_DRAWN = ("The game draws its sentences one line at a time: those longer than one line stay in the original "
                  "language.")
+QUESTION_PROGRAM = ("Many of this game's texts are inside its program (%s): to translate them, PatchSmith has to "
+                    'change it. It makes a backup first, and "Restore originals" puts it back exactly as it was.')
+REASON_PROGRAM_UNKNOWN = ("The texts are inside the game's program, which PatchSmith can't read with certainty: to "
+                          "avoid breaking the game, I'm not changing it.")
+LEFT_IN_PROGRAM = ("Only the texts in the game's text files are translated: those inside its program stay in the "
+                   "original language.")
 REASON_GAMEMAKER_YYC = ("This GameMaker game keeps its texts inside its program (it was compiled with YYC), not in the "
                         "data file (data.win): PatchSmith cannot translate them.")
 REASON_GAMEMAKER_UNKNOWN = ("The texts are inside the game's code (data.win), made with a version of GameMaker that "
@@ -80,7 +86,7 @@ LEFT_IN_SCENARIO = ("Only the texts outside the scenario files (.ks) are transla
 LEFT_IN = {"code": LEFT_IN_CODE, "files": LEFT_IN_FILES, ".ks": LEFT_IN_SCENARIO, "plain": LEFT_IN_PLAIN,
            "ignored": LEFT_IN_IGNORED, "large": LEFT_IN_LARGE, "letters": LEFT_IN_LETTERS, "drawn": LEFT_IN_DRAWN,
            "unity": LEFT_IN_UNITY, "other_files": LEFT_IN_OTHER_FILES, "data.win": LEFT_IN_DATA,
-           "external": LEFT_IN_EXTERNAL}
+           "external": LEFT_IN_EXTERNAL, "program": LEFT_IN_PROGRAM}
 REASON_WEB_LIVE = ("The game text is encrypted: PatchSmith translates it for you while you're playing, directly within "
                    "the game page, without needing to open the encrypted file. The first time a phrase appears, it "
                    "is in the original language for a moment, then translated; after that, it is always translated.")
@@ -1206,7 +1212,7 @@ def gamemaker_engine(outcome):
 
 
 def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backend="google",
-                       translate_anyway=False):
+                       translate_anyway=False, consent=False):
     """Game profile for a GameMaker game with external localization files. None if it has none."""
     roots = gamemaker.roots(folder)
     if len(roots) > 1:
@@ -1216,7 +1222,9 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
     if roots and os.path.normcase(roots[0]) != os.path.normcase(os.path.abspath(folder)):
         log("  Game folder: %s" % roots[0])
         folder = roots[0]
-        existing = existing or find_profile(folder)
+        if not existing:
+            existing = find_profile(folder)
+            _accept_updates(existing, backend, log)
     found = adapter_gamemaker.localization_file(folder)
     sources, languages, base = adapter_gamemaker.choose_sources(found, origin, folder)
     fmt = "lines"
@@ -1251,7 +1259,7 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
     if base and base != "en" and "en" in languages:
         log("  ! I'm translating the files in %s: In the game, you'll need to select that language, not English."
             % language.label(base))
-    before = [v["path"] for v in _read_profile(existing).get("file", []) if v.get("path")] if existing else []
+    before = [v for v in _read_profile(existing).get("file", []) if v.get("path")] if existing else []
     if fmt == "lines":
         entries = [{"path": r, "format": "lines"} for r in sources]
     elif fmt == "csv":
@@ -1265,7 +1273,8 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
     if existing:
         profile = _read_profile(existing)
         profile.update({"engine": "gamemaker", "source_language": origin, "target_language": dest_lang,
-                        "backend": backend, "file": entries, "file_language": base, "official_letters": officials,
+                        "backend": backend, "file_language": base, "official_letters": officials,
+                        "file": entries + [v for v in before if v.get("format") == "gamemaker-code"],
                         "game_folder": os.path.abspath(folder).replace(os.sep, "/")})
         path = existing
     else:
@@ -1275,58 +1284,133 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
                    "backend": backend, "file": entries, "file_language": base, "official_letters": officials}
         path = os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
-    _add_gamemaker_code(path, log)
+    asked = _add_gamemaker_code(path, log, outcome, consent)
     # files translated by a previous game profile (e.g. experimental) that must not be translated now
     now = {v["path"] for v in _read_profile(path)["file"]}
-    _put_back_excluded(folder, [p for p in before if p not in now], log)
+    _put_back_excluded(folder, [v["path"] for v in before if v["path"] not in now], log)
+    if asked:
+        if not existing:  # (until the answer nothing changes: the translations of another copy can still be reused)
+            os.remove(path)
+        return asked
     log("== 2/3 GameMaker: I translate the original language text files (automatic backup of the originals)")
     return path, outcome
 
 
-def _code_entry(folder, data, texts):
-    """The game profile entry of the texts written in the code of a GameMaker game (texts: gamemaker_code.CodeTexts)."""
-    entry = {"path": os.path.relpath(data, folder).replace(os.sep, "/"), "format": "gamemaker-code"}
+def _code_entry(folder, data, texts, program=None):
+    """The game profile entry of the texts written in the code of a GameMaker game (texts: gamemaker_code.CodeTexts;
+    with YYC they are in its program: gamemaker_native.NativeTexts)."""
+    entry = {"path": os.path.relpath(program or data, folder).replace(os.sep, "/"), "format": "gamemaker-code"}
+    if program:
+        entry["data_file"] = os.path.relpath(data, folder).replace(os.sep, "/")
     if texts.codes:
         entry["codes"] = texts.codes
     return entry
 
 
-def _add_gamemaker_code(profile_path, log):
-    """A GameMaker game whose text files have few texts can have the others in its code: if so, they go into the game
-    profile too, or, if the code can't be read, that they stay in the original language."""
+EXPERIMENTAL = "experimental"
+
+
+def _program_of(folder, data, log):
+    """The program with the texts of a YYC game, or None if it can't be read or changed."""
+    found = gamemaker_native.programs_of(folder, untranslated(data))
+    if len(found) > 1:
+        log("  The game's folder has more than one program: I'm only translating %s" % os.path.basename(found[0]))
+    return found[0] if found else None
+
+
+def _program_closed(folder, consent, outcome, log):
+    """True if the texts inside the program of a game must stay as they are: on this PC it can't be changed, or the
+    user does not want to (outcome["program_closed"]). consent: True, False (not asked yet) or None (no, or there is
+    nobody to ask)."""
+    for problem in configurator.executable_checks():
+        log("  " + problem)
+        return True
+    if trial.running() or consent is not None or configurator.has_consent(folder):  # (a trial writes nothing)
+        return False
+    outcome["program_closed"] = True
+    return True
+
+
+def _ask_program(folder, program, outcome, consent, log, files=False):
+    """Before translating the texts found inside the program of a game: None if it can be changed, or the outcome with
+    the question for the user. files: the game also has other files to translate (EXPERIMENTAL: not known ones)."""
+    if consent and not trial.running() and not configurator.has_consent(folder):
+        configurator.save_consent(folder)
+    if trial.running() or configurator.has_consent(folder):
+        return None
+    question = QUESTION_PROGRAM % os.path.basename(program)
+    log("  " + question)
+    outcome = dict(outcome, needs_consent=True, program=True)
+    return None, _mark(outcome, "NOT_SUPPORTED", question, engine="gamemaker",
+                       extra={"change_program": True, "other_files": files or False})
+
+
+def _add_gamemaker_code(profile_path, log, outcome, consent=False):
+    """A GameMaker game whose text files have only a part of its texts can have the others in its code: if so, they go
+    into the game profile too, or, if the code can't be read, that they stay in the original language. Returns None, or
+    the outcome with a question for the user (see _ask_program)."""
     profile = _read_profile(profile_path)
     folder = profile["game_folder"]
     data = adapter_gamemaker.data_file(folder)
-    profile["file"] = [v for v in profile["file"] if v.get("format") != "gamemaker-code"]
+    before = [v for v in profile["file"] if v.get("format") == "gamemaker-code"]
+    profile["file"] = [v for v in profile["file"] if v not in before]
     profile.pop("texts_left_in", None)
     scan.save_json(profile_path, profile)
     known = {x[2] for x in Project(profile_path, lambda _m: None).game_texts()} if data else ()
-    if data and len(known) < WHOLE_GAME:
-        interruption.check()
-        enough = max(MIN_BESIDE, len(known))
-        try:
-            texts = gamemaker_code.read(untranslated(data))
-            beside = {t for _, t in texts.units} - known
-            if len(beside) >= enough:
-                log("  The game's text files have only %d texts: also translating the %d in its code (%s)" % (
-                    len(known), len(beside), os.path.basename(data)))
-                profile["file"].append(_code_entry(folder, data, texts))
-                if texts.uncertain():
-                    profile["texts_left_in"] = "code"
-        except gamemaker_code.UnknownCode as e:
-            log(DETAIL + "  Code not read: %s" % e)
-            if len(gamemaker_code.sentences(untranslated(data)) - known) >= enough:
-                profile["texts_left_in"] = "data.win"
-        except (OSError, gamemaker.GameMakerError) as e:  # (YYC: whether it has other texts is not known)
-            log(DETAIL + "  %s" % e)
+    enough = max(MIN_BESIDE, len(known)) if len(known) < WHOLE_GAME else max(WHOLE_GAME, len(known) // 4)
+    if not data:
+        return None
+    interruption.check()
+    program = None
+    try:
+        original = untranslated(data)
+        yyc = gamemaker.compiled_natively(original)
+        if yyc or len(known) >= WHOLE_GAME:  # (first of all, the sentences that there are: it takes little)
+            if len(gamemaker_code.sentences(original) - known) < enough:
+                return None
+        if yyc:
+            program = _program_of(os.path.dirname(data), data, log)
+            if not program or _program_closed(folder, consent, outcome, log):
+                profile["texts_left_in"] = "program"
+                scan.save_json(profile_path, profile)
+                return None
+            texts = _read_program(program, data, log)
+        else:
+            texts = gamemaker_code.read(original)
+        beside = {t for _, t in texts.units} - known
+        if len(beside) >= enough:
+            asked = _ask_program(folder, program, outcome, consent, log, files=True) if program else None
+            if asked:
+                profile["texts_left_in"] = "program"
+                profile["file"] += before  # (until the answer nothing changes)
+                scan.save_json(profile_path, profile)
+                return asked
+            log("  The game's text files have %d texts: also translating the %d in its code (%s)" % (
+                len(known), len(beside), os.path.basename(program or data)))
+            profile["file"].append(_code_entry(folder, data, texts, program))
+            if texts.uncertain():
+                profile["texts_left_in"] = "code"
+    except gamemaker_code.UnknownCode as e:
+        log(DETAIL + "  Code not read: %s" % e)
+        if len(gamemaker_code.sentences(untranslated(data)) - known) >= enough:
+            profile["texts_left_in"] = "program" if program else "data.win"
+    except (OSError, gamemaker.GameMakerError) as e:
+        log(DETAIL + "  %s" % e)
     scan.save_json(profile_path, profile)
+    return None
+
+
+def _read_program(program, data, log):
+    log("  Reading the texts inside the game's program (%s): it takes one or two minutes" % os.path.basename(program))
+    return gamemaker_native.read(untranslated(program), untranslated(data))
 
 
 def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, backend="google",
-                            translate_anyway=False, other_files=()):
+                            translate_anyway=False, other_files=(), consent=False):
     """Game profile for a GameMaker game without text files: the texts written in its code, in data.win (see
-    gamemaker_code). (None, outcome) with the reason if they can't be translated. other_files: how many texts each of
-    the files that PatchSmith does not know has; None if the code does not have more."""
+    gamemaker_code) or, with YYC, in its program (see gamemaker_native). (None, outcome) with the reason if they can't
+    be translated. other_files: how many texts each of the files that PatchSmith does not know has; None if the code
+    does not have more."""
     data = adapter_gamemaker.data_file(folder)
     if data is None:
         return None
@@ -1334,12 +1418,21 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
     existing = existing or find_profile(folder)
     log("== 2/3 GameMaker: texts written in the game's code (%s)" % os.path.basename(data))
     interruption.check()
-    reason, texts = None, None
+    reason, texts, program = None, None, None
     try:
-        texts = gamemaker_code.read(untranslated(data))
+        if gamemaker.compiled_natively(untranslated(data)):
+            program = _program_of(folder, data, log)
+            found = len(gamemaker_code.sentences(untranslated(data)))
+            if program and (not other_files or found >= max(MIN_BESIDE, sum(other_files))):
+                if _program_closed(folder, consent if other_files else False, outcome, log):
+                    return None if other_files else (None, _mark(
+                        outcome, "NOT_SUPPORTED", configurator.executable_checks()[0], engine="gamemaker",
+                        actions=["restore"] if installed_translation(folder) else []))
+                texts = _read_program(program, data, log)
+        texts = texts or gamemaker_code.read(untranslated(data))
     except gamemaker_code.UnknownCode as e:
         log(DETAIL + "  Code not read: %s" % e)
-        reason = REASON_GAMEMAKER_UNKNOWN
+        reason = REASON_PROGRAM_UNKNOWN if program else REASON_GAMEMAKER_UNKNOWN
     except gamemaker.GameMakerError as e:
         log(DETAIL + "  %s" % e)
         reason = REASON_GAMEMAKER_YYC
@@ -1364,12 +1457,16 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
         % (len(texts.units), len(uncertain)))
     for why, n in collections.Counter(texts.kept.values()).most_common(12):
         log(DETAIL + "    not translated, %s: %d" % (why, n))
+    asked = _ask_program(folder, program, outcome, consent, log, files=other_files and EXPERIMENTAL) if program \
+        else None
+    if asked:
+        return asked
     profile = _read_profile(existing) if existing else {"name": name_for_folder(folder)}
     for key in ("file_language", "official_letters", "texts_left_in"):
         profile.pop(key, None)
     profile.update({"game_folder": os.path.abspath(folder).replace(os.sep, "/"), "engine": "gamemaker",
                     "source_language": origin, "target_language": dest_lang, "backend": backend,
-                    "file": [_code_entry(folder, data, texts)]})
+                    "file": [_code_entry(folder, data, texts, program)]})
     if other_files or uncertain:
         profile["texts_left_in"] = "other_files" if other_files else "code"
     path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
@@ -1685,6 +1782,18 @@ def folder_languages(folder, relative):
     names = {os.path.splitext(os.path.basename(r))[0] for r in adapter_gamemaker.language_json_files(folder)
             if adapter_gamemaker.family(r) == family}
     return names | {os.path.splitext(os.path.basename(relative))[0]}
+
+
+def _accept_updates(existing, backend, log):
+    """Before looking for the texts of a game already translated: its files that an update has changed since then are
+    the new originals, so also their new texts are found (see adapter_gamemaker.read_original)."""
+    if existing and not trial.running():
+        try:
+            project = Project(existing, log, test=(backend == "fake"))
+        except (OSError, RuntimeError, ValueError) as e:  # (a damaged file: this translation may not need it)
+            log("  ! %s" % e)
+            return
+        project.accept_updates()
 
 
 def _put_back_excluded(folder, rel_paths, log):
@@ -2214,6 +2323,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     # adds nothing to the game, it is the game's own setting (or just the advice on where to choose it).
     if has_anticheat(outcome):
         return _refuse_anticheat(folder, outcome, log)
+    _accept_updates(existing, backend, log)
     if unity_engine(outcome):
         return _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend, translate_anyway)
     if unreal_engine(outcome):
@@ -2224,7 +2334,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
             return result
     if gamemaker_engine(outcome):
         result = _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backend,
-                                       translate_anyway)
+                                       translate_anyway, consent)
         if result is not None:
             return result
     if godot_engine(outcome):
@@ -2315,7 +2425,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
         force = force or bool(chosen.intersection(v.get("path") for v in _read_profile(existing).get("file", [])))
     if gamemaker_engine(outcome) and (not chosen or not force):
         result = _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, backend, translate_anyway,
-                                         [c["readable_strings"] for c in candidates if c["path"] in chosen])
+                                         [c["readable_strings"] for c in candidates if c["path"] in chosen], consent)
         if result is not None:
             return result
     if not new["file"]:
@@ -2345,6 +2455,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
                             engine=(outcome.get("main_engine") or "").lower() or None,
                             actions=["experimental", "create_report"], extra={"detected_engine": engine})
 
+    earlier = [f for f in _read_profile(existing).get("file", []) if f.get("path")] if existing else []
     if existing and not regenerate:
         with open(existing, encoding="utf-8") as f:
             profile, added = _merge(legacy.load(f), new, log)
@@ -2366,6 +2477,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
         profile = new
         path = existing or os.path.join(profiles_folder(), name + ".json")
         log(DETAIL + "Profile created: %s" % path)
+    before = [f["path"] for f in profile["file"]] + [f["path"] for f in earlier if f.get("format") == "gamemaker-code"]
     profile.pop("texts_left_in", None)
     if out_of_reach:  # experimental: at the end it is said that the rest of the game is not translated
         profile["texts_left_in"] = out_of_reach[0]
@@ -2378,8 +2490,14 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
             profile["texts_left_in"] = left_in
     scan.save_json(path, profile)
     if gamemaker_engine(outcome):
-        _add_gamemaker_code(path, log)
+        asked = _add_gamemaker_code(path, log, outcome, consent)
+        if asked:
+            if not existing:  # (as in _prepare_gamemaker)
+                os.remove(path)
+            return asked
         profile = _read_profile(path)
+        now = {f["path"] for f in profile["file"]}
+        _put_back_excluded(folder, [p for p in before if p not in now], log)
     for f in profile["file"]:
         kind = "interface (menu)" if f.get("format") == "web-ui" else \
             "text table (column %s)" % f.get("column") if f.get("format") == "csv" else \
@@ -2542,6 +2660,8 @@ def _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regen
         if "outcome" not in outcome:  # every exit has its own outcome: this is only a fallback
             _mark(outcome, "NOT_SUPPORTED", "I haven't found a safe way to translate this game.",
                    actions=["create_report"])
+        if outcome.get("program"):  # (after the answer it starts again, with the same choices)
+            outcome["outcome"].extra.update(reuse=False if moved else reuse, regenerate=regenerate)
         return None, False, outcome
     if reuse and not moved:
         _copy_translations(reuse, path, log)

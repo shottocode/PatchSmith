@@ -184,19 +184,21 @@ class Code:
                                 read_string(self.data, name))
 
     def used_as_names(self):
-        """Positions in STRG of the strings that other chunks point to: names of variables, functions, assets..."""
-        by_pointer = {p + 4: i for i, p in enumerate(self.string_pointers)}
-        found = set()
-        for name, (start, size) in self.table.items():
-            if name in ("STRG", "TXTR", "AUDO", "CODE"):
-                continue
-            start = (start + 3) // 4 * 4
-            for value in struct.unpack_from("<%dI" % (size // 4), self.data, start):
-                if value in by_pointer:
-                    found.add(by_pointer[value])
-        for p in self._list("CODE"):
-            found.add(by_pointer.get(self._u32(p)))
-        return found - {None}
+        """The texts that are also names of variables, functions, assets..."""
+        return names_in(self.data, [self._u32(p) for p in self._list("CODE")])
+
+
+def names_in(data, others=()):
+    """The strings of a data.win that its other chunks point to: names of variables, functions, assets... others: more
+    pointers to names."""
+    table = pieces(data)
+    start = table["STRG"][0]
+    strings = {p + 4 for p in struct.unpack_from("<%dI" % struct.unpack_from("<I", data, start)[0], data, start + 4)}
+    found = strings.intersection(others)
+    for name, (start, size) in table.items():
+        if name not in ("STRG", "TXTR", "AUDO", "CODE"):
+            found |= strings.intersection(struct.unpack_from("<%dI" % (size // 4), data, (start + 3) // 4 * 4))
+    return {read_string(data, p) for p in found}
 
 
 # --- what the functions of GameMaker do with the texts they receive ---------------------------------------------------
@@ -214,7 +216,7 @@ _CHANGED = {
     "string_trim": (0,), "string_trim_start": (0,), "string_trim_end": (0,), "string_concat": None,
     "string_concat_ext": (0,), "string_join": None, "string_join_ext": (0, 1), "string_split": (0,),
     "string_split_ext": (0,), "string_ext": (0, 1), "string_format": (0,), "string_letters": (0,),
-    "string_digits": (0,), "string_lettersdigits": (0,)}
+    "string_digits": (0,), "string_lettersdigits": (0,), "@@string@@": None}
 _SAME = {
     "string": None, "string_hash_to_newline": (0,), "choose": None, "@@NewGMLArray@@": None, "array_create": (1,),
     "array_get": (0,), "array_concat": None, "array_first": (0,), "array_last": (0,), "array_pop": (0,),
@@ -223,7 +225,7 @@ _SAME = {
     "ds_queue_head": (0,), "ds_queue_tail": (0,), "ds_stack_pop": (0,), "ds_stack_top": (0,),
     "ds_priority_find_min": (0,), "ds_priority_find_max": (0,), "ds_priority_delete_min": (0,),
     "ds_priority_delete_max": (0,), "ds_map_find_first": (0,), "ds_map_find_next": (0,), "is_undefined": (),
-    "@@try_hook@@": (), "variable_clone": (0,), "script_get_name": ()}
+    "@@try_hook@@": (), "variable_clone": (0,), "script_get_name": (), "@@array_get@@": (0,)}
 # the values from this argument on go into the list, array or map of the first one
 _PUT = {"array_push": 1, "array_insert": 2, "array_set": 2, "array_set_post": 2, "array_set_pre": 2, "array_copy": 2,
         "ds_list_add": 1, "ds_list_insert": 2, "ds_list_set": 2, "ds_list_replace": 2, "ds_queue_enqueue": 1,
@@ -255,7 +257,7 @@ _HARMLESS = re.compile(
     r"@@(Global|This|Other|throw|finish_catch|finish_finally|try_unhook|SetStatic|CopyStatic|NullObject)@@|"
     r"timeline_\w+|time_source_(?!create)\w+|call_later|call_cancel|alarm_\w+|sleep|bool)$")
 
-MARKER = "looked for in other texts"
+MARKER, _SOUGHT = "looked for in other texts", "\0"  # (_SOUGHT: and the word)
 SHOWN, DIRECT, HASH, CHANGED = "shown", "direct", "hash", 1
 _NOT_A_REASON = {SHOWN, DIRECT, HASH}
 
@@ -605,7 +607,7 @@ class Analysis:
                 return nothing
         if name in _CHANGED or name in _SAME:
             wanted = _CHANGED.get(name, ()) if name in _CHANGED else _SAME[name]
-            changed = CHANGED if name in _CHANGED else 0
+            changed = CHANGED if name in _CHANGED or name == "string" and len(arguments) > 1 else 0
             output = set()
             if name == "string_hash_to_newline" and arguments:
                 self._both_ends(arguments[0], HASH)
@@ -613,7 +615,7 @@ class Analysis:
                 if wanted is None or i in wanted:
                     output |= {(n, c or changed) for n, c in a[1]}
                 elif name.startswith(("string_replace", "string_split")) and i == 1:
-                    self._marker(a)
+                    self._marker(a, arguments[0])
                 elif name == "ds_map_find_value" or name == "ds_map_find_next":
                     self._both_ends(a, "key")
             return frozenset(output)
@@ -625,7 +627,7 @@ class Analysis:
                     self._both_ends(a, "key")
             return nothing
         if name in _SEARCH and len(arguments) > 1:
-            self._marker(arguments[0])
+            self._marker(arguments[0], arguments[1])
             words = {self.code.strings[n[1]] for n, _ in arguments[0][1] if n[0] == "text"}
             if any(readable(w) and not _SIGNS.intersection(w) for w in words):  # string_pos("Boss", name): like a ==
                 self._both_ends(arguments[1], "compared")
@@ -656,9 +658,14 @@ class Analysis:
                 self._both_ends(a, "given to " + name)
         return nothing
 
-    def _marker(self, value):
+    def _marker(self, value, where):
+        """A text looked for inside others (where)."""
         self._both_ends(value, MARKER)
-        self.markers.update(n[1] for n, _ in value[1] if n[0] == "text")
+        found = {n[1] for n, _ in value[1] if n[0] == "text"}
+        self.markers |= found
+        for i in found:
+            if not _SIGNS.intersection(self.code.strings[i]):
+                self._both_ends(where, _SOUGHT + self.code.strings[i])
 
     def _field(self, name, arguments):
         """Variables read and written by their name: struct[$ "name"], variable_global_get("name")..."""
@@ -680,19 +687,36 @@ class Analysis:
         """Calls of a function kept in a variable: the functions that can be there receive the arguments."""
         for _ in range(4):
             before = sum(map(len, self.edges.values()))
-            held = collections.defaultdict(set)
-            for node in [n for n in list(self.edges) if n[0] == "function"]:
-                seen, queue = {node}, [node]
-                while queue:
-                    for n, _ in self.edges.get(queue.pop(), ()):
-                        if n not in seen:
-                            seen.add(n)
-                            held[n].add(node[1])
+            back = collections.defaultdict(list)
+            for a, targets in self.edges.items():
+                for b, _ in targets:
+                    back[b].append(a)
+            useful = {n for sources, _, _ in self.calls for n, _ in sources}  # what can lead to one of the calls
+            queue = list(useful)
+            while queue:
+                for n in back.get(queue.pop(), ()):
+                    if n not in useful:
+                        useful.add(n)
+                        queue.append(n)
+            nodes = sorted((n for n in useful if n[0] == "function"), key=lambda n: str(n[1]))
+            held = {n: 1 << i for i, n in enumerate(nodes)}  # {node: one bit for each function that can be there}
+            queue = collections.deque(held)
+            waiting = set(queue)
+            while queue:
+                node = queue.popleft()
+                waiting.discard(node)
+                here = held[node]
+                for n, _ in self.edges.get(node, ()):
+                    if n in useful and here & ~held.get(n, 0):
+                        held[n] = held.get(n, 0) | here
+                        if n not in waiting:
+                            waiting.add(n)
                             queue.append(n)
             for sources, arguments, result in self.calls:
-                functions = set()
+                every = 0
                 for n, _ in sources:
-                    functions |= {n[1]} if n[0] == "function" else held.get(n, set())
+                    every |= held.get(n, 0)
+                functions = [n[1] for n, bit in zip(nodes, bin(every)[:1:-1]) if bit == "1"]
                 for f in functions:
                     code = f if f in self.by_name else "gml_Script_" + str(f)
                     if code in self.by_name:
@@ -715,7 +739,7 @@ class Analysis:
         while queue:
             node = queue.pop()
             for a in sources.get(node, ()):
-                if a[0] in ("argument", "name", "local", "result") and (a, 0) not in self.edges[node]:
+                if a[0] in ("argument", "name", "local", "result", "met") and (a, 0) not in self.edges[node]:
                     self.edges[node].add((a, 0))
                     if a not in self.filled:
                         self.filled.add(a)
@@ -740,6 +764,10 @@ class Analysis:
             for b, c in targets:
                 back[b, 0].add((a, 0)) if not c else back[b, 1].add((a, 0))
                 back[b, 1].add((a, 1))
+        unread = set(self.not_followed)
+        for node in list(back) if unread else ():
+            if node[0][0] == "argument" and node[0][1] in unread:
+                self._both_ends((16, {(node[0], 0)}, None), "code not understood")
         what = collections.defaultdict(set)
         for ends, changed in ((self.ends, 0), (self.changed_ends, 1)):
             by_end = collections.defaultdict(set)
@@ -749,6 +777,7 @@ class Analysis:
             for h, start in by_end.items():
                 what[h] |= start
         self.where = {i: set() for i in self.literals}
+        self.sought = collections.defaultdict(set)  # {position: the words that the game looks for in that text}
         for h, start in what.items():
             seen, queue = set(start), list(start)
             while queue:
@@ -758,7 +787,10 @@ class Analysis:
                         queue.append(s)
             for node, _ in seen:
                 if node[0] == "text" and node[1] in self.where:
-                    self.where[node[1]].add(h)
+                    if h.startswith(_SOUGHT):
+                        self.sought[node[1]].add(h[len(_SOUGHT):])
+                    else:
+                        self.where[node[1]].add(h)
         for i in self.direct:
             self.where[i].add(DIRECT)
 
@@ -796,6 +828,7 @@ def sentence(text):
 
 _SIGNS = set("#$%&*+/<=>@[\\]^_`{|}~")
 _HASH = re.compile(r"(?<!\\)#")
+_ORDINARY = re.compile(r"[^\W\d_][^\W\d_A-Z]*(?:[ '-][^\W\d_][^\W\d_A-Z]*)*$")  # "it", "Battle Barge"; not "PLAYER"
 NAME, NO_WORDS, UNSURE, OTHER_LANGUAGE = "also a name in the game", "no words", "not sure that it is shown", \
     "in another language"
 
@@ -809,14 +842,17 @@ class CodeTexts:
         if yyc_compiled(data):
             raise GameMakerError("the game's code is in its executable (YYC)")
         code = Code(data)
-        self.data, self.strings = data, code.strings
-        analysis = Analysis(code)
+        self.data = data
+        self._choose(code, Analysis(code), code.used_as_names())
+
+    def _choose(self, code, analysis, names):
+        """names: the texts that the game also uses as names."""
+        self.strings = code.strings
         self.not_followed = analysis.not_followed
         reasons, shown = collections.defaultdict(set), collections.defaultdict(set)
         for i, happens in analysis.where.items():  # the same text can be there twice: the reasons hold for both
             reasons[code.strings[i]] |= happens - _NOT_A_REASON
             shown[code.strings[i]] |= happens & _NOT_A_REASON
-        names = {code.strings[i] for i in code.used_as_names()}
         good, self.kept = [], {}
         for i in sorted(analysis.literals):
             text = code.strings[i]
@@ -842,11 +878,14 @@ class CodeTexts:
                 text = _HASH.sub("\n", text)
             self.units.append((i, text))
         # what the code looks for in the texts: the words it replaces, and the signs it treats in a special way
+        # (an ordinary word like "it", only if it is in one of the texts where the game surely looks for it)
         inside = "\n".join(t for _, t in self.units)
+        sought = {m for i, t in self.units for m in analysis.sought.get(i, ())
+                  if re.search(r"(?<![^\W\d_])%s(?![^\W\d_])" % re.escape(m), t)}
         direct = {code.strings[i] for i in analysis.markers}
         looked_for = direct | {code.strings[i] for i, w in analysis.where.items() if MARKER in w}
         self.codes = sorted(m for m in looked_for if len(m) > 1 and m == m.strip() and m in inside
-                            and (m in direct or _SIGNS.intersection(m)))
+                            and (m in sought or _SIGNS.intersection(m) or m in direct and not _ORDINARY.match(m)))
         self.signs = _SIGNS & (looked_for | {code.strings[i] for i, w in analysis.where.items() if "compared" in w})
 
     def _other_language(self, text):
