@@ -5,10 +5,12 @@ as "Browse…" does. If there are none, the window says so.
 
 The third column says which games PatchSmith translated, and which of them lost the translation or got new files with an
 update (checks.translated_games: read only, it comes a moment after the list). The translated games whose folder was
-chosen with "Browse…" are listed too.
+chosen with "Browse…" are listed too. Of the Steam games that PatchSmith has not translated it says whether they are
+already in the chosen language ("To"), from Steam's data on this PC (with_languages: no network); "Hide those already
+in..." leaves the games still to translate, and those of which it is not known.
 
-With more than one game selected (Ctrl or Shift, as in Explorer) the button translates them one after the other
-(gui_queue.py).
+With more than one game selected (Ctrl or Shift, as in Explorer; Ctrl+A for the whole list) the button translates them
+one after the other (gui_queue.py).
 
 Keyboard: what you type searches (also the store and the state: "gog", "translated"); down arrow (or Enter) from the
 search goes to the list (or chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc
@@ -21,11 +23,13 @@ import tkinter as tk
 import unicodedata
 from tkinter import font as tkfont, ttk
 
-from . import auto as automatic, checks, stores, theme, ui_language as ui
+from . import auto as automatic, checks, language, official_language, steam, stores, theme, ui_language as ui
 
 # of the list, in characters (name and store) and lines: the window's size follows the font's (high-DPI screens)
 WIDTH, STORE_WIDTH, STATE_WIDTH, LINES = 44, 15, 20, 14
 STATES = {"translated": "Translated", "updated": "Game updated", "removed": "Translation lost"}
+OTHER_LANGUAGE = "Translated (%s)"  # by PatchSmith, but not into the chosen language
+LANGUAGES = {True: "Already in %s", False: "Not in %s"}  # the Steam games without one of those states
 OTHER_FOLDER = "Other folder"  # in place of the store
 NO_GAMES = ("I haven't found any games installed by Steam, Epic Games, GOG or the other stores on this PC. Choose the "
             "game's folder with \"Browse…\" in the main window.")
@@ -39,7 +43,36 @@ def _comparable(text):
 
 def state_label(game):
     """What the third column says of a game, in the interface's language (a list is not translated by itself)."""
-    return ui.translate(STATES[game["state"]]) if game.get("state") else ""
+    if game.get("into"):
+        return ui.translate(OTHER_LANGUAGE % language.NAMES[game["into"]])
+    return ui.translate(STATES[game["state"]] if game.get("state") else game.get("language") or "")
+
+
+def with_languages(games, dest_lang):
+    """The Steam games with their 'language' (see LANGUAGES) and, if they are already in 'dest_lang' (or in its other
+    variety, as for "Analyze and translate"), with 'already'. Those of which Steam's data on this PC say nothing, and
+    those of the other stores, stay as they are."""
+    names = [name for _, name in official_language._steam_names(dest_lang)]
+    output = []
+    for game in games:
+        known = None
+        if names and game.get("appid"):
+            try:
+                known = steam.official_from_info(steam._find_info(game["appid"]) or {})
+            except Exception:  # noqa: BLE001 - damaged data: the list is of use without the languages too, at once
+                names = []
+        if known:
+            already = any(known.get(name, {}).get("supported") for name in names)
+            game = dict(game, already=already, language=LANGUAGES[already] % language.NAMES[dest_lang])
+        output.append(game)
+    return output
+
+
+def to_translate(games):
+    """Without the games already in the chosen language, on their own or thanks to PatchSmith. Those that an update
+    changed, or that lost the translation, stay."""
+    return [g for g in games if g.get("state") in ("updated", "removed")
+            or not (g.get("already") or g.get("state") == "translated" and not g.get("into"))]
 
 
 def search(games, text):
@@ -49,20 +82,24 @@ def search(games, text):
         g["name"], g["store"], state_label(g))) for w in words)]
 
 
-def with_states(games, translated):
-    """The games with their 'state' ([(folder, state)] of checks.translated_games: the folder can be inside that of the
-    store, or contain it), plus the translated ones that no store lists; in alphabetical order."""
+def with_states(games, translated, dest_lang):
+    """The games with their 'state' ([(folder, state, language)] of checks.translated_games: the folder can be inside
+    that of the store, or contain it), and with 'into' if they are translated into another language than 'dest_lang',
+    plus the translated ones that no store lists; in alphabetical order."""
     games, others = [dict(g) for g in games], []
-    for folder, state in translated:
+    for folder, state, into in translated:
+        other = {"into": into} if state == "translated" and into in language.NAMES and \
+            not language.same_variety(into, dest_lang) else {}
         mine = [g for g in games if automatic._inside(folder, g["folder"])] or \
             [g for g in games if automatic._inside(g["folder"], folder)]
         for g in mine:
             now = g.get("state")
             if now is None or checks.STATE_ORDER.index(state) < checks.STATE_ORDER.index(now):
-                g["state"] = state
+                g.pop("into", None)
+                g.update(other, state=state)
         if not mine:
-            others.append({"name": automatic.game_title(folder), "folder": folder,
-                           "store": ui.translate(OTHER_FOLDER), "state": state})
+            others.append(dict(other, name=automatic.game_title(folder), folder=folder,
+                               store=ui.translate(OTHER_FOLDER), state=state))
     return sorted(games + others, key=lambda g: _comparable(g["name"])) if others else games
 
 
@@ -78,6 +115,7 @@ class Window:
         self.is_closed = False
         self._waiting = self._waiting_states = None
         self._read = []  # the background reading puts its results here: the games, then the states
+        self._dest_lang = app._target_lang()
 
         top = self.top = tk.Toplevel(app.root)
         top.withdraw()
@@ -96,12 +134,19 @@ class Window:
         self.search_entry = ttk.Entry(bar, textvariable=self.search)
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.search.trace_add("write", lambda *_a: self.update_list())
+        # (shown by update_list when there are some)
+        self.only_to_translate = tk.BooleanVar(value=False)
+        self.check_to_translate = ttk.Checkbutton(
+            bar, text="Hide those already in %s" % language.NAMES[self._dest_lang], variable=self.only_to_translate,
+            command=self.update_list)
 
         # the lines as tall as the font (ttk's 20 pixels cut the letters when Windows enlarges the text)
         letters = tkfont.nametofont("TkDefaultFont", root=top)
         line = max(20, letters.metrics("linespace") + 6)
         ttk.Style(app.root).configure("Games.Treeview", rowheight=line)
         width, store, state = (letters.measure("n") * n for n in (WIDTH, STORE_WIDTH, STATE_WIDTH))
+        state = max([state] + [letters.measure(ui.translate(text % language.NAMES[self._dest_lang])) + 16
+                               for text in LANGUAGES.values()])
         items_frame = ttk.Frame(frame)
         items_frame.grid(row=1, column=0, sticky="nsew")
         items_frame.columnconfigure(0, weight=1)
@@ -124,11 +169,13 @@ class Window:
         self.btn_cancel.pack(side="right")
         self.btn_choose = ttk.Button(buttons, text="Choose", command=self.confirm)
         self.btn_choose.pack(side="right", padx=6)
-        ttk.Label(buttons, text="Ctrl+click: more than one game", style="Status.TLabel").pack(side="left")
+        ttk.Label(buttons, text="Ctrl+click: more than one game. Ctrl+A: all.", style="Status.TLabel").pack(side="left")
 
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_button())
         self.tree.bind("<Double-1>", self._double_click)
         self.tree.bind("<Return>", self.confirm)
+        for hotkey in ("<Control-a>", "<Control-A>"):
+            self.tree.bind(hotkey, self._select_all)
         self.search_entry.bind("<Return>", self.confirm)
         self.search_entry.bind("<Down>", self._go_to_list)
         self.btn_choose.bind("<Return>", self.confirm)
@@ -160,7 +207,7 @@ class Window:
     def _look(self):
         """(in the background)"""
         try:
-            self._read.append(stores.installed_games())
+            self._read.append(with_languages(stores.installed_games(), self._dest_lang))
         except Exception as e:  # noqa: BLE001 - said by the window (_wait), as for the errors in its commands
             self._read.append(e)
             return
@@ -187,12 +234,14 @@ class Window:
             self._waiting_states = self.top.after(100, self._wait_states)
         elif self._read[1]:
             chosen = {self.shown[int(i)]["folder"] for i in self.tree.selection()} if self.shown else ()
-            self.games = with_states(self.games, self._read[1])
+            self.games = with_states(self.games, self._read[1], self._dest_lang)
             self.update_list()
             again = [str(i) for i, g in enumerate(self.shown) if g["folder"] in chosen]
             if again:  # what was selected stays selected
                 self._select(int(again[0]))
                 self.tree.selection_set(again)
+            elif chosen:  # hidden now: not another game in its place
+                self.tree.selection_set(())
 
     # --- list ---------------------------------------------------------------------------------------------
 
@@ -208,7 +257,14 @@ class Window:
     def update_list(self):
         if self._waiting is not None:  # still looking for the games: what was typed counts at the end
             return
-        self.shown = search(self.games or [], self.search.get())
+        games = self.games or []
+        if len(to_translate(games)) == len(games):
+            self.check_to_translate.pack_forget()
+        elif not self.check_to_translate.winfo_manager():
+            self.check_to_translate.pack(side="right", padx=(12, 0), before=self.search_entry)
+        if self.only_to_translate.get():
+            games = to_translate(games)
+        self.shown = search(games, self.search.get())
         self.tree.delete(*self.tree.get_children())
         for i, g in enumerate(self.shown):
             self.tree.insert("", "end", iid=str(i), values=(g["name"], g["store"], state_label(g)))
@@ -216,7 +272,8 @@ class Window:
             self._select(self._current() if not self.search.get().strip() else 0)
             self._show()
         else:
-            self._show("No game with this name." if self.games else NO_GAMES)
+            self._show("No game with this name." if games else NO_GAMES if not self.games else
+                       "All these games are already in %s." % language.NAMES[self._dest_lang])
 
     def _current(self):
         """The line of the game already in the main window's field (otherwise the first one)."""
@@ -233,6 +290,10 @@ class Window:
         selected = len(self.tree.selection()) if self.shown else 0
         self.btn_choose.state(["!disabled"] if selected else ["disabled"])
         self.btn_choose.configure(text="Translate %d games" % selected if selected > 1 else "Choose")
+
+    def _select_all(self, _event=None):
+        self.tree.selection_set(self.tree.get_children())
+        return "break"
 
     def _go_to_list(self, _event=None):
         if self.shown:

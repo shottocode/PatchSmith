@@ -36,7 +36,7 @@ from tkinter import ttk  # noqa: E402
 
 import fake_web_game  # noqa: E402
 from patchsmith import (auto as automatic, checks, github, interruption, outcome, gui, gui_games, ollama, progress,
-                        project, report, stores, theme, ui_language, updater)  # noqa: E402
+                        project, report, steam, stores, theme, ui_language, updater)  # noqa: E402
 
 # the expected title of the "Analyze and translate" end dialog for each outcome
 TITLES = {"OK": "Translation installed", "PARTIAL": "Translation partially installed",
@@ -305,8 +305,10 @@ def _trial_installed_games(base):
         extra = os.path.join(base, "games", "Chosen by hand")
         late = threading.Event()
         checks.translated_games = lambda: late.wait(20) and [
-            (os.path.join(games[1]["folder"], "app"), "translated"), (games[3]["folder"], "updated"),
-            (games[3]["folder"], "translated"), (games[2]["folder"], "removed"), (extra, "translated")]
+            (os.path.join(games[1]["folder"], "app"), "translated", "it"), (games[3]["folder"], "updated", "it"),
+            (games[3]["folder"], "translated", "it"), (games[2]["folder"], "removed", "it"),
+            (extra, "translated", "it")]
+        real_target, app._target_lang = app._target_lang, lambda: "it"
         try:
             w = window()
             w._select(3)
@@ -324,7 +326,7 @@ def _trial_installed_games(base):
             in_italian = [w.tree.item(i, "values")[2] for i in w.tree.get_children()]
             app._change_ui("en")
         finally:
-            checks.translated_games = real_states
+            checks.translated_games, app._target_lang = real_states, real_target
             late.set()
         check("Installed games: the list first, then which ones are translated, updated or lost the translation, also "
               "those chosen with 'Browse…'; the selection stays (%s)" % rows, before == [""] * 5 and [
@@ -334,6 +336,63 @@ def _trial_installed_games(base):
               and rows[1][1] == "Other folder" and chosen_name == "Stop"
               and by_state == ["Chosen by hand", "Lantern Keeper"]
               and in_italian == ["", "Tradotto", "Tradotto", "Traduzione persa", "Gioco aggiornato", ""])
+        official = {"1": "italian", "2": "english", "4": "italian"}
+
+        def data_of(appid):
+            if appid == "5":
+                raise steam.SteamError("damaged")
+            return {"common": {"supported_languages": {official[appid]: {"supported": "true"}}}} \
+                if appid in official else None
+        real_data, steam._find_info = steam._find_info, data_of
+        real_target, app._target_lang = app._target_lang, lambda: "it"
+        late.clear()
+        checks.translated_games = lambda: late.wait(20) and [
+            (games[1]["folder"], "translated", "it"), (games[3]["folder"], "updated", "it"),
+            (games[4]["folder"], "translated", "fr")]
+        answer["games"] = [dict(g, appid=str(i + 1)) for i, g in enumerate(games)]
+        w.close()
+        try:
+            w = window()
+            w.check_to_translate.invoke()  # before the states
+            w._select(shown(w).index("Lantern Keeper"))
+            late.set()
+            _pump(root, lambda: w._waiting_states is None)
+            gone = shown(w), w.tree.selection(), w.btn_choose.instate(["disabled"])
+            w.check_to_translate.invoke()
+            rows = {v[0]: v[2] for v in (w.tree.item(i, "values") for i in w.tree.get_children())}
+            there = w.check_to_translate.winfo_manager(), str(w.check_to_translate.cget("text"))
+            w.check_to_translate.invoke()
+            left = shown(w)
+            w.tree.focus_force()
+            w.tree.event_generate("<Control-a>")
+            root.update()
+            all_of_them = str(w.btn_choose.cget("text"))
+            w.search.set("harbor")
+            hidden = shown(w), str(w.message.cget("text"))
+            w.close()
+            answer["games"] = answer["games"][:1]
+            checks.translated_games = lambda: []
+            w = window()
+            w.check_to_translate.invoke()
+            only_that = shown(w), str(w.message.cget("text"))
+            w.close()
+            answer["games"] = games
+            w = window()
+            others = w.check_to_translate.winfo_manager(), {w.tree.item(i, "values")[2] for i in w.tree.get_children()}
+        finally:
+            late.set()
+            steam._find_info, app._target_lang = real_data, real_target
+            checks.translated_games, answer["games"] = real_states, games
+        check("Installed games: whether the Steam games are already in the chosen language, if Steam's data say it (%s)"
+              % rows, rows == {"Azure Harbor": "Already in Italian", "Lantern Keeper": "Translated", names[2]: "",
+                               "Stop": "Game updated", "Zeppelin Days": "Translated (French)"})
+        check("Installed games: the selected one translated meanwhile and hidden: no other one in its place (%s)"
+              % (gone,), gone == (names[2:], (), True))
+        check("Installed games: without those already in that language, and Ctrl+A for all the others (%s)" % left,
+              there == ("pack", "Hide those already in Italian") and left == names[2:]
+              and all_of_them == "Translate 3 games" and hidden == ([], "No game with this name.")
+              and only_that == ([], "All these games are already in Italian."))
+        check("Installed games: games of which nothing is known: no language, nothing to hide", others == ("", {""}))
         w._esc()
         check("Installed games: Esc with an empty search closes, and the folder stays as it was", w.is_closed
               and not w.top.winfo_exists() and app.folder.get() == browsed)

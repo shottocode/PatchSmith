@@ -7,6 +7,9 @@ change in XUnity's cache) and closes the window; then PatchSmith writes them to 
 (with the preliminary checks: with the game closed). "Re-translate selected…", "Re-translate everything with Quality…"
 and "Start over…" become operations of the main window (with "Stop" and the end window).
 
+"Previous translation…", there when a translation has been replaced from here, puts back the one of before: of the
+chosen lines, or of all those changed by one of the last operations (corrections.previous).
+
 "Excel…" puts the lines of the list in an Excel file, and brings back the ones corrected there (spreadsheet.py): they
 become changes of this window, to look at and to save like the others.
 
@@ -22,6 +25,7 @@ from tkinter import filedialog, ttk
 from . import corrections, gui_shared, report, shared_translation, spreadsheet, ui_language as ui, theme
 
 PAGE = 300  # list lines shown together
+OPERATIONS = 3  # the last ones whose lines can go back together, in "Previous translation…"
 CELL_WIDTH = 160  # characters shown in a cell (the whole text is below, in the chosen line)
 COLUMNS = (("original", "Original", 280), ("translation", "Translation", 280), ("limit", "Limit", 70),
            ("problem", "Problem", 230))
@@ -145,6 +149,9 @@ class Window:
         self.warning = ui.TextVar()
         self.warning_label = ttk.Label(info, textvariable=self.warning, foreground=theme.ICONS["warning"][1])
         self.warning_label.pack(side="left", padx=(14, 0))
+        self.btn_previous = ttk.Button(info, text="Previous translation…", command=self.put_back)
+        if items.previous:
+            self.btn_previous.pack(side="right")
         # the line's whole problem (in the list column only the beginning is visible)
         self.problem = ui.TextVar()
         ttk.Label(editor, textvariable=self.problem, style="Status.TLabel", wraplength=860, justify="left").grid(
@@ -442,9 +449,9 @@ class Window:
         except tk.TclError:
             pass
 
-    def _choose(self, title_text, text, buttons, kind="question"):
+    def _choose(self, title_text, text, buttons, kind="question", **layout):
         try:
-            return theme.choose(self.top, self.c, title_text, text, buttons, kind)
+            return theme.choose(self.top, self.c, title_text, text, buttons, kind, **layout)
         finally:
             self._resume()
 
@@ -515,6 +522,43 @@ class Window:
         self._show_page()
         self._choose_line(position % PAGE)
         self._go_to_translation()
+
+    # --- the translations of before -------------------------------------------------------------------------
+
+    def put_back(self):
+        """"Previous translation…": the one that a re-translation, a file of Excel or a fix replaced, for the chosen
+        lines or for all those of one of the last operations. They go in the list as changes to save."""
+        notes = self.items.previous
+        chosen = [x.text for x in self.selected_lines() if x.text in notes]
+        if len(chosen) > 1:  # what was written here and not saved yet stays (a single line: it is clear which one)
+            chosen = [t for t in chosen if t not in self.changes]
+        buttons = [("The chosen line" if len(chosen) == 1 else "The %d chosen lines" % len(chosen), chosen)] \
+            if chosen else []
+        for when, texts in corrections.operations(notes)[:OPERATIONS]:
+            texts = [t for t in texts if t not in self.changes]
+            if texts and set(texts) != set(chosen):
+                buttons.append(("Changed on %s: %s" % (when[:16].replace("T", " "), _count_label(
+                    len(texts), "1 line", "%d lines")), texts))
+        if not buttons:
+            self._warn("Previous translation", "The lines with a previous translation are already among the changes to "
+                                               "save.")
+            return False
+        text = ("Which lines go back to the translation they had before? You see them in the list: to confirm, press "
+                '"Save and apply to the game".')
+        if len(chosen) == 1:  # (a text of the game stays as it is, also if it is one of this window: "Save")
+            text = ui.VERBATIM + "%s\n\n%s" % (ui.translate('Before, the chosen line was: "%s"') % _in_cell(
+                notes[chosen[0]]["value"]), ui.translate(text))
+        texts = self._choose("Previous translation", text, buttons + [("Cancel", None)], column=True)
+        if not texts:
+            return False
+        self.changes.update((t, notes[t]["value"]) for t in texts)
+        if len(texts) == 1 and self.current is not None and self.current.text == texts[0]:
+            self.tree.item(str(self.idx[texts[0]]), values=self._values(self.current), tags=("modified",))
+            self._show_translation(self.current)
+            self.top.title(self._title())
+        else:
+            self.show_changes(texts)
+        return True
 
     # --- Excel --------------------------------------------------------------------------------------------
 

@@ -24,7 +24,7 @@ from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
                       untranslated)
-from .project import FAST_SUFFIX, find_info, remove_unfinished
+from .project import FAST_SUFFIX, PREVIOUS_SUFFIX, find_info, remove_unfinished
 from .characters import lacks_letters, typical_letters
 from .text import DETAIL, is_readable_text, slug
 
@@ -353,8 +353,9 @@ def _copy_translations(from_profile, path, log):
             source, dest_lang = memory_path(old, test), memory_path(new, test)
             if not os.path.exists(source) or os.path.exists(dest_lang):
                 continue
-            for tail in (".json", ".automatiche.json", FAST_SUFFIX, glossary.TAIL, main_character.TAIL, speakers.TAIL,
-                         shared_translation.RECEIVED, shared_translation.FROM_SHARED):
+            for tail in (".json", ".automatiche.json", FAST_SUFFIX, PREVIOUS_SUFFIX, glossary.TAIL,
+                         main_character.TAIL, speakers.TAIL, shared_translation.RECEIVED,
+                         shared_translation.FROM_SHARED):
                 from_file, target_file = source[:-len(".json")] + tail, dest_lang[:-len(".json")] + tail
                 if os.path.exists(from_file) and not os.path.exists(target_file):
                     # with the lock and on a temporary name: the other copy's translation memory may be in use
@@ -3256,7 +3257,8 @@ def start_over(folder, log=print, test=False, backend=None):
                            "translations." % (e.reason or "I wasn't able to put the original game files back."),
                                e.code if e.code in ("GAME_OPEN", "PERMISSIONS") else None)
     memory = memory_path(profile, test)
-    file = [memory, problems_path(profile, test)] + shared_translation.paths(profile, test)
+    file = [memory, problems_path(profile, test), corrections.previous_path(profile, test)]
+    file += shared_translation.paths(profile, test)
     if not test:
         file += [memory[:-len(".json")] + tail for tail in (".automatiche.json", FAST_SUFFIX)]
         file.append(corrections.to_write_path(profile))

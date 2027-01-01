@@ -607,7 +607,7 @@ def test_file(base):
               codes(problems) == ["UPDATED"] and "translate" in e.actions and snapshot(game) == whole)
     check("state in the games list: game updated, also when nothing changed since the last check",
           _state_of(path) == "updated" and checks.signals(path) == checks.read_state(path)["seen"]
-          and (os.path.abspath(game), "updated") in checks.translated_games())
+          and (os.path.abspath(game), "updated", "it") in checks.translated_games())
     # crash in the Windows event log after the translation: to confirm, it is not restored automatically
     event = {"id": "999", "instant": time.time() + 5, "code": 1000, "app": "Lantern Keeper.exe",
               "path": os.path.join(game, "Lantern Keeper.exe"), "text": ""}

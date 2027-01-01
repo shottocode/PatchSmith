@@ -727,6 +727,24 @@ def test_mz(base):
     check("a plugin that wraps the messages: a single line without line breaks, its <br> kept",
           [c["parameters"][0] for c in commands if c["code"] == 401] == ["[it] " + " ".join(lines)])
 
+    # lines next to a picture, where 39 letters of this font fit: with 40 the author did not see the last one cut;
+    # with 50 the window is wider (a plugin)
+    for letters, most in ((40, 39), (50, 50)):
+        folder = os.path.join(base, "Village %d" % letters)
+        line = ("Every evening the old sailor tells us the same story again, slowly")[:letters - 3]
+        said = [c for n in range(20) for c in message(
+            "%s %d" % (line, 10 + n), "and nobody listens to him %d." % n, head=["Actor1", 0, 0, 2, ""])]
+        mz_game(folder, "var $plugins =\n[\n];\n", **{"data/Troops.json": records([None, {
+            "id": 1, "name": "", "pages": [{"list": said + [dict(c) for c in said] + END}]}])})
+        path = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)[0]
+        with open(path, encoding="utf-8") as f:
+            width = json.load(f)["rpgmaker"]["widths"]["face"]
+        rows = [c["parameters"][0] for c in data_of(folder, "data/Troops.json")[1]["pages"][0]["list"]
+                if c["code"] == 401]
+        check("lines of %d letters next to a picture: translated, they have at most %d (%d lines, %d letters, %s)" % (
+            letters, most, len(rows), max(map(len, rows)), width),
+            len(rows) >= 80 and int(width / 0.6 + 0.01) == most >= max(map(len, rows)) >= most - 12)
+
 
 def test_refused(base):
     def refused(name, files, *words, code="NOT_SUPPORTED"):

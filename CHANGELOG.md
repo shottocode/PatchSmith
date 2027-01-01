@@ -2,6 +2,19 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.13.0
+
+**Which games are not in your language**
+- **Installed games…** now says which Steam games are already in your language and which are not. It reads it from the data that Steam keeps on your PC, without internet.
+- **Hide those already in…** leaves only the games still to translate: with Ctrl+A you select them all, and PatchSmith translates them one after the other.
+
+**The translation of before**
+- Did a new translation come out worse? In **Fix translations…**, the button **Previous translation…** puts back the one of before: for the lines you choose, or for all those changed last time. It works after **Re-translate selected…**, **Redo with Quality**, a file from Excel or your corrections, from this version on.
+
+**Fixes**
+- Unity games whose font lacks accented letters: **Redo with Quality** and a change in the glossary redid the sentences with accents, but the game kept the old ones. Now the new ones appear.
+- RPG Maker MV and MZ: in some games the last letter of the longest lines was cut at the edge of the message window.
+
 ## 0.12.0
 
 **RPG Maker MV and MZ: menus and texts of the plugins**
@@ -126,7 +139,7 @@ What changes in each version of PatchSmith. To update, press **Update** in Patch
 - RPG Maker and TyranoScript: PatchSmith says when many sentences stay in the original language because they are in the game's scripts or in files that only a plugin reads.
 - Web games that draw their long sentences one line at a time (Phaser, PixiJS, Construct): PatchSmith says that those stay in the original language.
 - Unreal games: PatchSmith says when many texts stay in the original language, and why. A game made with Unreal 5.6 or later may ignore the translation: it tells you before starting.
-- Unreal games made in another language (a Japanese game, for example): it is the English version that gives way to the translation, because it is the one in which these games start. The final window says which language to select in the game. The games you have already translated stay as they are; **Start over** in **Fix translations…** chooses again.
+- Unreal games made in another language (a Japanese game, for example): it is the English version that gives way to the translation, because it is the one in which these games start. The final window says which language to select in the game. The games you have already translated stay as they are.
 
 **New**
 - From the Fast model (4B) to Quality (12B): if a game was translated with Fast, at the end of **Analyze and translate** PatchSmith says how many texts there are, how long Quality takes to redo them, and offers to do it. Your corrections stay. It works for the texts translated from this version on.

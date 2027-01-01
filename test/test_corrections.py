@@ -32,7 +32,7 @@ import test_gamemaker_json  # noqa: E402
 import test_unity  # noqa: E402
 from patchsmith import (adapter_unity, auto as automatic, backend, corrections, outcome, gui,
                         gui_corrections)  # noqa: E402
-from patchsmith import ollama, project, scan, steam, theme  # noqa: E402
+from patchsmith import glossary, ollama, project, scan, steam, theme  # noqa: E402
 
 OUTCOMES = []
 INSTALLED = ("Translation installed", "Translation partially installed")  # titles of the end dialog (OK, PARTIAL)
@@ -49,10 +49,11 @@ def silent(_):
     pass
 
 
-def _choose(_g, _c, title_text, text, buttons, kind="info"):
+def _choose(_g, _c, title_text, text, buttons, kind="info", column=False):
     WINDOWS.append((title_text, text, list(buttons)))
     print("WINDOW:", title_text, "|", " ".join(text.split())[:150], "|", [p for p, _ in buttons])
-    return ANSWERS.pop(0) if ANSWERS else None
+    answer = ANSWERS.pop(0) if ANSWERS else None
+    return answer(buttons) if callable(answer) else answer
 
 
 def _warn(_g, _c, title_text, text):
@@ -129,6 +130,14 @@ class WithSeeds(DictTranslator):
 
     def translate_lines(self, lines, origin, dest_lang, rounds=None):
         self.rounds.append(rounds)
+        return super().translate_lines(lines, origin, dest_lang)
+
+
+class WithInstructions(DictTranslator):
+    """Like the local translator: receives the contexts, with the terms of the glossary."""
+    uses_context = True
+
+    def translate_lines(self, lines, origin, dest_lang, contexts=None):
         return super().translate_lines(lines, origin, dest_lang)
 
 
@@ -368,6 +377,8 @@ def test_web(base, root, app):
     to_ask = []
     corrections.create_translator = lambda name, model=None, log=print: to_ask.append((name, model)) or new
     real_state, real_present = ollama.state, ollama.model_present
+    with open(memory[:-len(".json")] + project.FAST_SUFFIX, "w", encoding="utf-8") as fm:
+        json.dump({"Continue your journey": "1.8b"}, fm)
     try:
         f = app._fix()
         f._go_to("Start a new game")
@@ -393,6 +404,7 @@ def test_web(base, root, app):
               and texts["menu"]["start"] == "Comincia una partita nuova" and to_ask == [("local", "1.8b")])
     check("Re-translate: end dialog 'Translations redone' with how many", WINDOWS[-1][0] == "Translations redone"
               and "I re-translated 2 of 2 texts." in WINDOWS[-1][1])
+    _previous(app, root, path, memory, texts_file)
     # pressing "Re-translate selected" again on the same line the requests are new again (random round, never 0):
     # with a fixed round the local translator would give the previous answer
     sequence, real_round = iter([5, 9]), corrections._new_round
@@ -571,6 +583,86 @@ def test_web(base, root, app):
                                                                                           copies[-1])))
               and os.path.exists(project.memory_path(profile, test=True)))
     automatic.restore(game, silent)
+
+
+def _previous(app, root, path, memory, texts_file):
+    """"Previous translation…", after the re-translation of a line fixed by hand and of a machine one."""
+    profile, two = read_file(path), ["Start a new game", "Continue your journey"]
+    fast_file = memory[:-len(".json")] + project.FAST_SUFFIX
+    redone = {t: read_file(memory)[t] for t in two}
+    times, real_now = iter("2027-01-%02dT10:30:00" % d for d in range(1, 28)), corrections._now
+    f = app._fix()
+    shown = f.btn_previous.winfo_manager()
+    ANSWERS[:] = [None]
+    f.put_back()
+    nothing_chosen, cancelled = WINDOWS[-1][2], dict(f.changes)
+    f._go_to(two[1])
+    f.tree.selection_add(str(f.idx[two[0]]))
+    ANSWERS[:] = [lambda buttons: buttons[0][1]]
+    f.put_back()
+    asked, listed = WINDOWS[-1][2], {x.text for x in f.shown}
+    check("Previous translation: there after a re-translation; it asks which lines, the chosen ones or those of the "
+              "last operations (%s)" % [b for b, _ in nothing_chosen + asked], shown == "pack" and cancelled == {}
+              and len(nothing_chosen) == 2 and nothing_chosen[0][0].endswith(": 2 lines")
+              and [b for b, _ in asked] == ["The 2 chosen lines", "Cancel"])  # (not again the same two)
+    check("Previous translation: the lines in the list, as changes to save", listed == set(two) and f.changes == {
+        two[0]: "Nuova partita", two[1]: "Continua il tuo viaggio"})
+    corrections._now = lambda: next(times)
+    try:
+        f.save()
+        wait_for(app, root)
+        mem, auto, game = read_file(memory), read_file(memory[:-len(".json")] + ".automatiche.json"), \
+            read_file(texts_file)
+        items = corrections.load(path)
+        by_hand = [entry(items, t).by_hand for t in two]
+        check("... written to the game: the fix made by hand is one again, the machine translation too (also of the "
+                  "Fast model)", mem[two[0]] == game["menu"]["start"] == "Nuova partita"
+                  and mem[two[1]] == auto[two[1]] == "Continua il tuo viaggio" and by_hand == [True, False]
+                  and read_file(fast_file) == {two[1]: "1.8b"})
+        check("... and the re-translations can come back in their turn", {
+            t: items.previous[t]["value"] for t in two} == redone
+                  and corrections.operations(items.previous)[0] == ("2027-01-01T10:30:00", two))
+        # a fix taken back: it was also for the other games
+        text, shared_file = "Quit to the desktop", project.shared_path("en", "it")
+        machine = mem[text]
+        corrections.save(path, {text: "Torna al desktop"}, log=silent)
+        fixed = read_file(shared_file).get(text)
+        corrections.save(path, {text: machine}, log=silent)
+        check("a fix taken back is a machine translation again, and no longer for the other games", machine !=
+                  "Torna al desktop" == fixed and text not in read_file(shared_file)
+                  and text not in read_file(project.shared_origin_path("en", "it"))
+                  and not entry(corrections.load(path), text).by_hand)
+        # the glossary: what the user put back is not redone until the term changes
+        terms, seen = glossary.path(profile), []
+        glossary.save(terms, {"desktop": "scrivania"}, {})
+        seen.append(text in project.Project(path, silent).to_adapt())
+        corrections.retranslate(path, None, WithInstructions({text: "Esci alla scrivania"}), silent,
+                                for_glossary=True)
+        seen.append(read_file(memory)[text])
+        corrections.save(path, {text: corrections.load(path).previous[text]["value"]}, log=silent)
+        seen += [read_file(memory)[text], text in project.Project(path, silent).to_adapt()]
+        glossary.save(terms, {"desktop": "computer"}, {"desktop": "scrivania"})
+        seen.append(text in project.Project(path, silent).to_adapt())
+        os.remove(terms)
+        corrections.save(path, {text: seen[1]}, log=silent)
+        corrections.save(path, {text: machine}, log=silent)
+        check("what was put back is redone for the glossary only if the term changes (%s)" % seen,
+                  seen == [True, "Esci alla scrivania", machine, False, True])
+        corrections.save(path, redone, log=silent)
+        check("... and back again to the re-translations, both machine ones", {
+            t: read_file(memory)[t] for t in two} == redone
+                  and not any(entry(corrections.load(path), t).by_hand for t in two)
+                  and two[0] not in read_file(shared_file))
+    finally:
+        corrections._now = real_now
+    with open(corrections.previous_path(profile), "rb") as fp:
+        good = fp.read()
+    with open(corrections.previous_path(profile), "w", encoding="utf-8") as fp:
+        fp.write('{"Start a new game": 1, "Quit": ')
+    damaged = corrections.load(path).previous
+    with open(corrections.previous_path(profile), "wb") as fp:
+        fp.write(good)
+    check("the file of the previous translations damaged: the window opens without them", damaged == {})
 
 
 # --- long list: in pages --------------------------------------------------------------------------------------
@@ -778,6 +870,13 @@ def test_unity_cache(base, root, app):
                   adapter_unity.xunity_cache_entries(game, "it")["Hold {{A}} to leap"] ==
                   "Tieni premuto {{A}} per saltare" and read_file(memory)["Hold {{A}} to leap"] ==
                   "Tieni premuto {{A}} per saltare")
+        notes = corrections.load(path).previous
+        corrections.save(path, {"Hold {{A}} to leap": "Tieni {{A}} per saltare"},
+                         {"Hold {{A}} to leap": "Tieni premuto {{A}} per saltare"}, log=silent)
+        automatic.reapply(game, silent)
+        check("Unity: the line of the XUnity cache of before can come back too",
+                  notes["Hold {{A}} to leap"]["value"] == "Tieni {{A}} per saltare" ==
+                  adapter_unity.xunity_cache_entries(game, "it")["Hold {{A}} to leap"])
         # Start over: XUnity removed from the game and its cache set aside too (with the game open: nothing)
         adapter_unity.is_running = lambda *_a: True
         real_is_open = automatic.system.game_open

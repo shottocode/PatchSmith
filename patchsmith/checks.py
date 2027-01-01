@@ -1689,7 +1689,7 @@ def _uninstalled(folder, profile):
 
 
 def translated_games():
-    """[(game folder, translation_state)] of the games translated on this PC."""
+    """[(game folder, translation_state, language)] of the games translated on this PC."""
     from . import auto as automatic
     output = []
     for path, profile in automatic.list_profiles():
@@ -1698,7 +1698,7 @@ def translated_games():
         except Exception:  # noqa: BLE001 - an unreadable game does not stop the others
             continue
         if state:
-            output.append((os.path.abspath(profile["game_folder"]), state))
+            output.append((os.path.abspath(profile["game_folder"]), state, profile.get("target_language")))
     return output
 
 

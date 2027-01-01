@@ -63,6 +63,7 @@ MAX_FINGERPRINTS = 50
 # that is suspect or unfit for the game stays as it is (it is not re-translated at every run)
 MAX_ATTEMPTS = 6
 FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_texts
+PREVIOUS_SUFFIX = ".previous.json"  # the translations replaced in "Fix translations": see corrections.previous
 
 
 def data_folder(*parts):
@@ -1471,17 +1472,21 @@ class Project:
         orig = self.source_language()
         if orig.split("-")[0] == dest.split("-")[0]:
             return changed
-        self._read_character()
+        self._prepare_names()
         self._note_by_hand(changed, orig)
         shared = self._shared_memory(orig, dest)  # (also this game's earlier fixes made by hand)
         name, additions = self.profile.get("name"), 0
         for t in changed:
             v = self.memory[t]
-            if not _is_short(t) or v.strip() == t.strip() or shared.get(t) == v:
-                continue
-            if t in self._said_to:  # (in another game the main character can be another one)
+            if not _is_short(t) or shared.get(t) == v:
                 continue
             already = self._shared_origin.get(t) or {}
+            # left as it is: only in this game; and in another one the main character can be another
+            if v.strip() == t.strip() or t in self._said_to:
+                if t in shared and already.get("by_hand") and already.get("game") == name:  # (fixed before)
+                    del shared[t], self._shared_origin[t]
+                    additions += 1
+                continue
             if already.get("by_hand") and already.get("game") != name:  # fixed by hand in another game: that one stays
                 continue
             shared[t] = v
@@ -1495,6 +1500,61 @@ class Project:
                 return changed
             self._save_origin()
         return changed
+
+    def put_back(self, notes):
+        """The machine translations that a re-translation or a fix had replaced ({text: note}, see
+        corrections.previous) are again those of the game, and machine translations as before. The user chose them: a
+        term of the glossary, or the main character, makes PatchSmith redo them only if that choice changes. Where the
+        glossary leaves no choice (a text that is a term, a name that stays as it is) they count as fixed by hand:
+        otherwise it would win at the next translation."""
+        self._prepare_names()
+        fast = self._read_fast()
+        for t, note in notes.items():
+            self.memory[t] = note["value"]
+            if (self._problems.get(t) or {}).get("where") in ("translation", "memory"):  # (as in fix)
+                del self._problems[t]
+            fast.pop(t, None)
+            if note.get("model"):
+                fast[t] = note["model"]
+        self._save_memory()
+        self._save_problems()
+        if not self.test:
+            for t in notes:
+                self._read_machine().pop(t, None)
+            self._update_machine([t for t, note in notes.items() if note.get("machine")])
+            self._unshare_fixes(notes)
+        try:
+            self._fast_file.save(fast)
+        except OSError as e:
+            self.log("  ! Fast model's translations not recorded (%s)" % e)
+        self._succeeded, self.last_failed = set(notes), []
+        self._note_glossary(notes)
+        self._note_character((), self.source_language(), ready=notes)
+        against = [t for t in self.glossary_texts() if t in notes]
+        if against and not self.test:
+            self._read_machine().update(dict.fromkeys(against, ""))
+            self._update_machine(())
+            for t in against:
+                self._problems.pop(t, None)
+            self._save_problems()
+
+    def _unshare_fixes(self, texts):
+        """The fixes made by hand in this game to these texts, now taken back, are no longer for the other games."""
+        orig, dest = self.source_language(), self.profile["target_language"]
+        if orig.split("-")[0] == dest.split("-")[0]:
+            return
+        shared = self._shared_memory(orig, dest)
+        mine = [t for t in texts if t in shared and (self._shared_origin.get(t) or {}).get("by_hand")
+                and self._shared_origin[t].get("game") == self.profile.get("name")]
+        for t in mine:
+            del shared[t], self._shared_origin[t]
+        if mine:
+            try:
+                self._shared_file.save(shared)
+            except OSError as e:
+                self.log("  ! Shared memory not updated (%s)" % e)
+                return
+            self._save_origin()
 
     def retranslate(self, texts, backend, orig, dest, contexts=None, round_=1, adapt=False):
         """Re-translates the given texts now, as requested with "Fix translations": also those already in the
@@ -1690,7 +1750,8 @@ class Project:
 
     def _in_glossary(self, text):
         """True if the user's glossary has a say on this text: its translation is only of this game."""
-        return bool(self._glossary) and (self._glossary.exact(text) is not None or bool(self._glossary.found(text)))
+        return bool(self._glossary) and (self._glossary.exact(text) is not None or bool(self._glossary.found(text))
+                                         or any(name in text for name in self._glossary.kept))
 
     def glossary_texts(self, instructions=True):
         """The texts of the translation memory whose machine translation does not respect the user's glossary (for the
@@ -1767,8 +1828,8 @@ class Project:
             auto = self._machine.get(t)
             if auto is None or v == auto:  # machine translation, or from before they were recorded: not a fix
                 continue
-            if self._persons(t, orig) or t in self._said_to:  # (in another game it can be another one)
-                continue
+            if self._persons(t, orig) or t in self._said_to or auto == "" and self._in_glossary(t):
+                continue  # (in another game the person can be another one, and the glossary too: see put_back)
             if v.strip() == t.strip():  # left as it is (e.g. a name): holds only for this game
                 continue
             already = self._shared_origin.get(t) or {}

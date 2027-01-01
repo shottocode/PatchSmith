@@ -1001,13 +1001,14 @@ def _relative(path, folder):
     return os.path.relpath(path, folder).replace(os.sep, "/")
 
 
-def _longest(values, broken, default):
+def _longest(values, broken, default, letter):
     """The longest line the game uses ('values'). A line wider than the engine's window counts only if there are
-    others (a plugin with a wider window). Much shorter than the window: only if the author broke several sentences
-    there ('broken': the lines that go on in the next one), otherwise the texts are simply short."""
+    others (a plugin with a wider window), and by more than a 'letter': otherwise they are lines that the author did
+    not see cut at the edge. Much shorter than the window: only if the author broke several sentences there ('broken':
+    the lines that go on in the next one), otherwise the texts are simply short."""
     ordered = sorted(values, reverse=True)
     several = ordered[max(2, len(ordered) // 300)] if len(ordered) >= 30 else 0
-    longest = several if several > default else min(ordered[0], default) if ordered else 0
+    longest = several if several > default + letter else min(ordered[0], default) if ordered else 0
     return longest if longest >= 0.75 * default or len(broken) >= 20 else 0.75 * default
 
 
@@ -1029,8 +1030,8 @@ def _sizes(files, settings, ruler):
         if kind == "face":  # as wide as the messages without a face, less the picture
             default += widths["message"] - settings["widths"]["message"] if len(lines["message"]) >= 30 else 0
         widths[kind] = round(_longest([ruler.text(x)[0] for x in items],
-                                      [ruler.text(x)[0] for x in broken[kind]], default), 2)
-        join[kind] = int(round(_longest(list(map(length, items)), list(map(length, broken[kind])), 2 * default)))
+                                      [ruler.text(x)[0] for x in broken[kind]], default, 0.5), 2)
+        join[kind] = int(round(_longest(list(map(length, items)), list(map(length, broken[kind])), 2 * default, 1)))
     several = [n for n, times in rows.items() if times >= 3]
     return widths, join, max(several + [settings.get("help_rows") or HELP_ROWS])
 

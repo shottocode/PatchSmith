@@ -15,6 +15,9 @@ The fixes go into the translation memory with Project.fix (with the lock of the 
 into the shared translation memory). For Unity the lines to change in the XUnity cache are noted in
 memory/<game>.<language>.da_scrivere.json: the next "Reapply" (or "Analyze and translate") writes them with the game
 closed, see automatic.unity_full. After saving, the interface starts "Reapply" on its own.
+
+The translations replaced from there (fixes, files of Excel, re-translations) stay in memory/<game>.<language>
+.previous.json, the last one of each text: the window can put them back (see previous).
 """
 import collections
 import datetime
@@ -24,7 +27,8 @@ import re
 
 from . import adapter_gamemaker, adapter_unity, shared_file, shared_translation, language, legacy
 from .backend import _numbers, _numbers_in_words, _unchanged, numbers_difference
-from .project import Project, memory_path, entry_problems, protected_pattern
+from .characters import adapt_without
+from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
 from .text import protect
 
 # (key, label) of the window's filters, in menu order
@@ -108,6 +112,7 @@ class Items:
         # translations in memory without a note in .automatiche.json (made by a version that did not note them):
         # for PatchSmith they are machine translations, but they might have been fixed by hand in the file (see load)
         self.unannotated = 0
+        self.previous = {}  # {text: note} of the translations that can be put back (see previous)
 
     @property
     def name(self):
@@ -194,6 +199,10 @@ def load(profile_path, test=False, log=None):
                     bool(machine))
     if machine:
         items.unannotated = sum(1 for x in items.entries if isinstance(x.memory, str) and x.text not in machine)
+    notes = previous(profile, test)
+    now = _now_in(p, notes, cache)
+    items.previous = {t: n for t, n in notes.items() if t in entries
+                      and n["value"] not in (entries[t].translation, (now.get(t) or {}).get("value"))}
     return items
 
 
@@ -387,15 +396,95 @@ def written_texts(profile, texts):
     shared_file.save_merging(path, data, base)
 
 
+# --- the translations of before ---------------------------------------------------------------------------
+
+def previous_path(profile, test=False):
+    return memory_path(profile, test)[:-len(".json")] + PREVIOUS_SUFFIX
+
+
+def previous(profile, test=False):
+    """{text: note} of the translations replaced in "Fix translations", the last one of each text. note: 'value'; 'when'
+    (the same for all the texts of one operation); 'machine' (True if it was a machine translation, False if it was
+    fixed by hand, None if it is not known: see Items.unannotated); 'model' (the local translator's Fast model that made
+    it, or None)."""
+    try:
+        data = shared_file.read_json(previous_path(profile, test))
+    except (OSError, ValueError):  # (none yet, or damaged: save_merging sets that one aside)
+        return {}
+    return {t: n for t, n in data.items() if isinstance(n, dict) and isinstance(n.get("value"), str)
+            and n["value"].strip() and isinstance(n.get("when"), str)} if isinstance(data, dict) else {}
+
+
+def operations(notes):
+    """[(when, [texts])] of the notes, the last operation first."""
+    by_time = collections.defaultdict(list)
+    for t, n in notes.items():
+        by_time[n["when"]].append(t)
+    return sorted(by_time.items(), reverse=True)
+
+
+def _written_as(line, translated, dest):
+    """True if the line of the XUnity cache is this translation: as it is, or without letters that the game's fonts
+    lacked when it was written (they can have them now, see automatic.note_font)."""
+    if line == translated or not isinstance(line, str) or not isinstance(translated, str):
+        return line == translated
+    letters, left = ({c for c in s if not c.isascii()} for s in (translated, line))
+    return left < letters and adapt_without(line, left, dest, partly=True) == adapt_without(
+        translated, letters, dest, partly=True)
+
+
+def _now_in(p, texts, shown):
+    """{text: note without 'when'} of the translations of now. shown: for Unity, {text: line of the XUnity cache}. The
+    saved translation counts, also when its line has not been written yet or lacks some letters (_written_as); the line
+    counts if it is another one: changed by hand in the file, or an answer of the live translator."""
+    from .auto import our_values
+    machine, fast, notes, ours = p._read_machine(), p._read_fast(), {}, None
+    waiting = to_write(p.profile) if shown else {}
+    for t in texts:
+        saved, v = p.memory.get(t), shown.get(t)
+        if not isinstance(v, str) or isinstance(saved, str) and (
+                _written_as(v, saved, p.profile["target_language"])
+                or t in waiting and waiting[t].get("before") in (None, v)):
+            v = saved
+        if isinstance(v, str) and v.strip() and not (v != saved and _unchanged(v, t)):
+            if v != saved:
+                if ours is None:
+                    ours = our_values(p.profile, p.memory, machine)[0]
+                by_machine = None if saved is None or v in ours.get(t, ()) else False
+            else:
+                by_machine = machine[t] == v if t in machine else None
+            notes[t] = {"value": v, "machine": by_machine, "model": fast.get(t)}
+    return notes
+
+
+def _keep_previous(p, notes, log):
+    """The translations of 'notes' (see _now_in) that were really replaced are kept."""
+    when = _now()
+    notes = {t: dict(n, when=when) for t, n in notes.items() if p.memory.get(t) != n["value"]}
+    old = previous(p.profile, p.test)
+    try:
+        shared_file.save_merging(previous_path(p.profile, p.test), dict(old, **notes), old)
+    except OSError as e:
+        log("  ! Previous translations not recorded (%s)" % e)
+
+
 # --- saving and re-translating --------------------------------------------------------------------------
 
 def save(profile_path, changes, seen=None, test=False, log=print):
     """Saves the fixes ({text: translation}) made in the window: into the translation memory (Project.fix) and,
     for Unity, among the lines to write into the XUnity cache (seen: {text: the cache line the window showed, or
-    None}). Returns (texts changed in the translation memory, cache lines to write)."""
+    None}). A machine translation of before that was put back is one again, not a fix. Returns (texts changed in the
+    translation memory, cache lines to write)."""
     p = Project(profile_path, log, test=test)
     changes = {t: v for t, v in changes.items() if isinstance(v, str) and v.strip()}
-    changed = p.fix(changes)
+    notes, replaced = previous(p.profile, test), _now_in(p, changes, seen or {})
+    back = {t: notes[t] for t, v in changes.items() if t in notes and notes[t].get("machine") is not False and
+            notes[t]["value"] == v != p.memory.get(t)}
+    changed = p.fix({t: v for t, v in changes.items() if t not in back})
+    if back:
+        p.put_back(back)
+        changed += list(back)
+    _keep_previous(p, replaced, log)
     lines = {}
     if p.profile.get("engine") == "unity" and not test:
         seen = seen or {}
@@ -488,6 +577,7 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
     orig = p.source_language([t for _, _, t, _ in game] or None)
     machine = dict(p._read_machine())
     before = {t: p.memory.get(t) for t in texts}
+    replaced = _now_in(p, before, _game_cache(p.profile) if p.profile.get("engine") == "unity" and not test else {})
     new_lines = []
     try:
         new_lines, _ = p.retranslate(texts, translator, orig, dest, game_contexts(p, game),
@@ -499,9 +589,11 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
             lines = {}
             for t in changed:
                 c = cache.get(t)
-                if selected or c is None or c in (before[t], machine.get(t)) or _unchanged(c, t):
+                if selected or c is None or _unchanged(c, t) or any(
+                        _written_as(c, v, dest) for v in (before[t], machine.get(t))):
                     lines[t] = (c, p.memory[t])
             mark_to_write(p.profile, lines)
+        _keep_previous(p, {t: replaced[t] for t in changed if t in replaced}, log)
     unique = list(dict.fromkeys(texts))
     log("Re-translated: %d texts out of %d%s" % (len(new_lines), len(unique),
                                                  " (the others keep the previous translation)"
