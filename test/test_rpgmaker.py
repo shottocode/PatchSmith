@@ -478,7 +478,8 @@ def test_mv(base):
     d = {p: b for p, _a, b in changed(folder, original, "www/data/System.json")}
     check("System: menu words, messages with %%1 and types; title, sounds, switches, variables, HP and G stay (%d)"
           % len(d),
-          d.get("/terms/messages/actorDamage") == "[it] %1 took %2 damage!" and "/terms/basic/0" in d
+          d.get("/terms/messages/actorDamage") == "%1 subisce %2 danni!" and d.get("/terms/basic/0") == "Livello"
+          and d.get("/weaponTypes/1") == "[it] Long Sword"  # (the others: see test_rpgmaker_terms)
           and all(p.startswith(("/terms/", "/elements/", "/equipTypes/", "/skillTypes/", "/weaponTypes/",
                                 "/armorTypes/")) for p in d)
           and not {"/terms/basic/%d" % n for n in range(1, 10)} & set(d))

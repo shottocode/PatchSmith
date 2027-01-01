@@ -98,6 +98,7 @@ ADVICE_WORDS = {
     "abnormal length": "translate all of the text and nothing else",
     "surrounding text": "write only the translation",
     "ripetizioni": "do not repeat words",
+    "vulgar word": "no vulgar words: the original has none",
     "too long": "it must be shorter, see the space",
     "glossary": "use the glossary",
 }

@@ -2,6 +2,18 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.14.0
+
+**RPG Maker: the words of the menus**
+- Nearly every RPG Maker game in English has the same menus, battle messages and types of weapons. Their translation is now ready, for Italian, German, Spanish, French, Portuguese and Russian: before, the translator got some of them wrong, because a word alone says too little ("Clear", "Bow", "%1's Party").
+- It works for MV, MZ, XP, VX and VX Ace. In the games already translated, press **Analyze and translate** again: only those words change, and your corrections and your glossary stay.
+
+**Vulgar words made up by the translator**
+- The local translator, above all with the **Fast** model, sometimes wrote a vulgar word that the original doesn't have. Now PatchSmith notices it, asks for the sentence again, and redoes those already saved. Characters who are rude in the original stay rude.
+
+**Fixes**
+- A word of your glossary equal to "On", "Off" or the name of a language in the menu was used only every other time.
+
 ## 0.13.0
 
 **Which games are not in your language**

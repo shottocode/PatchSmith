@@ -50,6 +50,7 @@ _REASONS = {"not translated": ("remaining", "identical to the original"),
            "ripetizioni": ("suspicious", "repeated words"),
            "surrounding text": ("suspicious", "extra text from the translator"),
            "model refusal": ("suspicious", "the translator responded with a refusal"),
+           "vulgar word": ("suspicious", "a vulgar word that the original doesn't have"),
            "translated name": ("suspicious", "a game name translated")}
 # verbs that in Italian menus and buttons are usually written in the imperative ("Salva", not "Salvare")
 _UI_VERBS = set("save load export import continue quit exit start restart resume retry reset delete apply cancel "
@@ -530,6 +531,8 @@ def game_contexts(p, game):
                     contexts.setdefault(t, c)
             except (OSError, ValueError, KeyError):
                 pass
+    for t in getattr(p, "engine_texts", ()):
+        contexts.setdefault(t, {"key": None, "references": {}, "space": None})["standard"] = True
     return contexts
 
 
@@ -575,14 +578,22 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
     dest = p.profile["target_language"]
     game = p.game_texts() if p.profile.get("file") else []
     orig = p.source_language([t for _, _, t, _ in game] or None)
+    contexts = game_contexts(p, game)
     machine = dict(p._read_machine())
     before = {t: p.memory.get(t) for t in texts}
     replaced = _now_in(p, before, _game_cache(p.profile) if p.profile.get("engine") == "unity" and not test else {})
-    new_lines = []
+    new_lines, given = [], set()
+    if not selected and not for_glossary:  # (a translator would only make the ready words worse)
+        p._prepare_names(texts)
+        standard, given = p.use_ready_words(texts, orig, dest, contexts, p._shared_memory(orig, dest)
+                                            if not p.test and orig != language.AUTO else None, list(p.memory))
+        texts = [t for t in texts if t not in standard and t not in given]
     try:
-        new_lines, _ = p.retranslate(texts, translator, orig, dest, game_contexts(p, game),
-                               round_=_new_round() if selected else 0, adapt=for_glossary)
+        new_lines, _ = p.retranslate(texts, translator, orig, dest, contexts,
+                                     round_=_new_round() if selected else 0, adapt=for_glossary)
     finally:
+        if selected:
+            p.chosen_by_user([t for t in before if t in p._succeeded], orig, contexts)
         changed = [t for t in before if isinstance(p.memory.get(t), str) and p.memory.get(t) != before[t]]
         if p.profile.get("engine") == "unity" and not test and changed:
             cache = _game_cache(p.profile)
@@ -594,7 +605,7 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
                     lines[t] = (c, p.memory[t])
             mark_to_write(p.profile, lines)
         _keep_previous(p, {t: replaced[t] for t in changed if t in replaced}, log)
-    unique = list(dict.fromkeys(texts))
+    unique, new_lines = list(dict.fromkeys([*given, *texts])), [*given, *new_lines]
     log("Re-translated: %d texts out of %d%s" % (len(new_lines), len(unique),
                                                  " (the others keep the previous translation)"
                                                  if len(new_lines) < len(unique) else ""))

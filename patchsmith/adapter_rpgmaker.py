@@ -498,6 +498,17 @@ class RpgMakerFile:
         words = [k for k in pos if isinstance(k, str)]
         return ".".join([self.name.rsplit(".", 1)[0] if not _MAP.match(self.name) else "map"] + words[-2:])
 
+    def engine_words(self):
+        """The texts of the menus, the battle messages and the types of System.json (see rpgmaker_terms), also those
+        that stay as they are in the file because the game looks them up: they are translated on the screen."""
+        if self.name != "system.json":
+            return []
+        keep, self.keep = self.keep, set()
+        try:
+            return [u.text for u in self._system()]
+        finally:
+            self.keep = keep
+
     # --- which texts -------------------------------------------------------------------------------------------------
 
     def _units(self):

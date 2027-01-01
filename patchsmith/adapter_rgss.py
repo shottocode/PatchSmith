@@ -409,6 +409,9 @@ class VocabFile(rpg.RpgMakerFile):
     def key_of(self, pos):
         return "vocab." + pos[1]
 
+    def engine_words(self):
+        return [u.text for u in self.units.values()]
+
     def arrange(self, pos, translated, ruler):
         text = self.units[pos].text
         if _FORMAT.findall(text) != _FORMAT.findall(translated) or "\n" in translated:

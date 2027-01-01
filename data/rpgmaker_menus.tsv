@@ -1,0 +1,136 @@
+en	it	de	es	fr	pt	ru	pt-BR
+Level	Livello	Stufe	Nivel	Niveau	Nível	Уровень
+Max HP	HP max	Max. HP	HP máx.	HP max.	HP máx.	Макс. HP
+Max MP	MP max	Max. MP	MP máx.	MP max.	MP máx.	Макс. MP
+Max SP	SP max	Max. SP	SP máx.	SP max.	SP máx.	Макс. SP
+Max TP	TP max	Max. TP	TP máx.	TP max.	TP máx.	Макс. TP
+Attack	Attacco	Angriff	Ataque	Attaque	Ataque	Атака
+Defense	Difesa	Verteidigung	Defensa	Défense	Defesa	Защита
+M.Attack	Att. magico	Mag. Angriff	Ataque mág.	Attaque mag.	Ataque mág.	Маг. атака
+M.Defense	Dif. magica	Mag. Abwehr	Defensa mág.	Défense mag.	Defesa mág.	Маг. защита
+Agility	Agilità	Agilität	Agilidad	Agilité	Agilidade	Ловкость
+Luck	Fortuna	Glück	Suerte	Chance	Sorte	Удача
+Hit	Precisione	Trefferquote	Precisión	Précision	Precisão	Точность
+Accuracy	Precisione	Trefferquote	Precisión	Précision	Precisão	Точность
+Evasion	Schivata	Ausweichen	Evasión	Esquive	Evasão	Уклонение
+Fight	Combatti	Kämpfen	Luchar	Combattre	Lutar	Сражаться
+Escape	Fuggi	Fliehen	Huir	Fuir	Fugir	Сбежать
+Guard	Difenditi	Verteidigen	Defender	Se défendre	Defender	Защищаться
+Defend	Difenditi	Verteidigen	Defender	Se défendre	Defender	Защищаться
+Item	Oggetti	Gegenstände	Objetos	Objets	Itens	Предметы
+Skill	Abilità	Fähigkeiten	Habilidades	Compétences	Habilidades	Навыки
+Equip	Equipaggia	Ausrüsten	Equipar	Équiper	Equipar	Снаряжение
+Status	Stato	Status	Estado	Statut	Estado	Статус	Status
+Formation	Formazione	Formation	Formación	Formation	Formação	Построение
+Save	Salva	Speichern	Guardar	Sauvegarder	Guardar	Сохранить	Salvar
+Game End	Esci	Spiel beenden	Salir	Quitter	Sair	Выход
+Options	Opzioni	Optionen	Opciones	Options	Opções	Настройки
+Weapon	Arma	Waffe	Arma	Arme	Arma	Оружие
+Armor	Armatura	Rüstung	Armadura	Armure	Armadura	Броня
+Key Item	Oggetti chiave	Wichtige Objekte	Objetos clave	Objets clés	Itens-chave	Важные предметы
+Optimize	Ottimizza	Optimieren	Optimizar	Optimiser	Otimizar	Оптимизировать
+Clear	Togli tutto	Alles ablegen	Quitar todo	Tout retirer	Remover tudo	Снять всё
+Remove All	Togli tutto	Alles ablegen	Quitar todo	Tout retirer	Remover tudo	Снять всё
+New Game	Nuova partita	Neues Spiel	Nueva partida	Nouvelle partie	Novo jogo	Новая игра
+Continue	Continua	Fortsetzen	Continuar	Continuer	Continuar	Продолжить
+Shut Down	Esci	Beenden	Salir	Quitter	Sair	Выход
+Shutdown	Esci	Beenden	Salir	Quitter	Sair	Выход
+To Title	Torna al titolo	Zum Titel	Ir al título	Écran titre	Menu inicial	Главное меню
+Cancel	Annulla	Abbrechen	Cancelar	Annuler	Cancelar	Отмена
+Buy	Compra	Kaufen	Comprar	Acheter	Comprar	Купить
+Sell	Vendi	Verkaufen	Vender	Vendre	Vender	Продать
+Always Dash	Corri sempre	Immer rennen	Correr siempre	Toujours courir	Correr sempre	Всегда бежать
+Command Remember	Ricorda comandi	Befehle merken	Recordar comandos	Retenir les choix	Lembrar comandos	Помнить команды
+Touch UI	Comandi touch	Touch-Bedienung	Controles táctiles	Interface tactile	Controlos táteis	Сенсорные кнопки	Controles de toque
+BGM Volume	Volume musica	Musiklautstärke	Volumen de música	Volume musique	Volume da música	Громкость музыки
+BGS Volume	Volume ambiente	Umgebungslautstärke	Volumen de ambiente	Volume ambiance	Volume do ambiente	Громкость фона
+ME Volume	Volume jingle	Jingle-Lautstärke	Volumen de jingles	Volume jingles	Volume dos jingles	Громкость джинглов
+SE Volume	Volume effetti	Effektlautstärke	Volumen de efectos	Volume effets	Volume dos efeitos	Громкость эффектов
+Possession	In possesso	Im Besitz	En posesión	En possession	Em posse	В наличии
+Current %1	%1 attuale	Aktuelle %1	%1 actual	%1 actuelle	%1 atual	%1 сейчас
+Current Exp	EXP attuale	Aktuelle EXP	EXP actual	EXP actuelle	EXP atual	EXP сейчас
+To Next %1	Al prossimo %1	Bis zur nächsten %1	Para el próximo %1	Prochain %1	Para o próximo %1	Следующий %1
+Which file would you like to save to?	In quale file vuoi salvare?	In welcher Datei speichern?	¿En qué archivo quieres guardar?	Dans quel fichier sauvegarder ?	Em que ficheiro guardar?	В какой файл сохранить?	Em qual arquivo salvar?
+Save to which file?	In quale file vuoi salvare?	In welcher Datei speichern?	¿En qué archivo quieres guardar?	Dans quel fichier sauvegarder ?	Em que ficheiro guardar?	В какой файл сохранить?	Em qual arquivo salvar?
+Which file would you like to load?	Quale file vuoi caricare?	Welche Datei laden?	¿Qué archivo quieres cargar?	Quel fichier charger ?	Que ficheiro carregar?	Какой файл загрузить?	Qual arquivo carregar?
+Load which file?	Quale file vuoi caricare?	Welche Datei laden?	¿Qué archivo quieres cargar?	Quel fichier charger ?	Que ficheiro carregar?	Какой файл загрузить?	Qual arquivo carregar?
+File	File	Datei	Archivo	Fichier	Ficheiro	Файл	Arquivo
+Autosave	Autosalvataggio	Auto-Speichern	Autoguardado	Sauvegarde auto	Gravação automática	Автосохранение	Salvamento automático
+Auto Save	Autosalvataggio	Auto-Speichern	Autoguardado	Sauvegarde auto	Gravação automática	Автосохранение	Salvamento automático
+%1's Party	Gruppo di %1	Gruppe von %1	Grupo de %1	Groupe de %1	Grupo de %1	Отряд: %1
+%1's Team	Squadra di %1	Team von %1	Equipo de %1	Équipe de %1	Equipa de %1	Команда: %1	Equipe de %1
+%1 emerged!	Appare %1!	%1 erscheint!	¡Aparece %1!	%1 apparaît !	%1 aparece!	Появляется %1!
+%1 got the upper hand!	%1 prende l'iniziativa!	%1 ergreift die Initiative!	¡%1 toma la iniciativa!	%1 prend l'initiative !	%1 toma a iniciativa!	%1 перехватывает инициативу!
+%1 was surprised!	Attacco a sorpresa contro %1!	Überraschungsangriff auf %1!	¡Ataque sorpresa contra %1!	Attaque surprise contre %1 !	Ataque surpresa contra %1!	%1 попадает в засаду!
+%1 has started to escape!	%1 tenta la fuga!	%1 versucht zu fliehen!	¡%1 intenta huir!	%1 tente de fuir !	%1 tenta fugir!	%1 пытается сбежать!
+However, it was unable to escape!	Ma la fuga non riesce!	Doch die Flucht misslingt!	¡Pero no logra huir!	Mais la fuite échoue !	Mas não consegue fugir!	Но сбежать не удаётся!
+%1 was victorious!	%1 vince la battaglia!	%1 gewinnt den Kampf!	¡%1 gana la batalla!	%1 remporte le combat !	%1 vence a batalha!	%1 побеждает!
+%1 was defeated.	%1 perde la battaglia.	%1 verliert den Kampf.	%1 pierde la batalla.	%1 perd le combat.	%1 perde a batalha.	%1 терпит поражение.
+%1 %2 received!	Ottieni %1 %2!	%1 %2 erhalten!	¡Obtienes %1 %2!	Vous obtenez %1 %2 !	Recebido: %1 %2!	Получено: %1 %2!
+%1 EXP received!	Ottieni %1 EXP!	%1 EXP erhalten!	¡Obtienes %1 EXP!	Vous obtenez %1 EXP !	Recebido: %1 EXP!	Получено: %1 EXP!
+%1\G found!	Trovi %1\G!	%1\G gefunden!	¡Encuentras %1\G!	Vous trouvez %1\G !	Encontrado: %1\G!	Найдено: %1\G!
+%1 found!	Trovi %1!	%1 gefunden!	¡Encuentras %1!	Vous trouvez %1 !	Encontrado: %1!	Найдено: %1!
+%1 is now %2 %3!	%1 sale a %2 %3!	%1 erreicht %2 %3!	¡%1 sube a %2 %3!	%1 passe au %2 %3 !	%1 sobe para %2 %3!	%1: %2 %3!
+%1 learned!	Nuova abilità: %1!	%1 erlernt!	¡Nueva habilidad: %1!	Nouvelle compétence : %1 !	Nova habilidade: %1!	Новый навык: %1!
+%1 uses %2!	%1 usa %2!	%1 setzt %2 ein!	¡%1 usa %2!	%1 utilise %2 !	%1 usa %2!	%1 использует %2!
+An excellent hit!!	Colpo eccellente!!	Ein Volltreffer!!	¡¡Un golpe excelente!!	Un coup excellent !!	Um golpe excelente!!	Отличный удар!!
+A painful blow!!	Un colpo doloroso!!	Ein schmerzhafter Treffer!!	¡¡Un golpe doloroso!!	Un coup douloureux !!	Um golpe doloroso!!	Болезненный удар!!
+%1 took %2 damage!	%1 subisce %2 danni!	%1 erleidet %2 Schaden!	¡%1 recibe %2 de daño!	%1 subit %2 points de dégâts !	%1 sofre %2 de dano!	%1 получает %2 урона!
+%1 recovered %2 %3!	%1 recupera %3 %2!	%1 regeneriert %3 %2!	¡%1 recupera %3 %2!	%1 récupère %3 %2 !	%1 recupera %3 %2!	%1 восстанавливает %3 %2!
+%1 gained %2 %3!	%1 ottiene %3 %2!	%1 erhält %3 %2!	¡%1 gana %3 %2!	%1 gagne %3 %2 !	%1 ganha %3 %2!	%1 получает %3 %2!
+%1 lost %2 %3!	%1 perde %3 %2!	%1 verliert %3 %2!	¡%1 pierde %3 %2!	%1 perd %3 %2 !	%1 perde %3 %2!	%1 теряет %3 %2!
+%1 was drained of %2 %3!	A %1 vengono sottratti %3 %2!	%1 werden %3 %2 entzogen!	¡A %1 le absorben %3 %2!	%1 se fait absorber %3 %2 !	São absorvidos a %1 %3 %2!	%1 лишается %3 %2!	%1 tem %3 %2 absorvidos!
+%1 took no damage!	%1 non subisce danni!	%1 erleidet keinen Schaden!	¡%1 no recibe daño!	%1 ne subit aucun dégât !	%1 não sofre dano!	%1 не получает урона!
+Miss! %1 took no damage!	Mancato! %1 non subisce danni!	Daneben! %1 erleidet keinen Schaden!	¡Fallo! ¡%1 no recibe daño!	Raté ! %1 ne subit aucun dégât !	Falhou! %1 não sofre dano!	Мимо! %1 не получает урона!	Errou! %1 não sofre dano!
+%1 evaded the attack!	%1 schiva l'attacco!	%1 weicht dem Angriff aus!	¡%1 esquiva el ataque!	%1 esquive l'attaque !	%1 evita o ataque!	%1 уклоняется от атаки!
+%1 nullified the magic!	%1 annulla la magia!	%1 hebt die Magie auf!	¡%1 anula la magia!	%1 annule la magie !	%1 anula a magia!	%1 рассеивает магию!
+%1 reflected the magic!	%1 riflette la magia!	%1 reflektiert die Magie!	¡%1 refleja la magia!	%1 renvoie la magie !	%1 reflete a magia!	%1 отражает магию!
+%1 made a counterattack!	%1 contrattacca!	%1 kontert!	¡%1 contraataca!	%1 contre-attaque !	%1 contra-ataca!	%1 контратакует!
+%1 counterattacked!	%1 contrattacca!	%1 kontert!	¡%1 contraataca!	%1 contre-attaque !	%1 contra-ataca!	%1 контратакует!
+%1 protected %2!	%1 protegge %2!	%1 beschützt %2!	¡%1 protege a %2!	%1 protège %2 !	%1 protege %2!	%1 защищает %2!
+%1's %2 went up!	%1: %2 aumenta!	%1: %2 steigt!	%1: ¡%2 aumenta!	%1 : %2 augmente !	%1: %2 aumenta!	%1: %2 растёт!
+%1's %2 went down!	%1: %2 diminuisce!	%1: %2 sinkt!	%1: ¡%2 disminuye!	%1 : %2 diminue !	%1: %2 diminui!	%1: %2 падает!
+%1's %2 returned to normal!	%1: %2 torna normale!	%1: %2 ist wieder normal!	%1: ¡%2 vuelve a la normalidad!	%1 : %2 revient à la normale !	%1: %2 volta ao normal!	%1: %2 снова в норме!
+There was no effect on %1!	Nessun effetto su %1!	Keine Wirkung auf %1!	¡No tiene efecto en %1!	Aucun effet sur %1 !	Nenhum efeito em %1!	На %1 это не действует!
+Physical	Fisico	Physisch	Físico	Physique	Físico	Физический
+Absorb	Assorbimento	Absorption	Absorción	Absorption	Absorção	Поглощение
+Fire	Fuoco	Feuer	Fuego	Feu	Fogo	Огонь
+Ice	Ghiaccio	Eis	Hielo	Glace	Gelo	Лёд
+Thunder	Tuono	Donner	Trueno	Foudre	Trovão	Гром
+Water	Acqua	Wasser	Agua	Eau	Água	Вода
+Earth	Terra	Erde	Tierra	Terre	Terra	Земля
+Wind	Vento	Wind	Viento	Vent	Vento	Ветер
+Light	Luce	Licht	Luz	Lumière	Luz	Свет
+Holy	Sacro	Heilig	Sagrado	Sacré	Sagrado	Святость
+Darkness	Oscurità	Dunkelheit	Oscuridad	Ténèbres	Escuridão	Тьма
+Dark	Oscurità	Dunkelheit	Oscuridad	Ténèbres	Escuridão	Тьма
+Magic	Magia	Magie	Magia	Magie	Magia	Магия
+Special	Speciale	Spezial	Especial	Spécial	Especial	Особое
+Dagger	Pugnale	Dolch	Daga	Dague	Adaga	Кинжал
+Sword	Spada	Schwert	Espada	Épée	Espada	Меч
+Flail	Mazzafrusto	Kriegsflegel	Mangual	Fléau	Mangual	Цеп
+Axe	Ascia	Axt	Hacha	Hache	Machado	Топор
+Whip	Frusta	Peitsche	Látigo	Fouet	Chicote	Хлыст
+Staff	Bastone	Stab	Bastón	Bâton	Cajado	Посох
+Cane	Bastone	Stock	Bastón	Canne	Bengala	Трость
+Bow	Arco	Bogen	Arco	Arc	Arco	Лук
+Crossbow	Balestra	Armbrust	Ballesta	Arbalète	Besta	Арбалет
+Gun	Pistola	Pistole	Pistola	Pistolet	Pistola	Пистолет
+Claw	Artigli	Klauen	Garras	Griffes	Garras	Когти
+Glove	Guanti	Handschuhe	Guantes	Gants	Luvas	Перчатки
+Spear	Lancia	Speer	Lanza	Lance	Lança	Копьё
+Katana	Katana	Katana	Katana	Katana	Katana	Катана
+Hammer	Martello	Hammer	Martillo	Marteau	Martelo	Молот
+Mace	Mazza	Streitkolben	Maza	Masse	Maça	Булава
+General Armor	Armatura generica	Allgemeine Rüstung	Armadura general	Armure générale	Armadura geral	Обычная броня
+Magic Armor	Armatura magica	Magische Rüstung	Armadura mágica	Armure magique	Armadura mágica	Магическая броня
+Light Armor	Armatura leggera	Leichte Rüstung	Armadura ligera	Armure légère	Armadura leve	Лёгкая броня
+Heavy Armor	Armatura pesante	Schwere Rüstung	Armadura pesada	Armure lourde	Armadura pesada	Тяжёлая броня
+Small Shield	Scudo piccolo	Kleiner Schild	Escudo pequeño	Petit bouclier	Escudo pequeno	Малый щит
+Large Shield	Scudo grande	Großer Schild	Escudo grande	Grand bouclier	Escudo grande	Большой щит
+Shield	Scudo	Schild	Escudo	Bouclier	Escudo	Щит
+Head	Testa	Kopf	Cabeza	Tête	Cabeça	Голова
+Body	Corpo	Körper	Cuerpo	Corps	Corpo	Тело
+Accessory	Accessorio	Accessoire	Accesorio	Accessoire	Acessório	Аксессуар
+Helmet	Elmo	Helm	Yelmo	Casque	Elmo	Шлем
+Body Armor	Corazza	Körperrüstung	Coraza	Cuirasse	Couraça	Доспех

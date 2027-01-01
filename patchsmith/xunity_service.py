@@ -59,8 +59,10 @@ JOURNAL_OUTCOMES = ("ok", "relaxed", "rejected", "deferred", "error", "interrupt
 NAMES = {"local": "local translator", "google": "Google", "deepl": "DeepL", "mymemory": "MyMemory",
         "ai": "AI service", "fake": "test translator"}
 _XUNITY = re.compile(r"\{\{[^{}]*\}\}")  # XUnity's placeholders ({{A}}): they must all come back
-# problems (backend.translation_problems) saying that the answer is not a translation in the target language
-_UNTRANSLATED = {"empty", "wrong script", "letters from another language", "not translated", "model refusal"}
+# problems (backend.translation_problems) saying that the answer is not a translation in the target language, or that
+# the original is better than the answer
+_UNTRANSLATED = {"empty", "wrong script", "letters from another language", "not translated", "model refusal",
+                 "vulgar word"}
 # frequent words of the target language that in the lists of language._WORDS are only among those of other languages:
 # in an Italian answer "se", "tu", "su", "no" do not mean that it is Spanish (see language.obvious_language)
 _ALSO_IN_TARGET = language.ALSO_IN
@@ -215,7 +217,8 @@ def create_translator(name, log=print):
 
 def other_language(original, translated, origin, dest_lang):
     """True if 'translated' is not a translation in the target language: empty, equal to the original, refused by the
-    model, with another script or letters of another language, or with the frequent words of another language."""
+    model, with another script or letters of another language, or with the frequent words of another language. Nor is
+    one with a vulgar word that the original does not have."""
     if set(translation_problems(original, translated, dest_lang)) & _UNTRANSLATED:
         return True
     if _unchanged(original, translated) and re.search(r"[^\W\d_]", _XUNITY.sub(" ", original)):

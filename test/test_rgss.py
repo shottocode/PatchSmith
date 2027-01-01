@@ -157,9 +157,15 @@ def names_font(family, chars=ASCII, width=0.5):
     return head + struct.pack(">4sIII", b"name", 0, len(data) + 16, len(table)) + data[12 + 16 * count:] + table
 
 
+# the words that RPG Maker puts in every game have their translation ready (without "à", which the font lacks)
+READY = {"Attack": "Attacco", "Equip": "Equipaggia", "Level": "Livello", "New Game": "Nuova partita", "Fire": "Fuoco",
+         "Magic": "Magia", "Heavy Armor": "Armatura pesante", "Agility": "Agilita'", "Weapon": "Arma",
+         "Fight": "Combatti"}
+
+
 def system(version, translated=False):
     def t(text):
-        return Text("[it] " + text if translated else text)
+        return Text(READY.get(text, "[it] " + text) if translated else text)
     values = {"magic_number": 1234, "party_members": [1], "elements": [None, Text("Fire")],
               "switches": [None, Text("Talked With Sailor")], "variables": [None, Text("Number Of Ships")],
               "title_bgm": fake.audio("Sea Theme")}
@@ -309,7 +315,7 @@ def test_vocab(base):
     changed = {a.split("=")[0].strip(): b.split("=", 1)[1].strip() for a, b in zip(
         VOCAB.split("\n"), found.split("\n")) if a != b}
     check("Vocab: only the constants that are a plain string (%s)" % ", ".join(changed), changed == {
-        "ShopBuy": '"[it] Buy"', "ShopSell": '"[it] Sell it"   # "Sell"', "PartyName": '"[it] %s\'s Party"',
+        "ShopBuy": '"Compra"', "ShopSell": '"[it] Sell it"   # "Sell"', "PartyName": '"Gruppo di %s"',
         "Quoted": '"[it] He says \\"Stop!\\" and leaves."', "Victory": '"[it] %s has won %d coins!"',
         "Colon": '" [it] Score: "', "Last": '"[it] The end"'})
     before, after = ruby.load(raw)[0].value, ruby.load(read(folder, "Data/Scripts.rvdata2"))[0].value

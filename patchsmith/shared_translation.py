@@ -556,6 +556,12 @@ def take(project, texts, redo=None):
     return len(new)
 
 
+def offered(project, texts):
+    """The texts for which the received file has a translation."""
+    store = _store(project)
+    return {t for t in texts if store.find(t) is not None} if store else set()
+
+
 def present(project):
     """True if the game has a shared translation to look into."""
     return _store(project) is not None
@@ -643,8 +649,14 @@ def remove_from_game(folder, log=print, test=False, outcome=None):
     if path:
         remove(path, log, test)
         p = Project(path, log, test=test)
-        # no translation left: some engines would have nothing to write, and the removed one would stay in the game
-        if not any(isinstance(v, str) for v in p.memory.values()) and p.profile.get("engine") not in WHILE_PLAYING:
+        # no translation left, except perhaps the words that are always ready (see Project._ready_words): some engines
+        # would have nothing to write, and the removed one would stay in the game
+        ready = {t for t in p.with_ready_words("en") if p.is_machine(t)}
+        if p.profile.get("engine") not in WHILE_PLAYING and not any(
+                isinstance(v, str) and t not in ready for t, v in p.memory.items()):
+            for t in ready:  # (the next translation puts them back)
+                del p.memory[t]
+            p._save_memory()
             restored = {}
             if not auto.restore(folder, log, restored) and restored["outcome"].code != "ALREADY_ORIGINAL":
                 if outcome is not None:

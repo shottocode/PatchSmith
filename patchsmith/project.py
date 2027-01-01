@@ -27,7 +27,7 @@ from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
                glossary, interruption, language, legacy, main_character, names as game_names, progress,
-               speakers, trial)
+               rpgmaker_terms, speakers, trial, vulgar)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -573,12 +573,14 @@ def entry_problems(original, translated, dest, pattern=None, references=()):
 
 def valid_shared_entry(text, translated, dest, origin=None, pattern=None):
     """True if an entry of the shared translation memory can be used for a game: with its origin (put there by this
-    version, or fixed by hand) it is enough that it does not translate a game name; without it, it must also pass the
-    current checks (entry_problems)."""
+    version, or fixed by hand) it is enough that it does not translate a game name, and that the translator did not make
+    up a vulgar word (versions before 0.14.0 did not notice); without it, it must also pass the current checks
+    (entry_problems)."""
     if not isinstance(translated, str) or not translated.strip():
         return False
     if origin:
-        return not lost_names(text, translated, pattern)
+        return not lost_names(text, translated, pattern) and (
+            origin.get("by_hand") or not vulgar.invented(text, translated, dest))
     return not entry_problems(text, translated, dest, pattern)
 
 
@@ -753,6 +755,15 @@ class Project:
             else:
                 del fast[t]
         if changed:
+            try:
+                self._fast_file.save(fast)
+            except OSError as e:
+                self.log("  ! Fast model's translations not recorded (%s)" % e)
+
+    def _forget_fast(self, texts):
+        """These translations are no longer the Fast model's."""
+        fast = self._read_fast()
+        if [t for t in texts if fast.pop(t, None) is not None]:
             try:
                 self._fast_file.save(fast)
             except OSError as e:
@@ -1012,6 +1023,7 @@ class Project:
                 self._common_words = game_names.common_words(self.memory)
             names = game_names.to_protect(items, self._common_words | game_names.common_words(texts))
         self._names = tuple(dict.fromkeys(tuple(names) + self._glossary.kept))
+        vulgar.allow(self._glossary.terms.values())
         self._read_character()
 
     def _read_character(self):
@@ -1366,6 +1378,9 @@ class Project:
                 for pos, t in units:
                     if f.key_of(pos):
                         contexts.setdefault(t, {"key": f.key_of(pos), "references": {}, "space": None})
+            if units is not None and entry.get("format") == "rpgmaker":  # (see _ready_words)
+                for t in f.engine_words():
+                    contexts.setdefault(t, {"key": None, "references": {}, "space": None})["standard"] = True
             if units and entry.get("localization"):
                 # key and official translations: to the local translator as context, and to recognize a copied
                 # official translation among the saved ones (see _to_redo)
@@ -1530,6 +1545,7 @@ class Project:
         self._succeeded, self.last_failed = set(notes), []
         self._note_glossary(notes)
         self._note_character((), self.source_language(), ready=notes)
+        self.chosen_by_user(list(notes), self.source_language())
         against = [t for t in self.glossary_texts() if t in notes]
         if against and not self.test:
             self._read_machine().update(dict.fromkeys(against, ""))
@@ -1619,10 +1635,12 @@ class Project:
         """[(game profile entry, position, text to translate, text as it is in the file)] of the game files in the game
         profile, from the originals and without writing anything (for "Fix translations": the texts left untranslated
         and the space they have in the game). A file that cannot be read is skipped, with a line in the log."""
-        output = []
+        output, self.engine_texts = [], set()  # (the words of RPG Maker: see _ready_words)
         for entry in self.profile.get("file", []):
             try:
                 f, units = self._load(entry, update=False)
+                if units is not None and entry.get("format") == "rpgmaker":
+                    self.engine_texts.update(f.engine_words())
                 raw_texts = dict(self._raw_json(f.data, entry)) if units and isinstance(f, adapter_webjson.JSONFile) \
                     else {}
             except (OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError) as e:
@@ -1669,27 +1687,15 @@ class Project:
                 if t in item_set and t not in redo and self.is_machine(t) and \
                         (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS:
                     redo[t] = reason
-        fixed = language.switches(unique, orig, dest)
-        if self.profile.get("engine") in ("rpgmaker", "tyrano"):  # (elsewhere the translation may be a new language of
-            fixed.update(language.in_menu(unique, orig, dest))  # the game's menu, next to the original one)
-        switches = {t: v for t, v in fixed.items()
-                    if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
-        from_glossary = {t: v for t, v in ((t, self._glossary.exact(t)) for t in unique if self._glossary)
-                         if v is not None}
-        switches.update({t: v for t, v in from_glossary.items()  # (not over a translation fixed by hand)
-                         if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))})
-        for t, v in switches.items():
-            self.memory[t] = self._machine[t] = v
+        standard, changed = self.use_ready_words(unique, orig, dest, contexts, shared)
+        ready = standard | changed
+        for t in ready:
             redo.pop(t, None)
-        if switches:
-            self._save_memory()
-            if [t for t in switches if self._problems.pop(t, None) is not None]:
-                self._save_problems()
-        own |= set(switches)  # (alone, in another game, it can be another word)
-        ready = set(switches)
+        self._current_texts = [t for t in unique if t not in standard]  # (the others are not asked shorter)
+        own |= ready  # (alone, in another game, it can be another word)
         own |= {t for t in unique if self._in_glossary(t) or self._persons(t, orig)}
-        from . import shared_translation
         # a translation of this game made by someone else, if there is one; the user's glossary comes first
+        from . import shared_translation
         if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
             redo.update({t: "it doesn't use your glossary" for t in unique
                          if t not in redo and self._outside_glossary(t)})
@@ -1747,6 +1753,71 @@ class Project:
             self._note_character(missing, orig, ready)
             self._record_long()
             self._min_round = {}
+
+    def _ready_words(self, texts, orig, dest, contexts=None):
+        """{text: translation} of the words that alone say too little to a translator and have a ready translation: "On"
+        and "Off", the language menu, the words that RPG Maker puts in every game. Of these last ones, with contexts,
+        only those that the game has among the words of RPG Maker."""
+        words = language.switches(texts, orig, dest)
+        engine = self.profile.get("engine")
+        if engine in ("rpgmaker", "tyrano"):  # (elsewhere the translation may be a new language of the game's menu,
+            words.update(language.in_menu(texts, orig, dest))  # next to the original one)
+        if engine == "rpgmaker":
+            for t in texts:
+                if contexts is None or (contexts.get(t) or {}).get("standard"):
+                    v = rpgmaker_terms.translation(t, orig, dest)
+                    if v is not None:
+                        words[t] = v
+        return words
+
+    def use_ready_words(self, texts, orig, dest, contexts=None, shared=None, others=()):
+        """The ready translations (_ready_words) and the texts that are a term of the user's glossary go into the
+        translation memory, unless there is a fix made by hand there. What someone chose comes before a ready
+        translation: the glossary, also for a term inside the text, a shared translation, and a fix made by hand in
+        another game ('shared': the memory of all the games). others: more texts of the game, for the words that are
+        recognized together ("On" and "Off"). Returns (the texts that now have the ready one, those whose translation
+        changed)."""
+        from . import shared_translation
+        contexts, pattern = contexts or {}, protected_pattern(self._protected())
+        terms = {t: v for t, v in ((t, self._glossary.exact(t)) for t in texts if self._glossary) if v is not None}
+        words, wanted = self._ready_words(list(dict.fromkeys([*texts, *others])), orig, dest, contexts), set(texts)
+        words = {t: v for t, v in words.items() if t in wanted}
+        received = shared_translation.offered(self, words)
+        for t, v in list(words.items()):
+            origin = self._shared_origin.get(t) if shared and t in shared else None
+            if t in terms or t in received or self._glossary and (
+                    self._glossary.broken(t, v)[0] or any(n in t and n not in v for n in self._glossary.kept)):
+                del words[t]
+            elif origin and origin.get("by_hand") and (contexts.get(t) or {}).get("standard") and \
+                    valid_shared_entry(t, shared[t], dest, origin, pattern):
+                words[t] = shared[t]
+        changed = {t: v for t, v in {**words, **terms}.items()
+                   if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
+        if changed:
+            self._read_machine().update(changed)
+            self.memory.update(changed)
+            self._forget_fast(changed)
+            self._save_memory()
+            if not getattr(self, "test", False):
+                self._update_machine(())
+            if [t for t in changed if self._problems.pop(t, None) is not None]:
+                self._save_problems()
+        return {t for t, v in words.items() if self.memory.get(t) == v}, set(changed)
+
+    def chosen_by_user(self, texts, orig, contexts=None):
+        """The user chose the translations that these texts have now: where there is a ready one (_ready_words) they
+        count as fixed by hand, otherwise it would win at the next translation."""
+        words = self._ready_words(list(self.memory), orig, self.profile["target_language"], contexts)
+        chosen = [t for t in texts if t in words and isinstance(self.memory.get(t), str) and self.memory[t] != words[t]]
+        if chosen and not self.test:
+            self._read_machine().update(dict.fromkeys(chosen, ""))
+            self._update_machine(())
+
+    def with_ready_words(self, orig):
+        """The texts that already have their ready translation (see _ready_words): a translator would only make them
+        worse."""
+        words = self._ready_words(list(self.memory), orig, self.profile["target_language"])
+        return {t for t, v in words.items() if self.memory[t] == v}
 
     def _in_glossary(self, text):
         """True if the user's glossary has a say on this text: its translation is only of this game."""
@@ -1821,15 +1892,16 @@ class Project:
         # files also written by the other open programs (e.g. the translator started by a game): see shared_file
         self._shared_file = shared_file.MergingFile(shared_path(orig, dest), shared)
         self._source_file = shared_file.MergingFile(shared_origin_path(orig, dest), self._shared_origin)
-        changed = 0
+        changed, ready = 0, self._ready_words(list(self.memory), orig, dest)
         for t, v in self.memory.items():
             if not (isinstance(v, str) and v and _is_short(t)):
                 continue
             auto = self._machine.get(t)
             if auto is None or v == auto:  # machine translation, or from before they were recorded: not a fix
                 continue
-            if self._persons(t, orig) or t in self._said_to or auto == "" and self._in_glossary(t):
-                continue  # (in another game the person can be another one, and the glossary too: see put_back)
+            if self._persons(t, orig) or t in self._said_to or auto == "" and (self._in_glossary(t) or t in ready):
+                continue  # (in another game the person can be another one, and the glossary too: see put_back; a
+                # translation of the translator, chosen instead of a ready one, is not a fix: see chosen_by_user)
             if v.strip() == t.strip():  # left as it is (e.g. a name): holds only for this game
                 continue
             already = self._shared_origin.get(t) or {}

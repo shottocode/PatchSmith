@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import glossary, interruption, legacy, main_character, progress
+from . import glossary, interruption, legacy, main_character, progress, vulgar
 from .system import https_context
 from .text import DETAIL
 
@@ -895,6 +895,8 @@ def translation_problems(original, translated, dest_lang="it"):
     if own_letters and any(c not in own_letters and c not in original and c.isalpha() and not c.isascii()
                        and unicodedata.normalize("NFKD", c)[0].isascii() for c in translated):
         problems.append("letters from another language")
+    if vulgar.invented(original, translated, dest_lang):
+        problems.append("vulgar word")
     return problems
 
 
