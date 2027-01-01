@@ -222,3 +222,24 @@ def game_folder(path):
         if os.path.isdir(os.path.join(folder, "Content")):  # a project, inside the game
             folder = os.path.dirname(folder)
     return None if _too_general(folder) else folder
+
+
+def _has_program(folder):
+    return any(n.lower().endswith(".exe") for n in os.listdir(folder))
+
+
+def game_folders(paths):
+    """The folders of the games dropped together: only if each path is a folder or a shortcut, and they are not the
+    content of one game (its folders, next to its program; the folders of more games have a program each, also where
+    there is an installer next to them). Empty otherwise."""
+    if len(paths) < 2 or not all(os.path.isdir(p) or p.lower().endswith((".lnk", ".url")) for p in paths):
+        return []
+    try:
+        folders = [os.path.normpath(p) for p in paths if os.path.isdir(p)]
+        if not all(map(_has_program, folders)) and any(
+                not _too_general(d) and _has_program(d) for d in set(map(os.path.dirname, folders))):
+            return []
+    except OSError:
+        return []
+    found = [f for f in map(game_folder, paths) if f and not _too_general(f)]
+    return list({os.path.normcase(f): f for f in found}.values())

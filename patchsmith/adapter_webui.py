@@ -121,6 +121,13 @@ _UI_PROPERTIES = {"textContent", "innerText", "innerHTML", "nodeValue", "value",
 _UI_FUNCTIONS = {"fillText", "strokeText", "alert", "confirm", "prompt", "createTextNode", "setText", "text", "Text",
                 "BitmapText", "addText"}
 _UI_KEYS = {"text", "label", "title", "caption", "tooltip", "placeholder", "message", "hint", "buttonText"}
+# functions whose strings are for who writes the game, or names of things: nobody sees them
+_HIDDEN_WORDS = {
+    "log", "warn", "error", "info", "debug", "assert", "Error", "TypeError", "RangeError", "ReferenceError",
+    "SyntaxError", "require", "parameters", "registerCommand", "getElementById", "querySelector", "querySelectorAll",
+    "createElement", "getContext", "addEventListener", "removeEventListener", "getAttribute", "setAttribute", "hasOwnProperty",
+    "defineProperty", "getItem", "setItem", "removeItem", "indexOf", "includes", "startsWith", "endsWith", "split",
+    "loadFont", "loadScript"}
 
 
 def _ui_context(history, brackets):
@@ -135,7 +142,25 @@ def _ui_context(history, brackets):
     return bool(brackets) and brackets[-1] == "ui" and recent[2] in (("punct", "("), ("punct", ","))
 
 
-def js_literals(code, context=False):
+_KEY_OR_COMPARED = re.compile(r"\s*(?:(:)|[!=]==?)")
+
+
+def _hidden_context(history, brackets, code, end):
+    """True if the string that follows the tokens 'history', and ends at 'end', is surely a name or a message for who
+    writes the game: an argument of certain functions, the name of a property, something compared."""
+    recent = [None] * (3 - len(history)) + list(history)
+    if recent[2] == ("punct", "[") and recent[1] and (recent[1][0] == "word" or recent[1][1] in (")", "]")):
+        return True
+    if recent[2] == ("word", "case") or recent[2] == ("punct", "=") and recent[1] and recent[1][0] == "punct" \
+            and recent[1][1] in ("=", "!"):
+        return True
+    after = _KEY_OR_COMPARED.match(code, end)
+    if after and (not after.group(1) or recent[2] in (("punct", "{"), ("punct", ","))):
+        return True
+    return bool(brackets) and brackets[-1] == "hidden" and recent[2] in (("punct", "("), ("punct", ","))
+
+
+def js_literals(code, context=False, functions=_UI_FUNCTIONS):
     """String literals of a JavaScript source (minified too).
 
     Small token reader: it tells apart strings '..' ".." `..`, comments and regular expressions,
@@ -143,13 +168,13 @@ def js_literals(code, context=False):
     A "/" is a regex only where an expression can start (after operators, '(', ',', words
     like return/typeof, the ')' of if/while/for), otherwise it is a division.
     context=True: pairs (string, interface), with interface True if the string is certainly a shown text
-    (see _ui_context).
+    (see _ui_context), None if it certainly is not (see _hidden_context). functions: those that show their strings.
     """
     i, n = 0, len(code)
     regex_allowed = True  # True if an expression can start at this point
     last = ""  # last significant character
     word_before = None  # last word read, if it is the last token
-    brackets = []  # for each open '(': "condition" (if/while/for/with), "ui" (see _UI_FUNCTIONS) or None
+    brackets = []  # for each '(': "condition" (if/while...), "ui" (_UI_FUNCTIONS), "hidden" (_HIDDEN_WORDS) or None
     history = collections.deque(maxlen=3)  # the last three tokens: (type, value)
     while i < n:
         c = code[i]
@@ -158,13 +183,14 @@ def js_literals(code, context=False):
         elif c in "\"'":
             j = _string_end(code, i)
             s = code[i + 1:j - 1]
-            yield (s, _ui_context(history, brackets)) if context else s
+            yield (s, _ui_context(history, brackets) or (
+                None if _hidden_context(history, brackets, code, j) else False)) if context else s
             history.append(("string", s))
             i, regex_allowed, last, word_before = j, False, c, None
         elif c == "`":
             j, pieces = _read_template(code, i)
             if context:
-                ui = _ui_context(history, brackets)
+                ui = _ui_context(history, brackets) or (None if _hidden_context(history, brackets, code, j) else False)
                 yield from ((p, ui) for p in pieces)
             else:
                 yield from pieces
@@ -208,7 +234,8 @@ def js_literals(code, context=False):
         else:
             if c == "(":
                 brackets.append("condition" if word_before in _CONDITION_WORDS and last == "a" else
-                                 "ui" if word_before in _UI_FUNCTIONS and last == "a" else None)
+                                 "ui" if word_before in functions and last == "a" else
+                                 "hidden" if word_before in _HIDDEN_WORDS and last == "a" else None)
                 regex_allowed = True
             elif c == ")":
                 regex_allowed = (brackets.pop() == "condition") if brackets else False
@@ -571,8 +598,8 @@ def extract_texts(root, log=None, report=None):
 
 # --- writing --------------------------------------------------------------------------------
 
-def generate_script(dictionary, construct=False):
-    """The script with the dictionary. construct: for a game made with Construct (see injector.js)."""
+def generate_script(dictionary, construct=False, rpgmaker=False):
+    """The script with the dictionary. construct, rpgmaker: for a game made with them (see injector.js)."""
     template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "injector.js")
     with open(template_path, encoding="utf-8") as f:
         model = f.read()
@@ -580,6 +607,8 @@ def generate_script(dictionary, construct=False):
     # ensure_ascii: the dictionary becomes a safe JavaScript literal (no raw U+2028)
     if construct:
         model = model.replace("/*__CONSTRUCT__*/false", "true")
+    if rpgmaker:
+        model = model.replace("/*__RPGMAKER__*/false", "true")
     return model.replace("/*__DICTIONARY__*/{}", json.dumps(entries, ensure_ascii=True, sort_keys=True))
 
 

@@ -46,6 +46,13 @@ def test_switches():
           and all(v["On"] != v["off"] for v in every.values() if v))
     check("... only if the game has both, and is in English", not language.switches(["On", "Go on"], "en", "it")
           and not language.switches(["On", "Off"], "fr", "it"))
+    menu = language.in_menu(["English", "Fran\u00e7ais", "Options"], "en", "it")
+    check("the game's language menu: the entry of its language becomes the one of the translation (%s)" % menu,
+          menu == {"English": "Italiano"} and language.in_menu(["\u65e5\u672c\u8a9e", " English"], "ja", "it")
+          == {"\u65e5\u672c\u8a9e": "Italiano"})
+    check("... not 'English' alone or next to 'French': it may be a school subject",
+          not language.in_menu(["English", "French", "Math"], "en", "it") and not language.in_menu(
+              ["Deutsch", "Fran\u00e7ais"], "en", "it") and not language.in_menu(["English", "Deutsch"], "en", "xx"))
 
 
 def test_languages():

@@ -199,6 +199,10 @@ class Fields:
         self._in_background(self.btn_models, "Checking…",
                             lambda: (True, (selected["service"], ai_service.list_models(selected))))
 
+    def charges(self):
+        """True if the chosen service asks for money: then every game needs a yes of its own (see ask)."""
+        return not ai_service.is_local(ai_service.SERVICES[self.service]["address"] or self.selected()["address"])
+
     def ask(self, info):
         """(from the background work) Asks in the window whether to spend: True only with a yes."""
         answer = queue.Queue()

@@ -234,7 +234,7 @@ class Analysis:
             "none", "fadeIn", "")
         lang = os.path.join(root, "data", "others", "lang")  # (version 6: translations made by the authors)
         self.languages = {c for c in map(path_language, os.listdir(lang) if os.path.isdir(lang) else ()) if c}
-        self.files, self.unreadable, self.in_code = [], [], 0
+        self.files, self.unreadable, self.in_code = [], [], []
         self.scenarios = _scenarios(root)
         read, codes, self._in_scripts, self._files = [], [], {}, {}
         for rel in self.scenarios:
@@ -261,7 +261,7 @@ class Analysis:
                     for k in self._in_scripts.get(e.name, set()).difference(shown_parameters(
                         e.name, self.settings["macros"]), self._files.get(e.name, ()))
                     if k in e.params and not _FILE_NAME.search(e.params[k].value)}
-        self.in_code = sum(1 for s in strings if _IDEOGRAPH.search(s) and len(s) > 3 or s.count(" ") >= 3)
+        self.in_code = sorted(s for s in strings if _IDEOGRAPH.search(s) and len(s) > 3 or s.count(" ") >= 3)
         for rel, _ in read:
             path = os.path.join(root, *rel.split("/"))
             f = TyranoFile(path, self.settings, _read(path))

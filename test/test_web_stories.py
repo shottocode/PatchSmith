@@ -73,6 +73,16 @@ LANGUAGE = {t: t for t in (
     *("Read the page number %d of the diary." % i for i in range(1, 15)))}
 
 
+def test_commands(base):
+    """addCommand and drawText only show their texts in RPG Maker: elsewhere they give a name to a command."""
+    folder = os.path.join(base, "commands")
+    write(folder, {"index.html": page("game.js"), "game.js": b"parser.addCommand('Open Door', f);sprite.drawText('Old "
+                   b"Mill', 1);x.textContent = 'Dark Cave';"})
+    found = web_names.in_code(folder, {"Open Door", "Old Mill", "Dark Cave"})
+    check("names given to a command of the game stay as they are (%s)" % sorted(found), found == {
+        "Open Door", "Old Mill"})
+
+
 def test_names(base):
     print("== The names the game looks up")
     files = {"index.html": page("game.js", body="<p id=t></p>"), "game.js": GAME.encode(),
@@ -425,7 +435,7 @@ def main(base):
     os.makedirs(base)
     project.DATA_ROOT = os.path.join(base, "data_folder")
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
-    for test in (test_names, test_ink, test_construct, test_line_ends, test_large, test_drawn):
+    for test in (test_commands, test_names, test_ink, test_construct, test_line_ends, test_large, test_drawn):
         test(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

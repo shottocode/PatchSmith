@@ -2,6 +2,21 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.12.0
+
+**RPG Maker MV and MZ: menus and texts of the plugins**
+- The texts written in the code of the plugins, such as a menu made again by the author, are now translated too. The code stays as it was: PatchSmith translates them when the game shows them on the screen.
+- The names that the plugins look up (an item, a skill) also appear translated on the screen. Before, they stayed in the original language.
+- If the game has a menu to choose the language, the entry of the original language now has the name of yours ("Italiano" instead of "English"), because that is the one that shows the translation.
+- In TyranoScript games the same goes for the texts written in the scripts, when the game shows them whole.
+
+**Correct the translations in Excel**
+- **Fix translations…** has a new button, **Excel…**: export the lines of the list, correct them in Excel, LibreOffice or Google Sheets, and import the file back. You see what changed, first the lines with something to check, before saving.
+
+**More games in a row**
+- In **Installed games…** you can select more than one game (with Ctrl or Shift) and translate them one after the other, for example at night. You can also drag their folders onto the window together.
+- A game that needs an answer from you, or that is open, doesn't stop the others. At the end a list says how each one went.
+
 ## 0.11.0
 
 **GameMaker games with the texts inside the program**

@@ -16,10 +16,10 @@ from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, ga
                official_language, unity_texts)
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapter_renpy, adapter_rgss,
                adapter_rpgmaker, adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live,
-               adapter_webjson, archive, configurator, godot3, godot_texts, shared_file, interruption, names,
-               shared_translation, trial)
+               adapter_webjson, adapter_webui, archive, configurator, godot3, godot_texts, shared_file, interruption,
+               names, shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import gamemaker_native, main_character, speakers
+from . import gamemaker_native, main_character, rpgmaker_plugins, speakers
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -1582,10 +1582,18 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
         log("No translatable text found using current tools.")
         return None, _mark(outcome, "NOT_SUPPORTED", _reason_no_text(outcome, folder), engine="rpgmaker",
                            actions=["create_report"])
-    _put_back_previous(profile, folder, entries, log)
     settings = analysis.settings
+    in_code = rpgmaker_plugins.code_texts(root) if adapter is adapter_rpgmaker else []
+    page = adapter is adapter_rpgmaker and _page_entry(
+        root, base, analysis.kept + (settings["plugins"] or {}).get("leave", []) + in_code, settings["names"])
+    if page:
+        entries.append(page)
+    _put_back_previous(profile, folder, entries, log)
     log("  Files with texts to translate: %d" % len(entries))
-    if len(analysis.kept) == 1:
+    if page and analysis.kept:
+        log("  Names that the game's plugins or scripts may look up: %d (e.g. %s). They stay as they are in the files, "
+            "and are translated when they appear on the screen" % (len(analysis.kept), ", ".join(analysis.kept[:5])))
+    elif len(analysis.kept) == 1:
         log("  One name stays in the original because the game's plugins or scripts may look it up: %s"
             % analysis.kept[0])
     elif analysis.kept:
@@ -1594,6 +1602,8 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
     if analysis.plugins:
         log("  Texts that the game's plugins show to the player: %d (the plugins' other values stay as they are: they "
             "may be names of files or settings)" % analysis.plugins)
+    if page and in_code:
+        log("  Texts written in the game's code: %d. They are translated when they appear on the screen" % len(in_code))
     if settings["word_wrap"] == "on":
         log(DETAIL + "  The game wraps the messages by itself (plugin): the translation has no line breaks of its own")
     else:
@@ -1618,6 +1628,18 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
     path = existing or os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
     return path, outcome
+
+
+def _page_entry(root, base, texts, proper):
+    """The entry of the page of an RPG Maker MV or MZ game, or of a TyranoScript one, with the texts that can't be
+    changed in its files because its code may use them as names: those written in the code, and the names that it looks
+    up. A script in the page translates them when they appear on the screen (see injector.js). proper: the names that
+    are not translated. None if there is nothing to translate, or no page."""
+    page = os.path.join(root, "index.html")
+    found = {adapter_webui.normalize(t): None for t in texts if t.strip() not in proper}
+    found = [t for t in found if len(t) > 1]
+    return {"path": os.path.relpath(page, base).replace(os.sep, "/"), "format": "web-ui", "texts": found} \
+        if found and os.path.isfile(page) else None
 
 
 def _put_back_previous(profile, folder, entries, log):
@@ -1662,12 +1684,18 @@ def _prepare_tyrano(folder, existing, origin, dest_lang, outcome, log, backend, 
             len(analysis.unreadable), ", ".join(analysis.unreadable[:3])))
     prefix = os.path.relpath(root, base).replace(os.sep, "/")
     entries = [{"path": p if prefix == "." else prefix + "/" + p, "format": "tyrano"} for p, _ in analysis.files]
+    page = _page_entry(root, base, analysis.settings["kept"] + analysis.in_code, analysis.settings["names"])
+    if page:
+        entries.append(page)
     log("  Files with texts to translate: %d" % len(entries))
     if analysis.settings["kept"]:
         log("  Names that stay in the original because the game's scripts look them up: %s" % ", ".join(
             analysis.settings["kept"][:5]))
-    if analysis.in_code:
-        log("  Sentences written in the game's scripts, which stay in the original: %d" % analysis.in_code)
+    if analysis.in_code and page:
+        log("  Texts written in the game's code: %d. They are translated when they appear on the screen"
+            % len(analysis.in_code))
+    elif analysis.in_code:
+        log("  Sentences written in the game's scripts, which stay in the original: %d" % len(analysis.in_code))
     if analysis.cuts:
         log("  The game's settings make it break the lines at any letter: some words may be cut in two")
     for name, letters in adapter_tyrano.lacking(root, typical_letters(dest_lang)).items():

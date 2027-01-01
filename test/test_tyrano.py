@@ -424,9 +424,11 @@ def test_games(base):
         profile = automatic._read_profile(path) if path else {}
         after = content(folder, prefix, container)
         changed = {n for n in JAPANESE if after[n] != JAPANESE[n]}
-        check("%s: translated, only the scenes and the words of the engine change (%s)" % (name, sorted(changed)),
-              e.written and profile.get("engine") == "tyrano" and set(after) == set(JAPANESE)
-              and changed == {"data/scenario/first.ks", "data/scenario/scene2.ks", "tyrano/lang.js"}
+        check("%s: translated, only the scenes, the words of the engine and the page change (%s)" % (
+            name, sorted(changed)),
+              e.written and profile.get("engine") == "tyrano"
+              and set(after) - {"patchsmith-traduzione.js"} == set(JAPANESE)
+              and changed == {"data/scenario/first.ks", "data/scenario/scene2.ks", "tyrano/lang.js", "index.html"}
               and all(same_pieces(JAPANESE[n], after[n]) for n in changed if n.endswith(".ks")))
         check("...and the outcome says that the texts of the scripts stay in the original", e.code == "PARTIAL"
               and e.reason == automatic.LEFT_IN_CODE and not e.remaining)

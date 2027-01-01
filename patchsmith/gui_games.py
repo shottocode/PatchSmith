@@ -7,6 +7,9 @@ The third column says which games PatchSmith translated, and which of them lost 
 update (checks.translated_games: read only, it comes a moment after the list). The translated games whose folder was
 chosen with "Browse…" are listed too.
 
+With more than one game selected (Ctrl or Shift, as in Explorer) the button translates them one after the other
+(gui_queue.py).
+
 Keyboard: what you type searches (also the store and the state: "gog", "translated"); down arrow (or Enter) from the
 search goes to the list (or chooses the selected game); Enter in the list chooses; Ctrl+F goes back to the search; Esc
 empties the search, then closes the window. The list is read in the background: a disk that has to wake up does not
@@ -64,11 +67,12 @@ def with_states(games, translated):
 
 
 class Window:
-    """The (modal) window above the main one. app: gui.App; choose: function that receives the chosen folder."""
+    """The (modal) window above the main one. app: gui.App; choose: function that receives the chosen folder;
+    choose_more: the one that receives more than one game."""
 
-    def __init__(self, app, choose):
+    def __init__(self, app, choose, choose_more):
         self.app = app
-        self.choose = choose
+        self.choose, self.choose_more = choose, choose_more
         self.games = None  # None until the list has been read; then those of stores.installed_games
         self.shown = []
         self.is_closed = False
@@ -102,7 +106,7 @@ class Window:
         items_frame.grid(row=1, column=0, sticky="nsew")
         items_frame.columnconfigure(0, weight=1)
         items_frame.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(items_frame, columns=("name", "store", "state"), show="", selectmode="browse",
+        self.tree = ttk.Treeview(items_frame, columns=("name", "store", "state"), show="", selectmode="extended",
                                  height=LINES, style="Games.Treeview")
         self.tree.column("name", width=width, stretch=True)
         self.tree.column("store", width=store, stretch=False)
@@ -120,6 +124,7 @@ class Window:
         self.btn_cancel.pack(side="right")
         self.btn_choose = ttk.Button(buttons, text="Choose", command=self.confirm)
         self.btn_choose.pack(side="right", padx=6)
+        ttk.Label(buttons, text="Ctrl+click: more than one game", style="Status.TLabel").pack(side="left")
 
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_button())
         self.tree.bind("<Double-1>", self._double_click)
@@ -181,13 +186,13 @@ class Window:
         if len(self._read) < 2:
             self._waiting_states = self.top.after(100, self._wait_states)
         elif self._read[1]:
-            chosen = self.tree.selection() if self.shown else ()
-            folder = self.shown[int(chosen[0])]["folder"] if chosen else None
+            chosen = {self.shown[int(i)]["folder"] for i in self.tree.selection()} if self.shown else ()
             self.games = with_states(self.games, self._read[1])
             self.update_list()
-            again = next((i for i, g in enumerate(self.shown) if g["folder"] == folder), None)
-            if again is not None:  # what was selected stays selected
-                self._select(again)
+            again = [str(i) for i, g in enumerate(self.shown) if g["folder"] in chosen]
+            if again:  # what was selected stays selected
+                self._select(int(again[0]))
+                self.tree.selection_set(again)
 
     # --- list ---------------------------------------------------------------------------------------------
 
@@ -225,8 +230,9 @@ class Window:
         self.tree.see(iid)
 
     def _update_button(self):
-        ready = self.shown and self.tree.selection()
-        self.btn_choose.state(["!disabled"] if ready else ["disabled"])
+        selected = len(self.tree.selection()) if self.shown else 0
+        self.btn_choose.state(["!disabled"] if selected else ["disabled"])
+        self.btn_choose.configure(text="Translate %d games" % selected if selected > 1 else "Choose")
 
     def _go_to_list(self, _event=None):
         if self.shown:
@@ -248,7 +254,11 @@ class Window:
     def confirm(self, _event=None):
         """The selected game's folder goes in the main window's field, and the window closes."""
         choice = self.tree.selection()
-        if self.shown and choice:
+        if self.shown and len(choice) > 1:
+            games = [self.shown[int(i)] for i in sorted(choice, key=int)]
+            self.close()
+            self.choose_more(games)
+        elif self.shown and choice:
             folder = self.shown[int(choice[0])]["folder"]
             self.close()
             self.choose(folder)

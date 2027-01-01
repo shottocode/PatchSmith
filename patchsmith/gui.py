@@ -32,9 +32,9 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_shared,
-               gui_trial, icon, interruption, language, launch, outcome as outcomes, report, steam_store, system,
-               updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_queue,
+               gui_shared, gui_trial, icon, interruption, language, launch, outcome as outcomes, report, steam_store,
+               system, updater, xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, symptoms, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -889,6 +889,8 @@ class App:
                     self.text.configure(state="disabled")
                 elif kind == "end":
                     self._finish(*value_)
+                elif kind == "state":
+                    self.state.set(value_)
                 elif kind == "checks":
                     self._start_initial_check(value_)
                 elif kind == "model":
@@ -1091,6 +1093,10 @@ class App:
         if operation == "update":
             self._close_log()
             self._finish_update(result)
+            return
+        if operation == "queue":
+            self._close_log()
+            gui_queue.finished(self, result)
             return
         if operation == "export":
             self._close_log()
@@ -1459,6 +1465,10 @@ class App:
         """What was dropped on the window. Not while a dialog is open: it is asking about the game already chosen."""
         if self._busy() or str(self.root.tk.call("grab", "current")):
             return
+        games = drop.game_folders(paths)
+        if len(games) > 1:
+            gui_queue.start(self, [{"name": automatic.game_title(f), "folder": f} for f in games])
+            return
         folder = drop.game_folder(paths[0])
         if folder:
             self._choose_folder(folder)
@@ -1470,7 +1480,8 @@ class App:
         field as with "Browse…". Returns the window."""
         from . import gui_games
         if self._games_window is None or self._games_window.is_closed:
-            self._games_window = gui_games.Window(self, self._choose_folder)
+            self._games_window = gui_games.Window(self, self._choose_folder, lambda games: gui_queue.start(
+                self, games))
         else:  # (still open behind a dialog that came in the meantime)
             self._games_window.top.lift()
         return self._games_window

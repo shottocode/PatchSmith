@@ -6,10 +6,14 @@ Usage: python -I test/test_rpgmaker_plugins.py <test_folder_that_does_not_exist>
   plugin commands, the plugins' own files; names of files, keys, choices of a list, values that the code compares,
   plugins turned off or without a header stay identical; second run, Reapply, Check, game update, Restore originals;
 - MV: the commands that write on the screen (D_TEXT, GabText), the others left alone;
+- what is written in the code of the plugins: translated only when the game draws it, with the code as it was (the
+  real script of the page with a small engine that draws like RPG Maker, if Node.js is there);
 - damaged files are left as they are.
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -275,6 +279,122 @@ def test_mv(base):
     check("MV: Restore originals identical", fingerprints(folder) == fingerprints(original))
 
 
+MENU = r"""/*:
+ * @plugindesc A menu made again by the author.
+ * @param Show Clock
+ * @type boolean
+ */
+(function() {
+    var parameters = PluginManager.parameters("NewMenu");
+    if (parameters["Show Clock"] === "Never Show") { throw new Error("The clock is not set up well."); }
+    console.warn("The menu is not ready yet.");
+    Object.defineProperty(TextManager, "newGame", {get: function() { return "New Journey"; }});
+    NewMenu.commands = ["New Journey", "Hall of Heroes", 'Leave the "Harbor"'];
+    NewMenu.languages = ["English", "\u65e5\u672c\u8a9e"];
+    NewMenu.state = function(win, n) { win.drawText("Gold: " + n, 0, 0); win.drawText(n + " turns left", 0, 0);
+        win.drawText("Max " + n, 0, 0); win.drawText("Wood x" + n, 0, 0); win.drawText("clock", 0, 0); };
+    NewMenu.shader = "uniform vec2 origin;";
+    NewMenu.speak = function() { return "\\C[2]Welcome back\\C[0] to the harbor, old friend."; };
+})();
+"""
+# what RPG Maker does with a text: a whole one is drawn with a single call, one with codes a letter at a time
+ENGINE = r"""
+const fs = require("fs"), vm = require("vm"), drawn = [], [,, script, plugin] = process.argv;
+function CanvasRenderingContext2D() {}
+CanvasRenderingContext2D.prototype = {fillText(t) { drawn.push(t); }, strokeText() {},
+  measureText(t) { return {width: 10 * t.length}; }};
+const context = new CanvasRenderingContext2D(), timers = [];
+function Window_Base() { this.contents = {width: 260}; }
+Window_Base.prototype = {
+  textWidth(t) { return context.measureText(t).width; },
+  drawText(t) { context.strokeText(t); context.fillText(t); },
+  convertEscapeCharacters(t) { return t.replace(/\\/g, "\x1b").replace(/\x1bV\[(\d+)\]/gi, () => 12); },
+  drawTextEx(t) { let line = ""; t = this.convertEscapeCharacters(t).replace(/\x1b[A-Z]+\[\d+\]/gi, "");
+    for (const c of t) { context.fillText(c); drawn.pop(); line += c; } drawn.push(line); }};
+function Window_Message() { Window_Base.call(this); }
+Window_Message.prototype = Object.create(Window_Base.prototype);
+const world = {CanvasRenderingContext2D, Window_Base, Window_Message, SceneManager: {_scene: null}, TextManager: {},
+  PluginManager: {parameters: () => ({})}, NewMenu: {}, console: {warn() {}}, setInterval: f => timers.push(f),
+  clearInterval: n => { timers[n - 1] = () => {}; }, MutationObserver: function() { this.observe = () => {}; },
+  document: {readyState: "loading", addEventListener() {}}};
+world.window = world;
+vm.createContext(world);
+vm.runInContext(fs.readFileSync(script, "utf8"), world);
+timers.forEach(f => f());
+vm.runInContext(fs.readFileSync(plugin, "utf8"), world);
+world.SceneManager._scene = {};
+timers.forEach(f => f());
+const win = new Window_Base(), message = new Window_Message(), menu = world.NewMenu;
+win.drawText(world.TextManager.newGame);
+menu.commands.concat(menu.languages).forEach(t => win.drawText(t));
+menu.state(win, 150);
+win.drawText("Rusty Key"); win.drawText("12"); win.drawText("Somebody");
+win.drawTextEx(menu.speak()); message.drawTextEx(menu.speak());
+message.drawTextEx("Ciao.\nHall of Heroes");
+message.textWidth = () => { throw new Error("changed by a plugin"); };
+message.drawTextEx("Hall of Heroes");
+console.log(JSON.stringify({drawn, command: menu.commands[0]}));
+"""
+
+
+def test_code(base):
+    """The texts in the code of a plugin, that only the page can translate."""
+    folder, original = os.path.join(base, "Menu"), os.path.join(base, "original", "Menu")
+    plugin_list = "var $plugins =\n[\n" + compact({"name": "NewMenu", "status": True, "parameters": {}}) + "\n];\n"
+    for d in (folder, original):
+        game(d, plugin_list, **{"js/plugins/NewMenu.js": MENU})
+    found = plugins.code_texts(folder)
+    wanted = ["New Journey", "Hall of Heroes", 'Leave the "Harbor"', "English", "\u65e5\u672c\u8a9e", "Gold:",
+              "turns left", "Max", "Wood x", "clock", "\\C[2]Welcome back\\C[0] to the harbor, old friend."]
+    check("code: what may be drawn; not errors, names, values compared, parameters, shaders (%s)" % sorted(
+        set(found) ^ set(wanted)), sorted(found) == sorted(wanted))
+    before, log = fingerprints(folder), []
+    path, completed, _o = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)
+    after = fingerprints(folder)
+    script = "patchsmith-traduzione.js"
+    check("the code stays as it was: the page has a script with the texts, and the log says it",
+          completed and after["js/plugins/NewMenu.js"] == before["js/plugins/NewMenu.js"] and script in after
+          and after["index.html"] != before["index.html"]
+          and any("Texts written in the game's code: %d." % len(wanted) in x for x in log))
+    node = shutil.which("node")
+    if node:
+        write(base, {"engine.js": ENGINE})
+        r = subprocess.run([node, os.path.join(base, "engine.js"), os.path.join(folder, script),
+                            os.path.join(folder, "js", "plugins", "NewMenu.js")], capture_output=True, timeout=30)
+        output = json.loads(r.stdout.decode("utf-8") or "{}")
+        drawn = output.get("drawn", [r.stderr.decode("utf-8", "replace")[-800:]])
+        check("on the screen: the menu made again, the texts of the plugin and the entry of the language menu (%s)" % (
+            drawn[:6]), drawn[:6] == ["[it] New Journey", "[it] New Journey", "[it] Hall of Heroes",
+                                      '[it] Leave the "Harbor"', "Italiano", "[it] \u65e5\u672c\u8a9e"])
+        check("... with a number before or after them (%s)" % drawn[6:11], drawn[6:11] == [
+            "[it] Gold: 150", "150 [it] turns left", "[it] Max 150", "[it] Wood x150", "[it] clock"])
+        check("... and the others as they are (%s)" % drawn[11:14], drawn[11:14] == ["Rusty Key", "12", "Somebody"])
+        text = "[it] Welcome back to the harbor, old friend."
+        check("sentences with codes, drawn a letter at a time: whole in a window, on more lines in a message (%r)" % (
+            drawn[15:16],), drawn[14] == text and drawn[15].replace("\n", " ") == text and "\n" in drawn[15]
+            and max(map(len, drawn[15].split("\n"))) <= 26 and drawn[16] == "Ciao.\n[it] Hall of Heroes")
+        check("a window that a plugin changed in an unexpected way: the game goes on, with the original text",
+              drawn[17:] == ["Hall of Heroes"])
+        check("the game's code still has its own texts", output.get("command") == "New Journey")
+    else:
+        print("(node.js not found: the script is not tried)")
+    check("Check: nothing wrong", not checks.check(path, apply=False, log=lambda _m: None))
+    log = []
+    _p, completed, _o = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)
+    check("second run: the same files, nothing put back first",
+          completed and fingerprints(folder) == after and not any("put back to the original" in x for x in log))
+    p = project.Project(path, log.append, test=True)
+    p.fix({"New Journey": "Hall of Heroes"})
+    p.apply()
+    page_script = read(folder, script).decode("utf-8")
+    check("a word that is also the translation of another one stays as it is, or it would be translated twice",
+          '"New Journey":"Hall of Heroes"' in page_script.replace('": "', '":"') and '"Hall of Heroes":' not in
+          page_script and '"Gold:"' in page_script and p.last_apply["missing"] == 0
+          and any("also the translation of" in x for x in log))
+    automatic.restore(folder, lambda _m: None, outcome={})
+    check("Restore originals: every file identical, the script is gone", fingerprints(folder) == fingerprints(original))
+
+
 def test_damaged(base):
     broken = "var $plugins =\n[\n" + compact({"name": "QuestLog", "status": True, "parameters": parameters()}) + ",\n"
     for name, plugin_list, others in (
@@ -301,6 +421,7 @@ def main(base):
     test_words()
     test_mz(base)
     test_mv(base)
+    test_code(os.path.join(base, "code"))
     test_damaged(os.path.join(base, "damaged"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

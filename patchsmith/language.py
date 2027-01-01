@@ -239,6 +239,17 @@ def switches(texts, orig, dest):
     return output
 
 
+def in_menu(texts, orig, dest):
+    """{"English": "Italiano"}: the game's language menu, where the entry of the original language now shows the
+    translation, in the games where this takes the place of the original texts. Only if the texts also have the name of
+    another language in the language itself (日本語, Français), as such a menu does: alone, or next to "French", it may
+    be a school subject."""
+    old, new = endonym(orig), endonym(dest)
+    names = {t.strip() for t in texts if t.strip() in ENDONYMS}
+    return {t: t.replace(old, new) for t in texts if t.strip() == old} if old in names and new and len(names) > 1 \
+        else {}
+
+
 # --- detection ----------------------------------------------------------------------------------
 
 _WRITING_SYSTEMS = [  # (language, character ranges)

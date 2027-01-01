@@ -3,7 +3,8 @@
 - js/plugins.js: the values of the plugins' parameters (menu labels, messages, texts of the quests), also inside the
   JSON that the editor nests in the strings (structures, lists, notes);
 - the plugin commands of MZ (357) with an argument that is a text, and a few of MV (356: MV_COMMANDS_WORDS);
-- the JSON files that the plugins keep in data/ or in a folder of their own (quests, scenarios, one language's texts).
+- the JSON files that the plugins keep in data/ or in a folder of their own (quests, scenarios, one language's texts);
+- what is written in the code of the plugins, translated only when the game draws it (code_texts).
 
 The same places also hold names of files, keys, pieces of code. What a value is comes first of all from the plugin's own
 header (/*: @param, @command, @arg, @type, @text; /*~struct~X: ...): files, switches, numbers, choices of a list are
@@ -21,7 +22,7 @@ import math
 import os
 import re
 
-from . import adapter_gamemaker, adapter_rpgmaker as rpg, interruption, scan
+from . import adapter_gamemaker, adapter_rpgmaker as rpg, adapter_webui, interruption, scan
 from .adapter_webjson import MARKER, technical_key
 
 JSON_INSIDE = "\0json"
@@ -528,6 +529,37 @@ def _looked_up(texts, files, root, others):
                     for phrase in rpg._phrases(tag) & labels.keys():
                         used.update(labels[phrase])
     return used
+
+
+# --- the texts in the code of the plugins ----------------------------------------------------------------------------
+
+# the names of the parameters, of the commands and of their choices, which the code of the plugin repeats
+_NAMES_IN_HEADER = re.compile(
+    r"^[ \t]*\*?[ \t]*@(?:param|arg|command|option|value|parent|text|type|base|order\w+)[ \t]+(.+?)[ \t]*$", re.M)
+_DRAWING_WORDS = adapter_webui._UI_FUNCTIONS | {"drawText", "drawTextEx", "addCommand"}  # (of the engine's windows)
+_SHADER = re.compile(r"[;{}=]\s*$|\bvec[234]\b|\bgl_|@|use strict")
+
+
+def code_texts(root):
+    """The texts in the code of the plugins that are turned on, which may appear on the screen. Nothing says which ones
+    do, and the code may use them as names: so the code stays as it is, and they are translated only when the game
+    draws them (see injector.js). One that is never drawn does no harm."""
+    found = {}
+    for name in dict.fromkeys(str(p.get("name")) for p in rpg._plugins(root) if p.get("status")):
+        interruption.check()
+        code = _source(root, name)
+        names = {" ".join(n.lower().split()) for n in _NAMES_IN_HEADER.findall(code)}
+        for text, drawn in adapter_webui.js_literals(code, context=True, functions=_DRAWING_WORDS):
+            if drawn is None or not 1 < len(text) <= 600:
+                continue
+            text = adapter_webui.normalize(adapter_webui._decode(text))
+            words = adapter_webui.normalize(rpg.visible(text))  # (without \\C[2] and the like)
+            if _SHADER.search(text) or words in ("left", "center", "right") or not drawn and (
+                    words.lower() in names or " " not in words and words.islower()):
+                continue
+            if adapter_webui.is_shown_text(words) if drawn else adapter_webui.is_ui_text(words):
+                found.setdefault(text, None)
+    return list(found)
 
 
 # --- the plugins' own files ------------------------------------------------------------------------------------------

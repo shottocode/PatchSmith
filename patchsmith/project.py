@@ -26,7 +26,8 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
-               glossary, interruption, language, legacy, main_character, names as game_names, progress, speakers, trial)
+               glossary, interruption, language, legacy, main_character, names as game_names, progress,
+               speakers, trial)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -893,6 +894,8 @@ class Project:
         if source is None:
             return None, None
         if entry.get("format", "json") == "web-ui":
+            if "texts" in entry:  # (RPG Maker and TyranoScript: see auto._page_entry)
+                return None, [(None, t) for t in entry["texts"]]
             texts = adapter_webui.extract_texts(os.path.dirname(path), self._once)
             known = set(texts)  # then the names that stay in the original in the JSON files (see web_names)
             texts += [t for t in entry.get("names", ()) if adapter_webui.normalize(t) not in known]
@@ -1606,7 +1609,10 @@ class Project:
                 if t in item_set and t not in redo and self.is_machine(t) and \
                         (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS:
                     redo[t] = reason
-        switches = {t: v for t, v in language.switches(unique, orig, dest).items()
+        fixed = language.switches(unique, orig, dest)
+        if self.profile.get("engine") in ("rpgmaker", "tyrano"):  # (elsewhere the translation may be a new language of
+            fixed.update(language.in_menu(unique, orig, dest))  # the game's menu, next to the original one)
+        switches = {t: v for t, v in fixed.items()
                     if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
         from_glossary = {t: v for t, v in ((t, self._glossary.exact(t)) for t in unique if self._glossary)
                          if v is not None}
@@ -3109,6 +3115,16 @@ class Project:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
             return 0, 0
         dictionary = {t: self.plain(self.memory[t]) for _, t in units if t in self.memory}
+        if "texts" in entry:  # "Fine" of the original may also be the Italian for "End", which the game's files now
+            # have: on the screen nobody can tell which one it is, and the word stays as it is
+            written = {adapter_webui.normalize(line) for t, v in self.for_game().items()
+                       if v != t and isinstance(v, str) for line in [v] + v.split("\n")}
+            both = {t for t, v in dictionary.items() if v != t and adapter_webui.normalize(t) in written}
+            if both:
+                self.log("  %s: %d texts stay as they are on the screen, because they are also the translation of "
+                         "another text (e.g. %r)" % (entry["path"], len(both), min(both)[:60]))
+                units = [(pos, t) for pos, t in units if t not in both]
+                dictionary = {t: v for t, v in dictionary.items() if t not in both}
         missing = len(units) - len(dictionary)
         self._remaining(t for _, t in units if t not in dictionary)
 
@@ -3120,7 +3136,8 @@ class Project:
             return 0, len(units)
         html_bytes = adapter_webui.encode_html(new_html, encoding)
         script_bytes = adapter_webui.generate_script(
-            dictionary, adapter_webui.made_with_construct(os.path.dirname(index))).encode("utf-8")
+            dictionary, adapter_webui.made_with_construct(os.path.dirname(index)),
+            self.profile.get("engine") == "rpgmaker").encode("utf-8")
         script = os.path.join(os.path.dirname(index), adapter_webui.SCRIPT_NAME)
 
         # 1) backup and record (fingerprint and created file) before any writing

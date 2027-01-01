@@ -533,7 +533,7 @@ def test_keys(base):
     ignore = re.search(r"var IGNORE = \{[^}]*\};", source).group(0)
     script = "\n".join([
         'var map = new Map([["Delete", "Elimina"], ["Start Game", "Inizia partita"]]);',
-        "var writtenText = new WeakMap();", ignore, classes.group(0),
+        "var writtenText = new WeakMap(), RPGMAKER = false;", ignore, classes.group(0),
         _js_function(source, "translate"), context, tree_node,
         "function el(name, classes, parent) { return {nodeType: 1, nodeName: name, parentNode: parent || null,",
         "  isContentEditable: false, hasAttribute: function () { return true; },",

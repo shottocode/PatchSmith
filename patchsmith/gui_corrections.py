@@ -7,20 +7,25 @@ change in XUnity's cache) and closes the window; then PatchSmith writes them to 
 (with the preliminary checks: with the game closed). "Re-translate selected…", "Re-translate everything with Quality…"
 and "Start over…" become operations of the main window (with "Stop" and the end window).
 
+"Excel…" puts the lines of the list in an Excel file, and brings back the ones corrected there (spreadsheet.py): they
+become changes of this window, to look at and to save like the others.
+
 Keyboard: Ctrl+F searches; Enter (or F2) from the list goes to the translation; Ctrl+Enter confirms and moves to the
 next line; Esc cancels the line's edit (from the list it closes the window); Ctrl+S saves; Alt+right/left arrow (or
 Ctrl+PgDn/PgUp) change page. The list shows PAGE lines at a time: even games with tens of thousands of texts stay
 fast.
 """
+import os
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
-from . import corrections, gui_shared, ui_language as ui, theme
+from . import corrections, gui_shared, report, shared_translation, spreadsheet, ui_language as ui, theme
 
 PAGE = 300  # list lines shown together
 CELL_WIDTH = 160  # characters shown in a cell (the whole text is below, in the chosen line)
 COLUMNS = (("original", "Original", 280), ("translation", "Translation", 280), ("limit", "Limit", 70),
            ("problem", "Problem", 230))
+EXCEL_FILES = [("Excel", "*" + spreadsheet.EXTENSION)]
 
 
 def _in_cell(text):
@@ -152,6 +157,7 @@ class Window:
         self.btn_retranslate = ttk.Button(buttons, text="Re-translate selected…",
                                         command=self.retranslate_selected)
         self.btn_retranslate.pack(side="left", padx=6)
+        ttk.Button(buttons, text="Excel…", command=self.excel).pack(side="left")
         for button, letter in ((self.btn_save, "s"), (self.btn_retranslate, "r")):  # Alt+S and Alt+R, see below
             if str(button.cget("text")).lower().startswith(letter):  # (not in every language)
                 button.configure(underline=0)
@@ -509,6 +515,90 @@ class Window:
         self._show_page()
         self._choose_line(position % PAGE)
         self._go_to_translation()
+
+    # --- Excel --------------------------------------------------------------------------------------------
+
+    def excel(self):
+        """"Excel…": which of the two."""
+        choice = self._choose(
+            "Correct in Excel", "You can correct the translations in Excel, LibreOffice or Google Sheets: export the "
+                                'lines of this list, change the column "Translation", save, and import the file back '
+                                "here.",
+            [("Export to Excel", "export"), ("Import from Excel", "import"), ("Cancel", None)])
+        if choice == "export":
+            self.export_excel()
+        elif choice == "import":
+            self.import_excel()
+
+    def export_excel(self):
+        if not self.shown:
+            self._warn("Nothing to export", "The list is empty: choose other lines to show.")
+            return
+        name = shared_translation.file_name(self.items.profile)
+        path = filedialog.asksaveasfilename(
+            parent=self.top, title="Export to Excel", filetypes=EXCEL_FILES, defaultextension=spreadsheet.EXTENSION,
+            initialdir=report.desktop_folder(), initialfile=os.path.splitext(name)[0] + spreadsheet.EXTENSION)
+        self._resume()
+        if not path:
+            return
+        path = os.path.normpath(path)
+        try:
+            count, left_out = spreadsheet.export(self.shown, self.translation_of, path)
+        except OSError as e:
+            self._warn("File not written", "I can't write the file: if it's open in Excel, close it and try again "
+                                           "(%s)." % e)
+            return
+        text = "I've put %d lines in the file:\n%s" % (count, path)
+        if left_out:
+            text += "\n\nLeft out because they are too long for Excel: %d." % left_out
+        if self._choose("File ready", text, [("OK", None), ("Open the folder", "open")], "info") == "open":
+            from .gui import show_file
+            show_file(path)
+
+    def import_excel(self):
+        path = filedialog.askopenfilename(parent=self.top, title="Import from Excel", filetypes=EXCEL_FILES)
+        self._resume()
+        if not path:
+            return
+        try:
+            new, unknown = spreadsheet.changes(self.items, spreadsheet.read(os.path.normpath(path)),
+                                               self.translation_of)
+        except (OSError, spreadsheet.SheetError) as e:
+            self._warn("File not used", str(e) if isinstance(e, spreadsheet.SheetError) else
+                       "I can't read the file: if it's open in Excel, close it and try again (%s)." % e)
+            return
+        others = "\n\nTexts of the file that this game doesn't have: %d." % unknown if unknown else ""
+        if not new:
+            self._warn("No corrections", "The translations in the file are the same as the ones here." + others)
+            return
+        for text, translated in new.items():
+            if translated == self.items.entries[self.idx[text]].translation:
+                self.changes.pop(text, None)
+            else:
+                self.changes[text] = translated
+        self.show_changes(new)
+        doubts = len(spreadsheet.with_problems(self.items, new))
+        self._warn("Corrections imported", '%s Look at them in the list, then press "Save and apply to the game".%s%s'
+                   % (_count_label(len(new), "1 translation is different from before.",
+                                   "%d translations are different from before."),
+                      "\n\nLines with something to check, which are the first ones: %d." % doubts if doubts else "",
+                      others))
+
+    def show_changes(self, texts):
+        """Only the lines of these texts in the list: first the ones with a warning."""
+        self.search.set("")
+        if self._pending_search is not None:  # (the empty search would show every line again)
+            self.top.after_cancel(self._pending_search)
+            self._pending_search = None
+        self.filter_choice.current(0)
+        self.current = None
+        self.shown = sorted((self.items.entries[self.idx[t]] for t in texts), key=lambda x: not self._warnings(x))
+        self.page = 0
+        self._show_page()
+        self._choose_line(0)
+        self.top.title(self._title())
+
+    # --- saving -------------------------------------------------------------------------------------------
 
     def _save_changes(self, changes):
         """Saves (corrections.save); False if it fails (the window stays open, with the changes)."""

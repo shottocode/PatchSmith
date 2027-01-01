@@ -419,13 +419,18 @@ def test_mv(base):
     formats = {v["format"] for v in profile.get("file", [])}
     check("MV: translated without the experimental question (%s, %s)" % (e.code, sorted(formats)),
           completed and e.code == "OK" and e.engine == "rpgmaker" and "experimental" not in e.actions
-          and formats == {"rpgmaker"} and automatic.game_supported(outcome) == (True, True))
+          and formats == {"rpgmaker", "web-ui"} and automatic.game_supported(outcome) == (True, True))
     after = fingerprints(folder)
     touched = sorted(n for n in before if after.get(n) != before[n])
-    check("MV: only files of data/ with texts change (%d), no other file of the game" % len(touched),
-          all(n.startswith("www/data/") for n in touched) and len(touched) == 12
+    page = {"www/index.html"}  # (for the names that stay in the files: see auto._page_entry)
+    check("MV: only files of data/ with texts change (%d) and the page, no other file of the game" % len(touched),
+          all(n.startswith("www/data/") for n in set(touched) - page) and len(touched) == 13
           and not {"MapInfos.json", "Animations.json", "Tilesets.json", "Map002.json"} & {n[9:] for n in touched}
-          and all(".patchsmith-" in n for n in after if n not in before))
+          and all(".patchsmith-" in n or n == "www/patchsmith-traduzione.js" for n in after if n not in before))
+    script = read(folder, "www/patchsmith-traduzione.js").decode("utf-8")
+    check("the names that stay in the files are translated on the screen, not those of the characters",
+          '"Elixir": "[it] Elixir"' in script.replace('":"', '": "') and "Harold" not in script
+          and "RPGMAKER = true" in script)
 
     # every value that changed, one by one
     d = {p: (a, b) for p, a, b in changed(folder, original, "www/data/Map001.json")}
@@ -463,8 +468,8 @@ def test_mv(base):
                                     6: "-----Books-----", 7: "Dusty Book", 8: ""}
           and {p.split("/")[-1] for p, _a, _b in changed(folder, original, "www/data/Items.json")}
           == {"name", "description"})
-    check("the log says which names stay in the original",
-          any("5 names stay in the original" in x and "Elixir" in x for x in log))
+    check("the log says which names stay as they are in the files",
+          any("may look up: 5 (e.g. " in x and "Elixir" in x for x in log))
     names = [a["name"] for a in data_of(folder, "www/data/Actors.json")[1:]]
     check("actors: names left, nickname and profile translated; the names are among those not to translate (%s)"
           % profile.get("do_not_translate"),
@@ -598,7 +603,8 @@ def test_experimental(base):
     kept = json.load(open(project.memory_path(profile, True), encoding="utf-8"))
     check("old experimental translation (it had changed %d names, e.g. %s): back to the original first, then as a new "
           "game; the saved translations stay" % (len(wrong), wrong[0][:1] if wrong else None),
-          wrong and completed and new_path == path and {v["format"] for v in profile["file"]} == {"rpgmaker"}
+          wrong and completed and new_path == path
+          and {v["format"] for v in profile["file"]} == {"rpgmaker", "web-ui"}
           and all(now[n] == wanted[n] for n in before) and all(kept.get(k) == v for k, v in memory.items())
           and any("put back to the original" in x for x in log))
     automatic.restore(folder, log.append, outcome={})
@@ -865,7 +871,7 @@ def test_folders(base):
     completed, e, _game, _log, profile = run(folder)
     check("a game some folders below the chosen one: its own procedure (%s)" % sorted(
         {v["format"] for v in profile.get("file", [])}), completed and {v["format"] for v in profile["file"]} == {
-            "rpgmaker"})
+            "rpgmaker", "web-ui"})
     folder = os.path.join(base, "Too deep")
     mv_game(os.path.join(folder, *"abcdefghi", "Harbor"))
     before = fingerprints(folder)
@@ -892,12 +898,14 @@ def test_folders(base):
     scan.save_json(path, profile)
     project.Project(path, lambda _m: None, test=True).translate(create_backend("fake", lambda _m: None))
     page = "Harbor Inner/www/index.html"
-    injected = fingerprints(folder)[page] != before[page]
+    script = "Harbor Inner/www/patchsmith-traduzione.js"
+    injected = b"RPGMAKER = /*__RPGMAKER__*/false" in read(folder, script)
     completed, e, game, _log, _p = run(folder)
     after = fingerprints(folder)
-    check("old experimental translation registered with the outer folder: its script is removed too",
-          injected and completed and game.endswith("harbor inner") and after[page] == before[page]
-          and all(n.startswith("Harbor Inner/www/data/") for n in after if after[n] != before.get(n)))
+    check("old experimental translation registered with the outer folder: its script is replaced by the new one",
+          injected and completed and game.endswith("harbor inner") and b"RPGMAKER = true" in read(folder, script)
+          and all(n.startswith("Harbor Inner/www/data/") or n in (page, script) or ".patchsmith-" in n
+                  for n in after if after[n] != before.get(n)))
     automatic.restore(folder, lambda _m: None, outcome={})
     check("and Restore originals gives back the game as it was", fingerprints(folder) == before)
 
