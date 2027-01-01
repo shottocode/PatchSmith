@@ -107,7 +107,10 @@ def signature(terms, names):
 class Glossary:
     """The terms of a game, ready to be looked for in its texts."""
 
-    def __init__(self, terms=None):
+    def __init__(self, terms=None, names=None):
+        """names: a function that gives the names inside a text whose translation the user fixed by hand, {name:
+        translation} (see same_names). They count as terms inside the sentences only."""
+        self._names = names
         self.terms = {tidy(k): tidy(v) for k, v in (terms or {}).items() if tidy(k) and tidy(v)}
         self.kept = tuple(k for k, v in self.terms.items() if k == v)
         self._exact = {}
@@ -118,7 +121,7 @@ class Glossary:
         self._patterns = [(k, v, _pattern(k), k.split()[0][:-1].casefold()) for k, v in longest if k != v]
 
     def __bool__(self):
-        return bool(self.terms)
+        return bool(self.terms or self._names)
 
     def exact(self, text):
         """The translation of a text that is a term, with the capitals of the text; None if it is not one."""
@@ -145,6 +148,8 @@ class Glossary:
             rest = pattern.sub("\n", text) if beginning in lowered else text
             if rest != text:
                 output[term], text = translation, rest
+        if self._names:
+            output.update(self._names(text))
         return output
 
     def broken(self, text, translated):

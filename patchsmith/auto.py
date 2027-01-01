@@ -19,7 +19,7 @@ from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapt
                adapter_webjson, adapter_webui, archive, configurator, godot3, godot_texts, shared_file, interruption,
                names, shared_translation, trial)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import gamemaker_native, main_character, rpgmaker_plugins, speakers
+from . import gamemaker_native, main_character, rpgmaker_plugins, same_names, speakers
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -354,7 +354,7 @@ def _copy_translations(from_profile, path, log):
             if not os.path.exists(source) or os.path.exists(dest_lang):
                 continue
             for tail in (".json", ".automatiche.json", FAST_SUFFIX, PREVIOUS_SUFFIX, glossary.TAIL,
-                         main_character.TAIL, speakers.TAIL, shared_translation.RECEIVED,
+                         main_character.TAIL, speakers.TAIL, same_names.TAIL, shared_translation.RECEIVED,
                          shared_translation.FROM_SHARED):
                 from_file, target_file = source[:-len(".json")] + tail, dest_lang[:-len(".json")] + tail
                 if os.path.exists(from_file) and not os.path.exists(target_file):
@@ -3158,12 +3158,14 @@ def reapply(folder, log=print, test=False, outcome=None):
 
 
 def retranslate(folder, texts=None, backend="local", log=print, test=False, outcome=None, model=None,
-                for_glossary=False, for_fast=False):
+                for_glossary=False, for_fast=False, fixes=False):
     """"Fix translations": re-translates the chosen texts now (texts=None: all the machine translations and the texts
     left untranslated; fixes made by hand stay), see corrections.retranslate, and then rewrites them into the game like
     "Reapply" (with the game closed: with the game open the new translations stay saved and the outcome says to press
     "Reapply"). model: the local translator model to use (e.g. '12b'). for_glossary: only the machine translations that
-    do not respect the user's glossary or the main character (Project.to_adapt). for_fast: only those of the Fast model.
+    do not respect the user's glossary or the main character (Project.to_adapt), among 'texts' if given. for_fast: only
+    those of the Fast model. fixes: the user has just fixed some translations, which are written into the game also if
+    the re-translation stops.
     True if everything is fine; the outcome in outcome["outcome"], with extra["retranslation"] = {retranslated,
     remaining_count, texts, interrupted}."""
     from . import corrections
@@ -3173,10 +3175,21 @@ def retranslate(folder, texts=None, backend="local", log=print, test=False, outc
         _mark(outcome, "NOTHING_TO_DO", "There is no saved translation for this folder: use 'Analyze and translate' "
                                         "first.")
         return False
-    translator = corrections.create_translator("fake" if test else backend, model, log)
-    result = corrections.retranslate(path, texts, translator, log, test=test, for_glossary=for_glossary,
-                                     for_fast=for_fast)
-    interruption.check()
+    try:
+        translator = corrections.create_translator("fake" if test else backend, model, log)
+        result = corrections.retranslate(path, texts, translator, log, test=test, for_glossary=for_glossary,
+                                         for_fast=for_fast)
+        interruption.check()
+    except BaseException:
+        if fixes:
+            stopped = interruption.request()
+            interruption.reset()
+            try:
+                reapply(folder, log, test=test, outcome={})
+            finally:
+                if stopped:
+                    interruption.request_stop()
+        raise
     registered = _read_profile(path).get("game_folder") or folder
     try:
         is_open = os.path.isdir(registered) and system.game_open(registered)
@@ -3260,7 +3273,7 @@ def start_over(folder, log=print, test=False, backend=None):
     file = [memory, problems_path(profile, test), corrections.previous_path(profile, test)]
     file += shared_translation.paths(profile, test)
     if not test:
-        file += [memory[:-len(".json")] + tail for tail in (".automatiche.json", FAST_SUFFIX)]
+        file += [memory[:-len(".json")] + tail for tail in (".automatiche.json", FAST_SUFFIX, same_names.TAIL)]
         file.append(corrections.to_write_path(profile))
         if profile.get("engine") == "unity":
             file += [adapter_unity._cache_path(game, a), adapter_unity._memory_folder(name)]

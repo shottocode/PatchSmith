@@ -27,7 +27,7 @@ from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
                glossary, interruption, language, legacy, main_character, names as game_names, progress,
-               rpgmaker_terms, speakers, trial, vulgar)
+               rpgmaker_terms, same_names, speakers, trial, vulgar)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -63,6 +63,7 @@ MAX_FINGERPRINTS = 50
 # that is suspect or unfit for the game stays as it is (it is not re-translated at every run)
 MAX_ATTEMPTS = 6
 FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_texts
+OTHER_NAME = "it says a name differently from your correction"  # why a translation is redone: see Glossary.names
 PREVIOUS_SUFFIX = ".previous.json"  # the translations replaced in "Fix translations": see corrections.previous
 
 
@@ -646,6 +647,9 @@ class Project:
         self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
+        self._same = {}  # the names of the game that the next lines must say as elsewhere (see same_names.settle)
+        self.same_names = set()  # the texts redone for them, and those that came from the memory of all the games
+        self._from_shared, self._names_notes, self._live_names, self._user_chose = set(), None, None, False
         self._who = None  # the main character is a woman or a man, if the user said it (_prepare_names reads it too)
         self._characters, self._lines_of = {}, {}  # the same for who speaks: {name: who they are}, {text: [names]}
         self._said_to = {}  # {text: "woman" or "man"}: the translations made for them (see main_character)
@@ -1011,11 +1015,12 @@ class Project:
         names.py). A one-word name that also appears in lowercase in the game's texts ('Control') is an ordinary word
         and is translated: the texts to translate and those already in the translation memory are looked at. The terms
         of the user's glossary (read here) that stay as they are, are names too."""
+        names_in = same_names.fixed_names(self)
         try:
-            self._glossary = glossary.Glossary(glossary.read(glossary.path(self.profile, self.test)))
+            self._glossary = glossary.Glossary(glossary.read(glossary.path(self.profile, self.test)), names_in)
         except (OSError, ValueError) as e:
             self.log("  ! I can't read this game's glossary (%s): translating without it" % e)
-            self._glossary = glossary.Glossary()
+            self._glossary = glossary.Glossary(names=names_in)
         items = self.profile.get("do_not_translate") or []
         names = ()
         if items:
@@ -1050,6 +1055,12 @@ class Project:
         absent, version = self._glossary.broken(text, v)
         problem = self._problems.get(text) or {}
         return [] if absent and problem.get("glossary") == version and problem.get("value") == v else absent
+
+    def _why_outside(self, absent, listed=""):
+        """The reason for redoing a translation without these terms: of the glossary, or names fixed by hand."""
+        if any(n in self._glossary.terms for n in absent):
+            return "it doesn't use your glossary (%s)" % listed if listed else "it doesn't use your glossary"
+        return "it says a name differently from your correction (%s)" % listed if listed else OTHER_NAME
 
     def _someone_known(self):
         """True if the user said who the main character, or another one, is."""
@@ -1197,15 +1208,20 @@ class Project:
         if not self.recovery:
             return
         has_changed, failed = False, set(self.last_failed)
+        # a translator that takes no instructions was not asked for the names: another one can still be
+        asked = getattr(getattr(self, "_current_backend", None), "uses_context", True)
         for t in texts:
             entry, v = self._problems.get(t) or {}, self.memory.get(t)
             if not self._glossary and not entry.get("glossary"):
                 continue
             absent, version = self._glossary.broken(t, v) if self.is_machine(t) else ([], "")
+            if absent and not asked and self._why_outside(absent) == OTHER_NAME:
+                continue
             if absent and (t in self._succeeded or t in failed):
+                terms = self._glossary.found(t)
                 words = {} if entry.get("where") == "game" else {
-                    "reason": "it doesn't use your glossary (%s)" % ", ".join(
-                        "%s = %s" % (n, self._glossary.terms[n]) for n in absent), "where": "memory"}
+                    "reason": self._why_outside(absent, ", ".join("%s = %s" % (n, terms[n]) for n in absent)),
+                    "where": "memory"}
                 self._mark_problem(t, value=v, glossary=version, **words)
                 has_changed = True
             elif entry.get("glossary") and not absent:
@@ -1240,7 +1256,7 @@ class Project:
         for t in texts:
             v = self.memory.get(t)
             if instructions and isinstance(v, str) and self._outside_glossary(t):
-                redo[t] = "it doesn't use your glossary"
+                redo[t] = self._why_outside(self._outside_glossary(t))
                 continue
             if instructions and isinstance(v, str) and self._outside_character(t, orig):
                 self._for_character.add(t)
@@ -1545,6 +1561,7 @@ class Project:
         self._succeeded, self.last_failed = set(notes), []
         self._note_glossary(notes)
         self._note_character((), self.source_language(), ready=notes)
+        same_names.leave(self, notes, self.source_language())
         self.chosen_by_user(list(notes), self.source_language())
         against = [t for t in self.glossary_texts() if t in notes]
         if against and not self.test:
@@ -1595,11 +1612,15 @@ class Project:
         before = {t: self.memory.get(t) for t in unique}
         self._min_round, self._from_scratch = dict.fromkeys(unique, round_) if round_ else {}, not adapt
         contexts = self._with_fixes(unique, contexts)
+        self._user_chose = bool(round_)
+        named = {t: before[t] for t in unique if adapt and
+                 self._outside_glossary(t) and self._why_outside(self._outside_glossary(t)) == OTHER_NAME}
         self.log("Retranslating %d texts (%d characters)%s" % (len(unique), sum(len(t) for t in unique),
                                                          " with new prompts" if round_ else ""))
         try:
             self._translate_missing(unique, backend, orig, dest, contexts)
         finally:
+            same_names.keep_better(self, named, orig, dest, contexts)
             succeeded = [t for t in unique if t in self._succeeded]
             new_lines = [t for t in succeeded if self.memory.get(t) != before.get(t)]
             if not self.test:
@@ -1607,7 +1628,8 @@ class Project:
             self._note_fast(succeeded)
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t) and
-                                                         not self._persons(t, orig)], before)
+                                                         t not in self.same_names and not self._persons(t, orig)],
+                                    before)
             failed, has_changed = set(self.last_failed), False
             for t in unique:
                 entry = self._problems.get(t)
@@ -1670,7 +1692,7 @@ class Project:
         self.last_failed = []
         self._succeeded = set()
         self._current_texts = unique  # for labels that are too long (see _shorten)
-        self._too_long = {}
+        self._too_long, self._from_shared, self._user_chose = {}, set(), False
         if trial.running():  # (it ends here: see trial.py)
             trial.translate(self, unique, backend, orig, dest, contexts)
         self._forget_without_codes(unique)
@@ -1697,7 +1719,7 @@ class Project:
         # a translation of this game made by someone else, if there is one; the user's glossary comes first
         from . import shared_translation
         if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
-            redo.update({t: "it doesn't use your glossary" for t in unique
+            redo.update({t: self._why_outside(self._outside_glossary(t)) for t in unique
                          if t not in redo and self._outside_glossary(t)})
         if shared is not None:
             pattern = protected_pattern(self._protected())
@@ -1713,6 +1735,8 @@ class Project:
                     continue
                 self.memory[t] = self._machine[t] = v
                 ready.add(t)
+                if not (self._shared_origin.get(t) or {}).get("by_hand"):
+                    self._from_shared.add(t)
                 if t in redo:
                     del redo[t]
                     self.redone += 1
@@ -1740,6 +1764,7 @@ class Project:
             e.translated, e.total = sum(1 for t in unique if t in self.memory), len(unique)
             raise
         finally:
+            same_names.keep_better(self, {t: before[t] for t in redo if redo[t] == OTHER_NAME}, orig, dest, contexts)
             still = self._still_to_redo(redo, before, dest, redo_contexts)
             self.redone += sum(1 for t in redo if t in self._succeeded and t not in still
                                 and self.memory.get(t) != before[t])
@@ -1747,7 +1772,8 @@ class Project:
                 self._update_machine(missing)
             self._note_fast(missing)
             if shared is not None:
-                self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own], before)
+                self._update_shared(shared, orig, dest, [t for t in missing if t not in still and t not in own and
+                                                         t not in self.same_names], before)
             self._update_problems(missing, redo, still)
             self._note_glossary(unique)
             self._note_character(missing, orig, ready)
@@ -1840,6 +1866,11 @@ class Project:
                         instructions and self._outside_glossary(t) or lost_names(t, v, kept)):
                     output.append(t)
         return output
+
+    def linked_to(self, names):
+        """The machine translations of the sentences that say one of these names, just fixed by hand, differently."""
+        names = set(names)
+        return [t for t in self.glossary_texts() if names.intersection(self._glossary.found(t))]
 
     def to_adapt(self, instructions=True):
         """The texts whose machine translation is not as the user wants them now: glossary and main character.
@@ -1939,6 +1970,13 @@ class Project:
             self._machine_file.save(machine)
         except OSError as e:
             self.log("  ! Automatic translations not recorded (%s)" % e)
+
+    def _forget_machine(self, texts):
+        """These translations are about to change: until _update_machine writes them again it is not said who made them,
+        so that one saved just before PatchSmith is closed does not look like a fix made by hand."""
+        machine = {} if self.test else self._read_machine()
+        if [t for t in texts if machine.pop(t, None) is not None]:
+            self._update_machine(())
 
     def _update_shared(self, shared, orig, dest, missing, before=None):
         """The short texts translated now go into the shared translation memory, with their origin
@@ -2167,12 +2205,17 @@ class Project:
         self._person, self._cores_of, self._only_words = None, {}, set()
         if not missing:
             # (only the saved translations: the translator is started if needed)
-            if self._long_labels(contexts, backend):
-                try:
+            used = bool(self._long_labels(contexts, backend))
+            try:
+                if used:
                     self._shorten(backend, orig, dest, contexts)
-                finally:
-                    if hasattr(backend, "close"):
-                        backend.close()
+                used = self._same_everywhere(backend, orig, dest, contexts) or used
+            except BaseException:
+                used = True
+                raise
+            finally:
+                if used and hasattr(backend, "close"):
+                    backend.close()
             return 0
         pause = backend.pause() if hasattr(backend, "pause") else None
         if pause:  # service paused because of a previous block: no requests, so as not to extend it
@@ -2230,6 +2273,7 @@ class Project:
                 self._seen_rejects.update(getattr(backend, "rejects", None) or {})
                 self._failure_reasons = self._reasons(failed, orig)
             self._shorten(backend, orig, dest, contexts)  # before closing the local translator
+            self._same_everywhere(backend, orig, dest, contexts)
         finally:
             if hasattr(backend, "close"):  # local translator: frees the graphics card and closes the server
                 backend.close()
@@ -2241,6 +2285,14 @@ class Project:
             self.log(DETAIL + "Memory: %d entries (%s)%s" % (
                 len(self.memory), self.memory_path, ", untranslated: %d" % total if total else ""))
         return total
+
+    def _same_everywhere(self, backend, orig, dest, contexts=None):
+        """The names of the game said in the same way in all the texts (see same_names.settle)."""
+        try:
+            return same_names.settle(self, backend, orig, dest, contexts)
+        except Exception as e:  # noqa: BLE001 - it is an extra: the translations just made stay valid
+            self.log("  ! names of the game not checked (%s: %s)" % (type(e).__name__, e))
+            return True
 
     def _translate_groups(self, backend, groups, missing, orig, dest, contexts=None):
         """([texts attempted and left without a valid translation], how many were not attempted because the translator
@@ -2307,13 +2359,24 @@ class Project:
         # a line made only of the game's codes and names ('Cup Dog Games') stays as it is, without asking for it
         unchanged = {n: n for n in cores if protected[n][1] and not _to_translate(_TOKEN.sub("", protected[n][0]))}
         terms = getattr(self, "_glossary", None)  # a line that is a term of the user's glossary: its translation
+        # the names of the game to say as they are elsewhere: in the live translator all the saved ones, from the start
+        same = getattr(self, "_same", None) or {}
+        if not same and not getattr(self, "recovery", True):
+            same = same_names.while_playing(self, orig)
+        unchanged.update({n: same[n] for n in cores if n in same})
         unchanged.update({n: v for n, v in ((n, terms.exact(n)) for n in cores if terms) if v is not None})
         to_ask = [n for n in cores if n not in unchanged]
         extra = {}
-        if (contexts or terms or self._someone_known()) and getattr(backend, "uses_context", False):
+        if (contexts or terms or same or self._someone_known()) and getattr(backend, "uses_context", False):
             extra["contexts"] = _core_contexts(split_parts, to_ask, contexts or {})
             if terms:
                 extra["contexts"] = terms.contexts([protected[n][0] for n in to_ask], extra["contexts"])
+            if same:
+                for i, n in enumerate(to_ask):
+                    names = same_names.found(same_names.visible(protected[n][0]), same, same_names.is_english(orig))
+                    if names:
+                        c = extra["contexts"][i] or {}
+                        extra["contexts"][i] = dict(c, glossary={**names, **(c.get("glossary") or {})})
             if self._person:
                 ready = self._ready_for_character(split_parts, protected, orig)
                 extra["contexts"] = [dict(c or {}, **main_character.context(self._person), **ready.get(n, {}))

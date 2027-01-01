@@ -25,7 +25,7 @@ import os
 import random
 import re
 
-from . import adapter_gamemaker, adapter_unity, shared_file, shared_translation, language, legacy
+from . import adapter_gamemaker, adapter_unity, same_names, shared_file, shared_translation, language, legacy
 from .backend import _numbers, _numbers_in_words, _unchanged, numbers_difference
 from .characters import adapt_without
 from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
@@ -563,14 +563,16 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
     the machine translations that do not respect the user's glossary or the main character, see Project.to_adapt;
     for_fast: those of the local translator's Fast model, see Project.fast_texts). The chosen texts are redone with new
     requests every time (also those fixed by hand: you chose them; see _new_round); "everything" with the normal
-    requests (useful with the other model: Quality gives other answers). For Unity the changed lines go among those to
+    requests (useful with the other model: Quality gives other answers). With for_glossary, 'texts' are the only ones of
+    those to redo. For Unity the changed lines go among those to
     write into the XUnity cache: the chosen ones always, with "everything" only those that still have PatchSmith's
     translation.
     Returns {retranslated, remaining_count, texts, interrupted (the reason, if the translator stopped)}."""
     selected = texts is not None and not for_glossary and not for_fast
     p = Project(profile_path, log, test=test)
     if for_glossary:
-        texts = p.to_adapt(getattr(translator, "uses_context", False))
+        only = None if texts is None else set(texts)
+        texts = [t for t in p.to_adapt(getattr(translator, "uses_context", False)) if only is None or t in only]
     elif for_fast:
         texts = p.fast_texts()
     elif not selected:
@@ -594,6 +596,7 @@ def retranslate(profile_path, texts, translator, log=print, test=False, for_glos
     finally:
         if selected:
             p.chosen_by_user([t for t in before if t in p._succeeded], orig, contexts)
+            same_names.leave(p, [t for t in before if t in p._succeeded], orig)
         changed = [t for t in before if isinstance(p.memory.get(t), str) and p.memory.get(t) != before[t]]
         if p.profile.get("engine") == "unity" and not test and changed:
             cache = _game_cache(p.profile)

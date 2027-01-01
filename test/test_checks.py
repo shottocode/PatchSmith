@@ -1003,7 +1003,7 @@ def test_pending_fixes(base):
               "PENDING_FIXES" not in codes(checks.check(path, apply=True, log=silent)))
     # installed with a previous version and with the configuration to put back: a single message
     m = json.loads(read_file(os.path.join(game, adapter_unity.MANIFEST)))
-    m["patchsmith_version"] = "0.15.0"
+    m["patchsmith_version"] = "0.7.0"
     write(os.path.join(game, adapter_unity.MANIFEST), json.dumps(m))
     cfg = os.path.join(game, *adapter_unity.CONFIG_BEPINEX.split("/"))
     write(cfg, read_file(cfg).replace("WriteUnityLog = true", "WriteUnityLog = false"))
@@ -1011,7 +1011,7 @@ def test_pending_fixes(base):
     p = by_code(problems, "CONFIGURATION")
     check("previous version and configuration to put back: only CONFIGURATION, which states the version (%s)"
               % ", ".join(codes(problems)), p and "VERSION" not in codes(problems)
-              and "a different version of PatchSmith (0.15.0)" in p.message)
+              and "a different version of PatchSmith (0.7.0)" in p.message)
     checks.check(path, apply=True, log=silent)
     check("... after the fix: version in the manifest updated, nothing to do",
               adapter_unity.read_manifest(game).get("patchsmith_version") == __version__

@@ -2,6 +2,15 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.15.0
+
+**The same name everywhere**
+- The translator gets one text at a time, so an item could be "Chiave maestra" in the inventory and "chiave principale" in a message. Now, with the local translator, PatchSmith finds the sentences that say a name of the game differently and redoes only those. If a new sentence is worse, the previous one stays.
+- In the games already translated with the **Fast** model, press **Analyze and translate** again: only those sentences change, and your corrections stay.
+
+**A correction holds in the sentences too**
+- When you correct a name in **Fix translations**, PatchSmith tells you how many sentences say it differently and can redo them at once.
+
 ## 0.14.0
 
 **RPG Maker: the words of the menus**

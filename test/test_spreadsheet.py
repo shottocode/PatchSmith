@@ -227,7 +227,7 @@ def test_window(base):
         check("a damaged file: said, the changes are still there", WINDOWS[-1] == ("File not used",
               spreadsheet.NOT_A_SHEET) and len(window.changes) == 2)
         done = []
-        app._after_fixes = done.append
+        app._after_fixes = lambda how_many, *_: done.append(how_many)
         ANSWERS[:] = ["save"]
         window.save()
         memory = {x.text: x.translation for x in corrections.load(profile).entries}

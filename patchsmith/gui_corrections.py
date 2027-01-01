@@ -668,7 +668,7 @@ class Window:
         if changes is None or not self._save_changes(changes):
             return False
         self._close_window()
-        self.app._after_fixes(len(changes))
+        self.app._after_fixes(len(changes), list(changes), self.items.profile_path)
         return True
 
     def _save_first(self):
