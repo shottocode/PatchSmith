@@ -9,6 +9,7 @@ it shows:
   parameter ("title"), a sentence next to them (Item("Old rope", "A rope that has seen better days."));
 - the characters' names made of ordinary words ("Mom", "Old Man") or in another alphabet; "Eileen" stays as it is.
 What the code puts together while playing ("You have %d coins." % coins) is only counted.
+The words that the game compares with what the player types (answers) are also found here: see typed_words.
 
 Nothing is run: the code is divided into words, brackets and strings. It is also that of Python 2, and the lines of the
 screens, which are not Python: that is why Python's own reader is not used.
@@ -17,6 +18,7 @@ import ast
 import collections
 import re
 
+from . import typed_words
 from .names import foreign, ordinary
 from .rpgmaker_plugins import is_sentence
 
@@ -48,6 +50,9 @@ _IGNORED_STATEMENT_WORDS = {"raise", "assert", "import", "from", "print", "testc
 _KEYWORDS = set("and or not in is if elif else for while return lambda yield print del with as assert raise import "
                 "from pass break continue global nonlocal try except finally def class None True False".split())
 _STRING_METHODS = {"strip", "title", "capitalize", "lower", "upper", "format", "replace", "split", "join", "copy"}
+# what is done to a typed word before it is compared with the answer
+_SAME_WORD = {"strip", "lstrip", "rstrip", "title", "capitalize", "lower", "upper", "casefold", "swapcase", "replace",
+              "split"}
 _MARKS = {"_", "__", "___", "_p", "__p"}  # the marked texts are read on their own (see adapter_renpy.marked_strings)
 _CALLING_WORDS = {"Function"}  # Function(renpy.notify, "Saved"): the function and what it is given
 _TYPED_WORDS = {"VariableInputValue", "ScreenVariableInputValue", "LocalVariableInputValue", "FieldInputValue",
@@ -187,17 +192,22 @@ class _Frame:
 class Collector:
     """What the code of a game says: 'pieces' (see Piece), 'drawn' the variables that the screens show, 'inserted'
     those inside a text ("[title]"), 'flows' [(variable, those its value comes from)], 'parameters' {function:
-    names}, 'typed' the variables written by the player (their name)."""
+    names}, 'typed' the variables written by the player (their name). For answers(), with the whole names of the
+    variables ("quest.title") and the values as _operand gives them: 'given' {(variable, its value)}, 'compared'
+    {(value, value)}; 'joined' the variables put together with a text ("Hello " + name)."""
 
     def __init__(self):
         self.pieces, self.drawn, self.inserted, self.flows, self.parameters = [], set(), set(), [], {}
-        self.typed = set()
+        self.typed, self.given, self.compared, self.joined = set(), set(), set(), set()
 
     def extend(self, other):
         self.pieces += other.pieces
         self.drawn |= other.drawn
         self.inserted |= other.inserted
         self.typed |= other.typed
+        self.given |= other.given
+        self.compared |= other.compared
+        self.joined |= other.joined
         self.flows += other.flows
         self.parameters.update(other.parameters)
 
@@ -213,10 +223,51 @@ class Collector:
 
     def code(self, source, expression=False):
         """A piece of code, or a line of a screen. expression: only a value, without what it is for."""
-        if "\"" in source or "'" in source or "=" in source or "for " in source or "def " in source:
+        if "\"" in source or "'" in source or "=" in source or "for " in source or "def " in source or " in " in source:
             self._read(tokens(source), expression=expression)
 
+    def _comparisons(self, found):
+        """The values that a piece of code compares, and those it gives to a variable (see answers)."""
+        if not any(kind == "op" and value in ("==", "!=", "=", "%", "+") or kind == "name" and value in ("in", "format")
+                   or kind == "text" and value[1] for kind, value, _ in found):
+            return
+        start, value_of, previous = 0, True, ("line", "\n")
+        joined = {}  # {where a statement, or its value, starts: where the last text put together in it ends}
+        for i, (kind, value, _) in enumerate(found):
+            if kind == "line":
+                start, value_of = i + 1, True
+            elif value == "=" and value_of:
+                start, value_of = i, False
+            elif kind == "text":
+                first, last = i, i
+                if previous[1] == "(" and [t[1] for t in found[i + 1:i + 2]] == [")"]:  # _("Hello ") + name
+                    first, last = i - 1 - (i > 1 and found[i - 2][1] in _MARKS), i + 1
+                following = [t[1] for t in found[last + 1:last + 3]]
+                if (value[1] or following[:1] in (["+"], ["%"]) or following == [".", "format"]
+                        or first and found[first - 1][1] == "+") and last >= joined.get(start, 0):
+                    # (once: a statement can be a table with thousands of them)
+                    joined[start] = _end(found, last)
+                if value[1] and value[0]:
+                    self.joined.update(n.split(".")[-1] for n in _IN_BRACES.findall(value[0]))
+            # (after a name, a bracket is that of a call or of an index)
+            if previous[0] != "text" and previous[1] not in (".", ")", "]") and not (
+                    previous[0] == "name" and previous[1] not in _KEYWORDS and value in ("(", "[")):
+                left, end = _operand(found, i)
+                following = [t[1] for t in found[end:end + 2]] if left else ()
+                if following[:1] == ["="] and left[0] == "name" and previous[1] in ("\n", "$", "define", "default"):
+                    right, after = _operand(found, end + 1)
+                    if right and (right[0] == "input" or after >= len(found) or found[after][0] == "line"):
+                        self.given.add((left[1], right))
+                elif following[:1] in (["=="], ["!="], ["in"]) or following == ["not", "in"]:
+                    right, after = _operand(found, end + 1 + (following[0] == "not"))
+                    if right and not left[0] == right[0] == "text":
+                        self.compared.add((left, right))
+            previous = (kind, value)
+        for start, end in joined.items():
+            self.joined |= _variables(found[start:end])
+
     def _read(self, found, shown=False, expression=False):
+        self._comparisons(found)
         stack, start, function, kind_, previous = [], 0, None, "", ("line", "\n", 0)
         targets, statement = (), ""
         for i, token in enumerate(found):
@@ -333,6 +384,9 @@ class Collector:
         call, position = frame.given() if frame else (None, 0)
         if call in _TYPED_WORDS:
             self.typed.add(text)
+            owner = frame.first if call in ("FieldInputValue", "DictInputValue") else None
+            self.given.add(("%s.%s" % (owner, text) if owner and owner != "store" else _whole_name(text),
+                            ("input", None)))
             return
         if level == DATA and not sentence(text) and (call == "input" or frame and frame.menu and frame.bracket == "("):
             return  # the name proposed to the player; the value of a choice
@@ -352,6 +406,77 @@ class Collector:
         if level:
             piece = Piece(text, level, call, position, targets, False)
             (frame.pieces if frame else self.pieces).append(piece)
+
+
+def _whole_name(name):
+    return name[6:] if name.startswith("store.") else name
+
+
+_IN_BRACES = re.compile(r"\{\s*([^\W\d]\w*(?:\.\w+)*)")
+MAX_OPERAND = 400  # pieces of code of a list of answers, or of what is given to an input
+
+
+def _operand(found, i, inside=0):
+    """((kind, value), position after it) of a value that can be one of the two sides of a comparison: ("text", (texts))
+    for "lantern" and ["lantern", "lamp"], ("name", variable) also for name.strip().lower(), ("input", None) for what
+    the player types; (None, i) for anything else."""
+    limit, start = min(len(found), i + MAX_OPERAND), i
+
+    def closed(k):
+        """The position after the bracket that is opened at k, or None."""
+        depth = 0
+        for k in range(k, limit):
+            if found[k][0] == "op":
+                depth += (found[k][1] in ("(", "[", "{")) - (found[k][1] in (")", "]", "}"))
+            if not depth or found[k][0] == "line":
+                return k + 1 if not depth else None
+        return None
+    if i >= limit or inside > 3:
+        return None, start
+    kind, value = found[i][:2]
+    called = [t[1] for t in found[i + 1:i + 2]] == ["("]
+    if kind == "text" and value[0] is not None and not value[1]:
+        output, i = ("text", (value[0],)), i + 1
+    elif kind == "op" and value in ("(", "[", "{"):
+        texts, i = [], i + 1
+        while i < limit and (found[i][0] == "text" and found[i][1][0] is not None or found[i][1] == ","):
+            texts += [found[i][1][0]] if found[i][0] == "text" else []
+            i += 1
+        if i >= limit or not texts and value != "(":
+            return None, start
+        output = ("text", tuple(texts))
+        if not texts:  # (answer.lower())
+            output, i = _operand(found, i, inside + 1)
+        if not output or i >= limit or found[i][1] not in (")", "]", "}"):
+            return None, start
+        i += 1
+    elif kind == "name" and called and value in ("str", "_", "renpy.input"):
+        if value == "renpy.input":
+            output, i = ("input", None), closed(i + 1)
+        else:
+            output, i = _operand(found, i + 2, inside + 1)
+            i = i + 1 if output and i < limit and found[i][1] == ")" else None
+        if not i:
+            return None, start
+    elif kind == "name" and value not in _KEYWORDS:
+        parts = value.split(".")
+        if called and len(parts) > 1 and parts[-1] in _SAME_WORD:
+            del parts[-1]
+            i = closed(i + 1)
+        else:
+            i = None if called else i + 1
+        output = ("name", _whole_name(".".join(parts)))
+        if not i:
+            return None, start
+    else:
+        return None, start
+    while i + 2 < limit and found[i][1] == "." and found[i + 1][1] in _SAME_WORD and found[i + 2][1] == "(":
+        i = closed(i + 2)
+        if not i:
+            return None, start
+    if i < limit and found[i][1] in (".", "[", "(", "+", "%"):
+        return None, start
+    return output, i
 
 
 def _end(found, i, loop=False):
@@ -460,6 +585,60 @@ def settle(code, characters, speaking, texts, common):
     return list(output), translated & inserted - typed, built
 
 
+def answers(code, characters, speaking, texts, speakers=()):
+    """(the words that the player has to type, the variables they are in) of a whole game: what the code compares with
+    what the player typed. Not what is compared with their own name: a variable called so, or that the game shows.
+    code, characters, speaking, texts: as for settle; speakers: the expressions of who says the dialogues."""
+    typed = {name for name, value in code.given if value[0] == "input"}
+    typed -= {name for name, value in code.given if value == ("name", "_return")}  # (also the choices of a screen)
+    if not typed and not any(("input", None) in pair for pair in code.compared):
+        return [], set()
+    shown = code.drawn | code.inserted | code.joined
+    for t in [*texts, *characters.values()]:
+        if isinstance(t, tuple):  # (the name of a character, kept in a variable)
+            shown.add(t[-1].split(".")[-1])
+        elif isinstance(t, str) and ("[" in t or "%(" in t):
+            shown.update(n.split(".")[-1] for n in _ANY_INSIDE.findall(t))
+    for found in map(tokens, speakers):  # "[mc]" "Hello", Character(mc) "Hello"
+        shown |= _variables(found)
+        shown.update(n.split(".")[-1] for kind, value, _ in found if kind == "text" and value[0]
+                     for n in _ANY_INSIDE.findall(value[0]))
+    for name in {n for n, _ in code.given} | {n for n, _ in code.flows if isinstance(n, str)}:
+        if name.split(".")[-1].lower().endswith(("name", "names")):
+            shown.add(name.split(".")[-1])
+    for _ in range(6):
+        more = {s for name, sources in code.flows if name in shown for s in sources} - shown
+        if not more:
+            break
+        shown |= more
+    copies, values = [], collections.defaultdict(set)
+    for name, (kind, value) in code.given:
+        if kind == "name":
+            copies.append((name, value))
+        elif kind == "text":
+            values[name].update(value)
+    of_player = {n for n in typed if n.split(".")[-1] in shown}
+    for group in (typed, of_player):
+        for _ in range(4):
+            group.update(name for name, source in copies if source in group)
+    typed -= of_player
+    names = {plain(n).casefold() for n in [*characters.values(), *speaking] if isinstance(n, str)}
+    words, variables = {}, set()
+    for pair in sorted(code.compared, key=repr):
+        for (kind, name), (other, value) in (pair, pair[::-1]):
+            if kind == "input" or kind == "name" and name in typed:
+                if other == "name" and value not in typed:
+                    variables.add(value.split(".")[-1])
+                    value = sorted(values.get(value, ()))
+                elif other != "text":
+                    continue
+                # (the word proposed in the input is there to be changed)
+                words.update((w, True) for w in (typed_words.answer(t, names) for t in value
+                                                 if t not in values.get(name, ())) if w)
+    return list(words), variables if words else set()
+
+
+_ANY_INSIDE = re.compile(r"(?:\[|%\()\s*([^\W\d]\w*(?:\.\w+)*)")
 # "[name]", "[quest.title]", "[items[0].name]"; not those that already say how ("[name!u]", "[coins:03]")
 _INSIDE = re.compile(r"(?<!\[)\[([^\W\d]\w*(?:\.[^\W\d]\w*|\[[^\[\]]*\])*)\]")
 

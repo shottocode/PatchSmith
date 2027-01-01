@@ -5,6 +5,8 @@
 - the plugin commands of MZ (357) with an argument that is a text, and a few of MV (356: MV_COMMANDS_WORDS);
 - the JSON files that the plugins keep in data/ or in a folder of their own (quests, scenarios, one language's texts);
 - what is written in the code of the plugins, translated only when the game draws it (code_texts).
+Here are also the names of the database that the plugins look up in those files (names_in_files), or build the name of
+a picture with (names_of_files): they stay in the original in the files, and are translated when the game draws them.
 
 The same places also hold names of files, keys, pieces of code. What a value is comes first of all from the plugin's own
 header (/*: @param, @command, @arg, @type, @text; /*~struct~X: ...): files, switches, numbers, choices of a list are
@@ -21,8 +23,9 @@ import json
 import math
 import os
 import re
+import types
 
-from . import adapter_gamemaker, adapter_rpgmaker as rpg, adapter_webui, interruption, scan
+from . import adapter_gamemaker, adapter_rpgmaker as rpg, adapter_webui, interruption, scan, web_names
 from .adapter_webjson import MARKER, technical_key
 
 JSON_INSIDE = "\0json"
@@ -434,11 +437,11 @@ def _source(root, name):
         return ""
 
 
-def analyse(root, folder, plugins, files, keep):
+def analyse(root, folder, plugins, files, keep, own=None):
     """({"parameters": {plugin: {place: level}}, "commands": {plugin: {command: {place: level}}}, "files": {path from
     'folder': {place: level}}, "leave": [texts that stay]}, [(path, PluginsFile or ExtraFile)] of the files to add).
     plugins: the list of js/plugins.js; files: the RpgMakerFile of the game's data; keep: names that stay in the
-    original."""
+    original; own: see own_files."""
     active = [p for p in plugins if p.get("status") and isinstance(p.get("parameters"), dict)]
     heads = {str(p.get("name")): None for p in active}
     for name in heads:
@@ -466,7 +469,11 @@ def analyse(root, folder, plugins, files, keep):
                 look(values[3], group, head, ("commands", str(values[0]), str(values[1])))
             elif code == 356 and _mv_command(values):
                 mv_texts.add(_mv_command(values)[1])
-    extra = _extra_files(root, folder, found, others)
+    extra = {}
+    for place, full, data in own_files(root, folder) if own is None else own:
+        in_it = _places(place, data, found, others)
+        if in_it:
+            extra[place.lower()] = (full, in_it)
     leave = _looked_up(set(found), files, root, others) | set(keep).intersection(found)
     places = {"parameters": {}, "commands": {}, "files": {rel: dict(p) for rel, (_, p) in extra.items() if p},
               "leave": sorted(leave)}
@@ -570,10 +577,10 @@ _ENGINE_FILES = re.compile(r"(?:map\d+|mapinfos|animations|tilesets|package|mani
 _NOT_TEXTS = {"js", "img", "audio", "fonts", "movies", "icon", "effects", "save", "node_modules", "css", "libs"}
 
 
-def _extra_files(root, folder, found, others):
-    """{path from 'folder', in lowercase: (path, {place: level})} of the JSON files with texts of the plugins."""
+def own_files(root, folder):
+    """[(path from 'folder', path, data)] of the JSON files of the plugins, as they originally were."""
     families = adapter_gamemaker.language_json_files(folder)  # (the ones in several languages: see auto._json_entries)
-    output = {}
+    output = []
     for base, dirs, names in os.walk(root):
         rel = os.path.relpath(base, root)
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (
@@ -594,10 +601,15 @@ def _extra_files(root, folder, found, others):
                     data = json.loads(f.read().decode("utf-8-sig"), strict=False)
             except (OSError, ValueError, RecursionError):
                 continue
-            places = _places(place, data, found, others)
-            if places:
-                output[place.lower()] = (full, places)
+            output.append((place, full, data))
     return output
+
+
+def _one_language(rel, data, texts):
+    """True for a file that only has the texts of a language (Texts_en.json: {"key": "text"})."""
+    return bool(adapter_gamemaker.path_language(rel)) and scan._sections_only(data) and \
+        sum(map(is_sentence, texts)) >= 3 and \
+        2 * sum(map(adapter_gamemaker.localization_text, texts)) >= len(texts)
 
 
 def _places(rel, data, found, others):
@@ -607,9 +619,7 @@ def _places(rel, data, found, others):
         by_place.setdefault(_place(steps), []).append(text)
         others.update(s.strip().lower() for s in steps if s)
     texts = [t for values in by_place.values() for t in values]
-    code = adapter_gamemaker.path_language(rel)
-    if code and scan._sections_only(data) and sum(map(is_sentence, texts)) >= 3 and \
-            2 * sum(map(adapter_gamemaker.localization_text, texts)) >= len(texts):
+    if _one_language(rel, data, texts):
         return {p: ALL for p, values in by_place.items() if any(shown(t, ALL) for t in values)}
     if any(True for _ in _event_lists(data)):  # a scenario: its other values are the names of its parts
         return {"[commands]": 1}
@@ -634,3 +644,96 @@ def _places(rel, data, found, others):
             else:
                 others.add(t.strip().lower())
     return output
+
+
+# --- the names of the database that the plugins look up ---------------------------------------------------------------
+
+# the folders whose files are opened by a field of the data; in the others of the engine, a field may have the name too
+_ENGINE_FOLDERS = {"img/" + n for n in (
+    "system", "tilesets", "animations", "characters", "sv_actors", "battlebacks1", "battlebacks2", "parallaxes",
+    "titles1", "titles2")}
+_FIELD_FOLDERS = {"img/enemies", "img/sv_enemies", "img/faces", "audio/bgm", "audio/bgs", "audio/me", "audio/se"}
+_ENGINE_FACES = re.compile(r"(?:sf_)?(?:actor|evil|monster|nature|people)\d*$", re.I)
+_OPENS_FILES = re.compile(r"\b(?:ImageManager|AudioManager|loadBitmap|showPicture)\b|\bBitmap\.load|\bVideo\.|"
+                          r"\bnew (?:Image|Audio)\b|\b(?:img|audio|movies)/")
+_READS_NAMES = re.compile(r"\bname\b|[a-z]Name\b")
+
+
+def names_in_files(root, folder, candidates, own):
+    """Those of the names (of items, enemies, places...) that the plugins' own data files mention: a recipe, what a
+    quest asks for. own: see own_files; then the tables and the lists (.csv, .tsv, .txt) that the plugins read."""
+    finder, scenes = web_names.Finder(candidates), []
+
+    def opened(node):
+        if isinstance(node, str):
+            inside = _inside(node)
+            return node if inside is None else opened(inside)
+        if isinstance(node, list) and node and all(rpg._command(v)[0] is not None for v in node):
+            scenes.append(types.SimpleNamespace(data=node))  # its messages and its choices are texts
+            return None
+        return node
+
+    tables = list(rpg.plugin_tables(root))
+    texts = web_names.translations([place for place, _, _ in own] + [rpg._relative(p, folder) for p in tables])
+    for place, _full, data in own:
+        interruption.check()
+        if not (place in texts and scan._sections_only(data)) and \
+                not _one_language(place, data, [text for _, _, text in leaves(data)]):
+            try:
+                finder.data(data, opened)
+            except RecursionError:  # (nobody wrote it by hand)
+                continue
+    for path in tables:
+        if rpg._relative(path, folder) not in texts:
+            finder.table(web_names.table_text(rpg.original_path(path), path) or "")
+    return finder.found | rpg.code_names(finder.candidates, scenes, root, [], ())
+
+
+def _files_in_data(files):
+    """The names of the files that the data of the engine open: faces, pictures of the enemies, sounds."""
+    found = set()
+
+    def visit(node):
+        if isinstance(node, dict):
+            code, values = rpg._command(node)
+            if code == 101 and values and isinstance(values[0], str):
+                found.add(values[0])
+            sound = "volume" in node and "pitch" in node
+            for k, v in node.items():
+                if isinstance(v, str) and (k.endswith("Name") and k != "displayName" or sound and k == "name"):
+                    found.add(v.rsplit("/", 1)[-1])
+        for v in node.values() if isinstance(node, dict) else node:
+            if isinstance(v, (list, dict)):
+                visit(v)
+
+    for f in files:
+        visit(f.data)
+    return found
+
+
+def names_of_files(root, plugins, files):
+    """Those of the names that a plugin may open a picture, a sound or a movie with: 'img/pictures/' + name + '.png'.
+    Only if a plugin that is turned on, or a script of the events, opens files and reads names."""
+    active = (without_header(_source(root, str(p.get("name")))) for p in plugins if p.get("status"))
+    scripts = ("\n".join(text for code, values in rpg._code_texts(f.data) if code in (355, 655) for text in values)
+               for f in files)
+    if not any(_OPENS_FILES.search(code) and _READS_NAMES.search(code) for group in (active, scripts)
+               for code in group):
+        return set()
+    names, used = [], None
+    for path in web_names.media(root):
+        at, name = "/".join(path.lower().split("/")[:-1][:2]), web_names.stem(path)
+        if at in _ENGINE_FOLDERS:
+            continue
+        if at in _FIELD_FOLDERS:
+            used = _files_in_data(files) if used is None else used
+            if name in used or _ENGINE_FACES.match(name):
+                continue
+        names.append((name, at not in _FIELD_FOLDERS or at == "img/faces"))
+    fields = collections.defaultdict(set)
+    for f in files:
+        for u in f.units.values():
+            if u.kind in rpg.GUARDED and (u.kind != "choice" or web_names.several(u.text)):
+                fields[f.name if f.name in f.database else u.pos[0] if u.kind == "type" else "", u.kind].add(
+                    u.text.strip())
+    return web_names.of_files(fields, names, strict=not os.path.isfile(os.path.join(root, "index.html")))

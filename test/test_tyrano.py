@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -471,6 +472,184 @@ def test_macros(base):
               and ('[say text="The keeper tells you a story."]' in text) == told and '[move where="left"]' in text)
 
 
+def dictionary(folder):
+    """What the script in the page knows, {original: translation}; None if there is no script."""
+    path = os.path.join(folder, "patchsmith-traduzione.js")
+    return json.loads(re.search(r"var DICTIONARY = (\{.*?\});\n", read(path).decode(), re.S).group(1)) \
+        if os.path.exists(path) else None
+
+
+def scene(folder, name="first.ks"):
+    return read(folder, "data", "scenario", name).decode().replace("\r\n", "\n")
+
+
+STORY = "*start\n#Marlo\nThe harbor is closed tonight.[p]\n%s\n#\nYou walk back to the inn.[p]\n"
+
+
+def test_parameters(base):
+    """Parameters of the game's macros that are called like something of PatchSmith's own, or hold a name."""
+    macros = '[macro name="say"]\n#%who\n[emb exp="mp.line"][p]\n[endmacro]\n' \
+             '[macro name="sign"]\n[ptext layer=1 text=%word x=0 y=0]\n[ptext layer=1 text=%speaker x=0 y=9]\n' \
+             '[endmacro]\n'
+    folder = os.path.join(base, "line", "Harbor")
+    files = {**NWJS, **game({
+        "a.ks": STORY % "", "b.ks": STORY % '[say who="Marlo" line="Nobody goes there after midnight."]\n'
+        'Look at [emb exp="f.sign"] now.[p]\n[sign word="The old inn" speaker="Ask inside"]',
+        "c.ks": STORY % "", "macro.ks": macros})}
+    write(folder, files)
+    before = fingerprints(folder)
+    e, _, _ = translate(folder)
+    text = scene(folder, "b.ks")
+    check("a macro with a parameter called 'line', 'word' or 'speaker': its text is translated, like the other files "
+          "(%s)" % e.code, e.code == "OK" and not e.remaining
+          and '[say who="Marlo" line="(it) Nobody goes there after midnight."]' in text
+          and '[sign word="(it) The old inn" speaker="(it) Ask inside"]' in text
+          and all("\n(it) You walk back to the inn.[p]" in scene(folder, n) for n in ("a.ks", "b.ks", "c.ks"))
+          and same_pieces(files["data/scenario/b.ks"], read(folder, "data", "scenario", "b.ks")))
+    a = adapter_tyrano.Analysis(folder)
+    said = adapter_tyrano.TyranoFile(os.path.join(folder, "data", "scenario", "b.ks"), a.settings,
+                                     files["data/scenario/b.ks"]).said()
+    check("...and it is not taken for a sentence of who spoke before (%r)" % said,
+          "Nobody goes there after midnight." not in dict(said) and ("The harbor is closed tonight.", "Marlo") in said)
+    check("...restored, byte for byte", restored(folder, before))
+
+    # a macro that gives a name to [chara_ptext]: the internal one is not a text
+    macros = '[macro name="talk"]\n[chara_ptext name=%who]\n[endmacro]\n[macro name="hail"]\n[talk who=%whom]\n' \
+             '[endmacro]\n'
+    lines = '[chara_new name="akane" jname="Old friend" storage="a.png"]\n[talk who="akane"]\nHello there.[p]\n' \
+            '[hail whom="akane"]\nGood evening.[p]\n[talk who="Ship\'s cook"]\nThe soup is ready.[p]\n#Ship\'s cook\n' \
+            'Come and eat.[p]\n'
+    a, new, _ = written(game({"first.ks": lines, "macro.ks": macros}), {
+        "akane": "wrong", "Old friend": "Vecchia amica", "Ship's cook": "Cuoco: 'Bo'"}, "it")
+    text = new["data/scenario/first.ks"].decode()
+    check("a name given to a macro: the internal one stays, the shown one is the same as after '#' (%r)" % [
+        x for x in text.split("\r\n") if x[:1] == "#"], '[talk who="akane"]' in text and '[hail whom="akane"]' in text
+          and 'jname="Vecchia amica"' in text and '[talk who="Cuoco  \u2019Bo\u2019"]' in text
+          and "\r\n#Cuoco  \u2019Bo\u2019\r\n" in text)
+
+
+def test_unforeseen(base):
+    """An error nobody foresaw in one scenario file: that file stays in the original, the others are translated."""
+    for name in ("_write", "_sentence"):  # while writing the file, and while reading it
+        folder = os.path.join(base, "unforeseen" + name, "Harbor")
+        files = {**NWJS, **game({"a.ks": STORY % "", "b.ks": STORY % "The bell is broken.[p]", "c.ks": STORY % ""})}
+        write(folder, files)
+        before = fingerprints(folder)
+        for again in (False, True):  # (then with the file already translated: it goes back to the original)
+            if again:
+                translate(folder)
+                check("(the file is translated when there is no error)", "(it) The bell" in scene(folder, "b.ks"))
+            original = getattr(adapter_tyrano.TyranoFile, name)
+
+            def broken(self, unit, *rest):
+                text = unit["text"] if name == "_write" else "".join(self._elements[k].text for k in unit)
+                return {}["tags"] if "bell" in text else original(self, unit, *rest)
+            setattr(adapter_tyrano.TyranoFile, name, broken)
+            try:
+                e, _, log = translate(folder)
+            finally:
+                setattr(adapter_tyrano.TyranoFile, name, original)
+            check("an unforeseen error in one file (%s): it stays in the original, the others do not (%s, %s)" % (
+                name, e.code, e.reason), e.written and (e.code, e.reason) == ("PARTIAL", automatic.LEFT_IN_FILES)
+                  and read(folder, "data", "scenario", "b.ks") == files["data/scenario/b.ks"] and "b.ks" in log
+                  and all("\n(it) The harbor is closed" in scene(folder, n) for n in ("a.ks", "c.ks")))
+        check("...restored, byte for byte", restored(folder, before))
+
+
+def test_page(base):
+    """The texts outside the sentences and the tags: the script in the page translates those shown whole."""
+    notice = """[html]
+<style>.a { color: red }</style>
+<!-- to do -->
+<div style="position:absolute; top:80px; left:120px; width:600px" title="A letter">
+<h2>Notice to passengers</h2>
+<p>The line is closed &amp; the
+bar too.</p><p>%s</p>
+<button onclick="f('go')">PLAY</button>
+</div>
+[endhtml]""" % ("The sea was calm and nobody saw the ship. " * 12).strip()
+    diary = b"""/* the diary */
+(function () {
+  "use strict";
+  var pages = ["The train left the city.", "My brother didn't come."], faces = {Marlo: "marlo.png"};
+  window.openDiary = function (n) { $("<div class='diary'></div>").text(pages[n]).appendTo("#tyrano_base"); };
+  window.button = function () { $("#b").html("<b class='big'>Open the diary</b>"); console.log("The diary is open"); };
+  alert("\xe6\x97\xa5\xe8\xa8\x98\xe3\x81\x8c\xe3\x81\x82\xe3\x82\x8a\xe3\x81\xbe\xe3\x81\x9b\xe3\x82\x93");
+})();
+"""
+    macros = '[macro name="note"]\n[eval exp="f.note = mp.title"]\n[playse storage="pen.ogg"]\n[endmacro]\n' \
+             '[macro name="quest"]\n[note title=%what]\n[endmacro]\n'
+    library = b'/*! fancy.js */\nvar a = "Please choose a fancy option first.";\n'
+    short = b"var a=" + b"function(b){return b?'Please wait for the image':c(b)};" * 200
+    long_list = b'var texts=[' + b'{id:1,t:"The lamp of the keeper"},' * 300 + b'{id:2,t:"A rusty key"}];\n'
+    loaded = "".join('[loadjs storage="%s"]\n' % n for n in (
+        "diary.js", "lib/fancy.js", "lib/jquery.fancy.js", "short.js", "list.js", "absent.js", "&f.script"))
+    for name, lines, expected, left in (
+            ("plain", "", None, False),
+            ("html", notice, {"A letter", "Notice to passengers", "The line is closed & thebar too.", "PLAY",
+                              ("The sea was calm and nobody saw the ship. " * 12).strip()}, False),
+            ("html with a value", "[html]\n<p>Dear [emb exp=f.name], the line is closed.</p>\n<p>Good night</p>\n"
+             "[endhtml]", {"Dear {0}, the line is closed.", "Good night"}, False),
+            ("scripts", loaded, {"The train left the city.", "My brother didn't come.", "Open the diary", "Marlo",
+                                 "The lamp of the keeper", "A rusty key"}, False),
+            ("tags in a script", "[iscript]\n$('.a').append('<p>The line is closed for the snow.</p>');\n[endscript]",
+             {"The line is closed for the snow."}, True),
+            ("value kept by a macro", '[note title="Find the keeper of the lighthouse"]\n'
+             '[quest what="Ask the captain"]\n[quest what="left"]\n[ptext layer=1 x=0 y=0 text="&f.note"]',
+             {"Find the keeper of the lighthouse", "Ask the captain"}, False),
+            # (in a message the letters appear one by one)
+            ("value written in a message", '[quest what="Find the keeper of the lighthouse"]\n'
+             'Now: [emb exp="f.note"][p]', {"Find the keeper of the lighthouse"}, True)):
+        folder = os.path.join(base, "page", name, "Harbor")
+        files = {**NWJS, **game({"first.ks": STORY % lines, "macro.ks": macros}), "data/others/diary.js": diary,
+                 "data/others/unused.js": b'var a = "Nobody loads this file.";', "data/others/list.js": long_list,
+                 "data/others/lib/fancy.js": library, "data/others/lib/jquery.fancy.js": library[17:],
+                 "data/others/short.js": short}
+        write(folder, files)
+        before = fingerprints(folder)
+        e, path, log = translate(folder)
+        found = dictionary(folder)
+        check("%s: what the script in the page translates (%s)" % (name, sorted(found or ())), e.written
+              and not e.remaining and (found is None if expected is None else set(found) == expected
+                                       and all(v == "[it] " + k for k, v in found.items())))
+        check("...and the outcome (%s)" % e.code, (e.code, e.reason) == (
+            ("PARTIAL", automatic.LEFT_IN_CODE) if left else ("OK", "")))
+        # (Marlo is a name that a script looks up)
+        after, same = scene(folder), (STORY % lines).split("\n")[3:-3]
+        check("...the files of the game have only the sentences translated", ("\n" + "\n".join(same) + "\n").replace(
+            "\nNow:", "\n(it) Now:") in after and ("#Marlo" if name == "scripts" else "#(it) Marlo") in after
+              and all(read(folder, *n.split("/")) == d for n, d in files.items()
+                      if n.endswith(".js") and "lang" not in n))
+        check("...restored, byte for byte", restored(folder, before) and dictionary(folder) is None)
+
+    start = time.monotonic()
+    found = adapter_tyrano.html_texts("<p>The line is closed</p>" + "<!-- <p>Not yet</p>\n" * 30000)
+    check("a comment that is never closed hides the rest, in no time", time.monotonic() - start < 5
+          and [t for t in found if t] == ["The line is closed"])
+    folder = os.path.join(base, "page", "picture", "Harbor")
+    write(folder, {**NWJS, **game({"first.ks": STORY % "[note title=\"Ask the captain\"]", "macro.ks":
+                                   '[macro name="note"]\n[eval exp="f.a = \'%s\'; f.note = mp.title"]\n[endmacro]\n'
+                                   % ("iVBORw0KGgo" * 9000)})})
+    a = adapter_tyrano.Analysis(folder)
+    check("a picture written in the code of a macro: read in no time too", time.monotonic() - start < 10
+          and a.on_page == ["Ask the captain"])
+
+    # an update of the game begins to look up a name that was translated in the files: it goes back to the original
+    folder = os.path.join(base, "page", "name", "Harbor")
+    write(folder, {**NWJS, **game({"first.ks": STORY % '[loadjs storage="voices.js"]'}),
+                   "data/others/voices.js": b"//"})
+    translate(folder)
+    check("a name that no script looks up is translated", "#(it) Marlo" in scene(folder))
+    for code in (b'if (name == "Marlo") play();', b"var voices = {Anna: 'a.ogg', Marlo: 'm.ogg'};", b"f(['Marlo'])"):
+        write(folder, {"data/others/voices.js": code})
+        e, _, log = translate(folder)
+        check("...one that a loaded script looks up stays, and it is translated on the screen (%s)" % code.decode(),
+              e.code == "OK" and "\n#Marlo\n(it) The harbor" in scene(folder) and "Marlo" in dictionary(folder))
+        write(folder, {"data/others/voices.js": b"//"})
+        translate(folder)
+        check("...and is translated again without it", "#(it) Marlo" in scene(folder) and dictionary(folder) is None)
+
+
 def test_refused(base):
     secret = bytes(range(128, 256)) * 20
     files = {**NWJS, **{n: secret if n.endswith(".ks") else d for n, d in JAPANESE.items()}}
@@ -515,6 +694,9 @@ def main(base):
     test_speakers()
     test_games(base)
     test_macros(base)
+    test_parameters(base)
+    test_unforeseen(base)
+    test_page(base)
     test_refused(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

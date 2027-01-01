@@ -8,11 +8,13 @@ Usage: python -I test/test_renpy.py <test_folder_that_does_not_exist>
 - flow: Analyze and translate with the fake translator -> scripts, start script and manifest. What the engine does with
   them is recreated here: the pairs are read back, the start script is run on imitations of Ren'Py's objects and every
   text of the game is looked up like the engine does;
+- a line said by a character written on the spot; the words that the player has to type, which stay in their clues;
 - second run, update of the game, Reapply, Restore originals with the folder identical, check after playing;
 - a translation of the game in the same language: official (a real one), ignored (only the menus, or empty).
 """
 import ast
 import collections
+import glob
 import hashlib
 import io
 import json
@@ -22,14 +24,17 @@ import random
 import re
 import struct
 import sys
+import time
 import types
 import zipfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from patchsmith import (adapter_renpy as renpy, auto as automatic, checks, cli,  # noqa: E402
-                        language, outcome as outcomes, project, report)
+from patchsmith import (adapter_renpy as renpy, auto as automatic, checks, cli, corrections,  # noqa: E402
+                        language, outcome as outcomes, project, report, typed_words)
+from patchsmith.backend import Fake  # noqa: E402
+from patchsmith.text import DETAIL  # noqa: E402
 
 OUTCOMES = []
 
@@ -530,6 +535,236 @@ def test_hostile():
     check("a long line that is not a dialogue does not block the reading", texts.events == [("say", False, "Hello.")])
 
 
+PASSWORD = """define k = Character("Keeper")
+default guess = ""
+label start:
+    k "Listen well, child. When the guard stops you, say the word lantern and nothing else."
+    k "The safe opens only with \\"ORCHID\\", my wife loved that flower."
+    k "What follows you all day and leaves you at night?"
+label gate:
+    $ guess = renpy.input("Say the word:", length=20)
+    $ guess = guess.strip().lower()
+    if guess == "lantern":
+        jump safe
+    "The guard shakes his head and pushes you back into the street."
+    jump gate
+label safe:
+    python:
+        code = renpy.input("Which word opens the safe?").strip().upper()
+    if code in ["ORCHID", "ORCHIDS"]:
+        "The safe opens with a soft click and the letters fall out."
+    $ last = renpy.input("Your answer:").lower()
+    if "shadow" not in last:
+        jump safe
+    "You are free to go, the road is yours."
+"""
+
+
+def typed(base, lines, script="", screens=None):
+    """What PatchSmith finds to type (words, {text: words kept}) in a game with these lines."""
+    typed.number = getattr(typed, "number", 0) + 1
+    body = "".join("    %s\n" % r for r in lines)
+    folder = game(os.path.join(base, "Typed %d" % typed.number), "rpy", script="%s\nlabel start:\n%s" % (script, body),
+                  others=screens)
+    found = renpy.read_texts(renpy.Game(folder), "it").typed
+    return (found["words"], {t: w for t, w in found["kept"]}) if found else ([], {})
+
+
+def test_typed(base):
+    """The words that the player has to type (typed_words)."""
+    ask = '$ word = renpy.input("What is it?")'
+    compared = (  # how the game compares them, and the words
+        ([ask, 'if word == "Lantern":', '    "Yes."'], ["Lantern"]),
+        ([ask, 'if "lantern" != word.strip().lower():', '    "No."'], ["lantern"]),
+        (["$ word = str(renpy.input('What?', length=9)).strip()", "$ word = word.title()",
+          "if word in ('Old Oak', 'Oak'):", '    "Yes."'], ["Oak", "Old Oak"]),
+        (['if renpy.input("What is it?").upper() == "LAMP":', '    "Yes."'], ["LAMP"]),
+        (['$ given = renpy.input("What is it?")', "$ tried = given.lower()", "if (tried) not in right:", '    "No."'],
+         ["lamp", "light"]),
+        ([ask, 'if word == secret or word == "" or word == "12":', '    "Yes."'], ["moonlight"]),
+        (["python:", "    word = renpy.input('What?')", "    if word.lower() == 'lamp' and not done:",
+          "        done = 1"], ["lamp"]),
+        (["call screen ask", 'if riddle.answer == "piano":', '    "Yes."'], ["piano"]),
+        # the name of the player, and what is not typed
+        (['$ who = renpy.input("Your name?")', 'if who == "Merlin":', '    "Like the wizard!"', '"Hello, [who]."'], []),
+        (['$ player_name = renpy.input("Your name?")', 'if player_name.lower() == "merlin":', '    "Ah!"'], []),
+        (['$ x = renpy.input("Your name?")', '$ hero = x.strip() or "Alex"', 'if x == "Merlin":', '    "Ah!"',
+          '"Hello, [hero!t]."'], []),
+        (['$ mc = renpy.input("Your name?")', 'if mc == "Merlin":', '    "Ah!"', 'm "I am here."'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', '$ renpy.notify("Hello " + x)'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', '"[x]" "I am here."'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', 'Character(x) "I am here."'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', 'menu:', '    "[x!t]" "Where?"',
+          '    "Home":', '        "Good."'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', '$ renpy.notify(_("Hi ") + x)'], []),
+        (['$ x = renpy.input("Your name?")', 'if x == "Merlin":', '    "Ah!"', '$ show(_("Hi, %s") % x)'], []),
+        (['$ x = renpy.input("How many?")', "call screen fight", "$ x = _return", 'if x == "run":', '    "Ah!"'], []),
+        (['$ x = renpy.input("A, B or C?")', 'if x == "A" or x in ["b", "B"]:', '    "Right."'], []),
+        (['$ x = renpy.input("Who did it?")', 'if x == "Eileen":', '    "Ah!"'], []),
+        (['$ x = renpy.input("Which one?", default="none")', 'if x == "":', '    "Ah!"'], []),
+        (['$ x = renpy.input("How many?")', 'if x == "42":', '    "Ah!"', 'if mood == "happy":', '    "Ah!"'], []),
+        (['$ x = renpy.input("What?")', 'if x[0] == "a" or items[x] == "lamp" or find(x) == "lamp":', '    "Ah!"'], []))
+    script = ('define m = Character("[mc]")\ndefine e = Character("Eileen")\ndefine right = ["lamp", "light"]\n'
+              'default secret = "moonlight"\n')
+    screen = {"ask.rpy": 'screen ask():\n    input value FieldInputValue(riddle, "answer")\n'}
+    wrong = [(lines, words) for lines, words in compared if typed(base, lines, script, screen)[0] != words]
+    check("the words that the player has to type, not the name of the player nor what is only compared (wrong: %s)"
+          % wrong, not wrong)
+    often = ["The %s light is on." % w for w in ("red", "blue", "green", "white", "yellow")]
+    lines = ['"%s"' % t.replace('"', '\\"') for t in (
+        "The password of the cellar, my friend, is Light.", 'They only know "light" here.', "Just say LIGHT.",
+        "Follow the {color=#f00}light{/color}!", "Type light, then wait.", "Light: that is the password.",
+        "No, lighthouses are old.", "We keep the lamp here. Yes?", "I say yes.", *often)]
+    words, kept = typed(base, [ask, 'if word in ("light", "lamp", "yes"):', '    "Well done."', *lines,
+                               "menu:", '    "Lamp":', '        "Good."'])
+    expected = {"The password of the cellar, my friend, is Light.": ["Light"],
+                'They only know "light" here.': ["light"], "Just say LIGHT.": ["LIGHT"],
+                "Follow the {color=#f00}light{/color}!": ["light"],
+                "Type light, then wait.": ["light"], "Light: that is the password.": ["Light"],
+                "We keep the lamp here. Yes?": ["lamp"]}
+    check("they stay as they are where they are said as words to type, or in very few texts; not in the other "
+          "sentences nor on a button (%r)" % kept, words == ["lamp", "light", "yes"] and kept == expected)
+    words, kept = typed(base, [ask, "if word == secret:", '    "Yes."', '"The password is [secret]."'], script)
+    found = renpy.read_texts(renpy.Game(os.path.join(base, "Typed %d" % typed.number)), "it")
+    check("a word shown by a sentence that takes it from a variable: its value is not translated (%s)" % found.values,
+          words == ["moonlight"] and "secret" not in found.values)
+
+    real = Fake.translate_lines
+
+    def secret(self, lines, *a, **k):  # a translator that changes these words, as a real one does
+        return [r and r.replace("lantern", "lanterna").replace("ORCHID", "ORCHIDEA")
+                for r in real(self, lines, *a, **k)]
+    folder = game(os.path.join(base, "Typed"), "rpy", script=PASSWORD)
+    before = fingerprints(folder)
+    Fake.translate_lines = secret
+    try:
+        path, completed, e, log = translate(folder)
+    finally:
+        Fake.translate_lines = real
+    added = "".join(io.open(p, encoding="utf-8").read() for p in sorted(glob.glob(
+        os.path.join(folder, "game", "patchsmith", "patchsmith_texts_*.rpy"))))
+    text = outcomes.window(e)["text"]
+    check("a game with passwords: the clues keep them, and the final window says that words are typed in the original "
+          "language, without saying which (%s)" % e.extra.get("typed"), (
+              completed and e.code == "OK" and "say the word lantern and nothing else" in added
+              and "ORCHID\\\"," in added and e.extra["typed"] == automatic.NOTE_TYPED % "English (en)"
+              and e.extra["typed"] in text and not re.search("lantern|orchid|shadow", text, re.I)
+              and not any(re.search("lantern|orchid|shadow", r, re.I) for r in log if not r.startswith(DETAIL))))
+    outcome = {}
+    automatic.reapply(folder, lambda _m: None, test=True, outcome=outcome)
+    check("... also after Reapply", outcome["outcome"].extra.get("typed") == e.extra["typed"])
+    automatic.restore(folder, lambda _m: None, outcome={})
+    check("... and Restore originals gives back the game as it was", fingerprints(folder) == before)
+    plain = translate(game(os.path.join(base, "Typed nothing"), "rpy"))
+    check("nothing is said of a game that only asks for a name, or for nothing", "typed" not in plain[2].extra
+          and "typed_words" not in json.loads(io.open(plain[0], encoding="utf-8").read()))
+
+    # the translations saved by 0.16.0, without these words
+    profile = json.loads(io.open(path, encoding="utf-8").read())
+    clue = next(t for t, w in profile["typed_words"]["kept"] if "lantern" in w)
+    other = "You are free to go, the road is yours."
+    italian = "Ascolta bene. Quando la guardia ti ferma, di' la parola %s e nient'altro."
+    saved = {clue: italian % "lanterna",
+             other: "Sei libero di andare, la strada e' tua."}
+    for tail in (".json", ".automatiche.json"):
+        with io.open(project.memory_path(profile)[:-5] + tail, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+
+    class Italian(Fake):
+        def translate_lines(self, lines, *_a, **_k):
+            return [italian % ("[[0]]" if "[[0]]" in r else "lanterna") for r in lines]
+    p = project.Project(path, lambda _m: None)
+    p.translate_texts([clue, other], Italian(), "en", "it")
+    check("a clue translated by an earlier version is asked again, the other sentences are not (%r)" % p.memory[clue],
+          p.memory[clue] == italian % "lantern" and p.memory[other] == saved[other] and p.redone == 1)
+    with io.open(project.memory_path(profile), "w", encoding="utf-8") as f:
+        json.dump(saved, f)  # (the automatic translation is now another one: this was written by hand)
+    p = project.Project(path, lambda _m: None)
+    p.translate_texts([clue, other], Italian(), "en", "it")
+    check("... not if it was fixed by hand", p.memory[clue] == saved[clue])
+    p.set_typed({"words": ["orchid"], "kept": [["Say ORCHID!", ["ORCHID"]]]})
+    p.fix({"Say ORCHID!": "Di' ORCHID!", "Open the safe": "Apri la cassaforte"})
+    with io.open(project.shared_path("en", "it"), encoding="utf-8") as f:
+        shared = json.load(f)
+    check("... nor does its fix go to the other games, where the word is an ordinary one (%r)" % shared,
+          shared == {"Open the safe": "Apri la cassaforte"})
+
+    class First(Fake):
+        def translate_lines(self, lines, *_a, **_k):
+            return ["[[0]] apre la cassaforte." for _ in lines]
+    p.set_typed({"words": ["orchid"], "kept": [["The safe opens with orchid.", ["orchid"]]]})
+    again = []
+    for _ in range(2):
+        p.translate_texts(["The safe opens with orchid."], First(), "en", "it")
+        again.append((p.memory["The safe opens with orchid."], p.redone))
+    check("... and a translation that starts with the word to type keeps its small letter (%r)" % again,
+          again == [("orchid apre la cassaforte.", 0)] * 2)
+    items = corrections.load(path)
+    row = next(x for x in items.entries if x.text == clue)
+    check("... and 'Fix translations' says what is missing (%s)" % row.reasons(), "lantern" in row.reasons()
+          and corrections.warnings(clue, saved[clue], items.protected_in(clue))
+          and not corrections.warnings(other, saved[other], items.protected_in(other)))
+    start = time.perf_counter()
+    hostile = ["(" * 20000, "str(" * 5000, "a == (" * 9000, "[" + "'a'," * 20000, "x = renpy.input(" * 6000,
+               "a.b == " * 9000, "[" + "'a' + b, _('a') % b, " * 4000 + "]", "{" + "'k': f'a {b}', " * 4000 + "}",
+               "f(" + "('a' + b), " * 4000 + ")"]
+    for source in hostile:
+        code = renpy.renpy_code.Collector()
+        code.code("x = 1 == " + source)
+        renpy.renpy_code.answers(code, {}, [], [])
+    typed_words.clues(["lantern"], ["say lantern " * 3000, "{" * 20000 + "lantern", "password " * 3000 + "LANTERN"])
+    took = time.perf_counter() - start
+    check("code made on purpose does not stop the reading (%.1f s)" % took, took < 5)
+
+
+def test_on_the_spot(base):
+    """A line said by a character written on the spot, in the sources as in the compiled scripts."""
+    lines = (('Character("???")', "Who is there?"), ('Character("Old man", color="#fff")', "I saw you (twice)."),
+             ('chars["mara"]', "Hi."), ('_("Old woman")', "Good evening."), ('people[0]["x"].voice', "Hello, you."),
+             ('Character("A (strange) man", kind=e, what_prefix="[")', "Go away."), ("e", "I am here."))
+    source = "label start:\n" + "".join('    %s "%s"\n' % x for x in lines) + """    python:
+        show_it("No text for you")
+    menu:
+        Character("Guard") "Where are you going?"
+        "Home":
+            Character("Guard") happy "Good." with dissolve
+"""
+    texts = renpy.Texts()
+    renpy.read_script(source, texts)
+    read = [texts]
+    with Engine() as k:
+        a, x = k.ast, _PyExpr
+
+        def say(who, what):
+            return a.Say(who=x(who), what=what, interact=True, linenumber=7, filename="game/script.rpy")
+        story = [say(*r) for r in lines] + [
+            a.Python(code=_PyCode('show_it("No text for you")'), hide=False),
+            say('Character("Guard")', "Where are you going?"),
+            a.Menu(items=[("Home", "True", [say('Character("Guard")', "Good.")])])]
+        texts = renpy.Texts()
+        renpy.read_compiled(rpyc([a.Label(name="start", block=story, hide=False)]), texts)
+        read.append(texts)
+    said = [sorted((t.speakers[n] or "", e[2]) for n, e in enumerate(t.events) if e[0] == "say") for t in read]
+    strings = [{e[1] for e in t.events if e[0] == "string"} for t in read]
+    check("a line said by Character(\"...\") or chars[\"...\"] is read from the sources as from the compiled "
+          "scripts (%r)" % [s for s in said[0] if s not in said[1]],
+          said[0] == said[1] and len(said[0]) == len(lines) + 2
+          and strings[0] == strings[1] == {"Old woman"})
+    names = [renpy.speaker_name(who, {}, {}) for who, _ in lines]
+    check("... and who says it (%r)" % names, names[:2] + names[3:4] == ["???", "Old man", "Old woman"]
+          and names[5] == "A (strange) man")
+    refused = ('f("x"', 'f("x"]) "y"', 'show f("x") "y"', 'f("x") + "y"', 'f("x") = "y"', 'f("x"), "y"', 'f("x")',
+               'f(`a`) "b"')
+    start = time.perf_counter()
+    wrong = [t for t in refused if renpy._say_parts(t)]
+    for t in ('f("x"' * 9000, "f(" * 30000 + '"x"', 'f("x")' + "(" * 30000, 'f("x")' + " a" * 15000,
+              'f("x")' + ".a" * 15000):
+        wrong += [t[:20]] if renpy._say_parts(t) else []
+    took = time.perf_counter() - start
+    check("... not what is not a dialogue, also when it is made to waste time (%.1f s, wrong: %s)" % (took, wrong),
+          not wrong and took < 5)
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -537,6 +772,8 @@ def main(base):
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
     test_strings()
     test_hostile()
+    test_on_the_spot(base)
+    test_typed(os.path.join(base, "typed"))
 
     # --- the same texts from sources, compiled scripts and archives
     read = {}

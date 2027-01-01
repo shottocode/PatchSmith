@@ -385,6 +385,7 @@ def _written_text(e, op, other=True):
         lines.append("New phrases while playing: %s." % LIVE.get(e.live, e.live))
         lines.append(LIVE_NOTES.get(e.extra.get("live_note"), ""))
     lines.append(e.extra.get("writing", ""))  # (adapter_unity.writing_note)
+    lines.append(e.extra.get("typed", ""))  # (auto.NOTE_TYPED)
     if e.code == "PARTIAL" and e.reason:
         lines.append(e.reason)
     lines.append(AFTER_BLOCKED.get(e.extra.get("blocked"), ""))

@@ -2,6 +2,30 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.17.0
+
+**Web games: the sentences put together while you play**
+- "You bought the Iron Sword", "Coins: 150", "Level 5 of 20": many games build these sentences piece by piece, and they stayed in the original language or came out half translated. Now they are translated whole, with the numbers and the names in the right place.
+- The texts that a game writes in its code as part of the page are translated too.
+- If the game already has your language in its own language menu, PatchSmith says so.
+
+**JSON files: all the languages in one file, and many small files**
+- When one file has all the languages of the game, only the original language is translated: before, the official translations were translated again too. In the games already translated, **Analyze and translate** puts them back.
+- Games with one small file for each room or dialogue are now translated.
+
+**Passwords and riddles**
+- Some Ren'Py and RPG Maker games ask you to type a word, and only accept it in the original language. Now that word stays as it is in the clues, and at the end PatchSmith tells you that the game can ask for one.
+
+**Names the game needs to work**
+- RPG Maker MV and MZ and web games: a name that a recipe, a quest or a picture of the game looks for stays as it is in the files and is translated on the screen. Before, the game could fail to find it.
+
+**GameMaker, Ren'Py and TyranoScript**
+- GameMaker: menus written in lowercase ("continue", "quit") are translated. If a part of the story is in a file that PatchSmith doesn't translate, it says so.
+- Ren'Py: the lines said by characters without a name of their own ("???") are translated in all the games.
+- TyranoScript: more texts of the menus are translated, and one damaged scene no longer stops the whole translation.
+
+In the games already translated, press **Analyze and translate** again: only what is missing or wrong is translated, and your corrections stay.
+
 ## 0.16.0
 
 **Ren'Py: the texts that stayed in English**

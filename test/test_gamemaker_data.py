@@ -8,6 +8,7 @@ import json
 import os
 import struct
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -38,14 +39,16 @@ SELF, GLOBAL, LOCAL, BUILTIN = -1, -5, -7, -6
 
 class Game:
     """The chunks of a data.win. functions_after: the address of a function's first use is the one after the
-    instruction (from GameMaker 2.3)."""
+    instruction (from GameMaker 2.3). rooms: the texts placed in the rooms (only what matters here: what points to
+    them)."""
 
     def __init__(self, version=17, major=2, functions_after=True, code=(), assets=(), fonts=None, yyc=False,
-                 duplicates=()):
+                 duplicates=(), rooms=()):
         self.version, self.major, self.functions_after, self.yyc = version, major, functions_after, yyc
         self.code, self.assets, self.fonts = list(code), list(assets), fonts or {}
         self.strings, self.places = [], {}
-        for text in ("game", "Game", "Default") + tuple(self.assets):
+        self.rooms = list(rooms)
+        for text in ("game", "Game", "Default") + tuple(self.assets) + tuple(self.rooms):
             self.string(text)
         self.duplicates = duplicates
 
@@ -212,6 +215,9 @@ class Game:
         chunk("GEN8", gen8)
         chunk("SPRT", sprites)
         chunk("FONT", fonts)
+        if self.rooms:
+            chunk("ROOM", lambda _: add("%dI" % (1 + len(self.rooms)), len(self.rooms),
+                                        *map(self._pointer, self.rooms)))
         if not self.yyc:
             chunk("CODE", code)
             chunk("VARI", variables)
@@ -305,9 +311,9 @@ KEPT = {"Main Menu": "compared", "Sword": "also a name in the game", "Best score
 ASCII = set(chars.ASCII)
 
 
-def game(version=17, major=2, after=True, scripts=None, more=(), **options):
+def game(version=17, major=2, after=True, scripts=None, more=(), main=CODE, **options):
     options.setdefault("fonts", {"fnt_text": {c for c in map(chr, range(32, 127))}})
-    return Game(version, major, after, CODE + (scripts or (SCRIPTS if after else OLD_SCRIPTS)) + list(more),
+    return Game(version, major, after, main + (scripts or (SCRIPTS if after else OLD_SCRIPTS)) + list(more),
                 ["Sword"], **options)
 
 
@@ -380,7 +386,80 @@ def analysis():
     check("a word that the code replaces in a text is protected", texts.codes == ["@name@"] and "@" not in texts.signs)
     check("two copies of a text, one compared by the code: both stay",
           [texts.strings[i] for i in texts.kept].count("Twice here") == 2)
-    check("a text that nobody shows is told among the uncertain ones", "Main Menu" not in texts.uncertain())
+    check("the texts that are drawn and stay are told among those that the player may see",
+          {"Main Menu", "Sword", "Twice here", "Rest here", "Left Arrow"} <= set(texts.uncertain())
+          and not {"Best score", "Game Options", "Winner takes all", "@name@"}.intersection(texts.uncertain()))
+
+
+def array(*items):
+    return call("@@NewGMLArray@@", *[text(i) for i in items])
+
+
+def element(name):
+    return call("array_get", variable(name), variable("i"))
+
+
+def lowercase():
+    """The menus written all in lowercase, and the words that only look like them."""
+    words = ["new game", "continue", "options", "quit", " coins"]
+    strange = ["btn_quit", "slot1", "btnQuit", "quit.png", "x", "enter"]
+    code = [("gml_Object_obj_menu_Create_0",
+             let("menu", array(*words)) + let("odd", array(*strange)) + let("verb", text("open")) +
+             let("state", text("idle")) + let("mood", text("calm")) + let("kind", text("sword")) +
+             let("group", array("save", "load")) +
+             do("ds_map_add", variable("map"), text("music"), number(1)) + let("tune", text("music")) +
+             do("steam_set_stat", variable("medal"), number(1)) + let("medal", text("winner")) + [("exit",)]),
+            ("gml_Object_obj_menu_Draw_0",
+             draw(element("menu")) + draw(element("odd")) + draw([("s", "Press E to "), *variable("verb"),
+                                                                 ("add", "v", "s")]) +
+             draw(element("group")) + draw(variable("tune")) + draw(variable("medal")) + draw(variable("kind")) +
+             when(equal(variable("mood"), "calm"), draw(variable("mood")), "a") +
+             when(equal(element("group"), "save"), do("room_goto", number(1)), "b") + [("exit",)])]
+    for name, options in (("GameMaker Studio 1.4", (16, 1, False)), ("GameMaker 2.3", (17, 2, True))):
+        built = Game(*options, code, ["sword"])
+        texts = gamemaker_code.CodeTexts(built.build())
+        units, kept = {t for _, t in texts.units}, {texts.strings[i]: why for i, why in texts.kept.items()}
+        check("%s: a menu in lowercase, kept in a list and drawn: all its words are translated" % name,
+              set(words) | {"open"} <= units)
+        check("%s: ... not what looks like a name for the code or for a key" % name, all(
+            kept.get(t) == (gamemaker_code.NO_WORDS if t == "x" else gamemaker_code.UNSURE) for t in strange))
+        check("%s: ... nor the words that the code also uses to work, or that are not drawn" % name,
+              kept.get("calm") == kept.get("save") == "compared" and kept.get("music") == "key"
+              and kept.get("winner") == "given to steam_set_stat" and kept.get("idle") == gamemaker_code.UNSURE
+              and kept.get("sword") == gamemaker_code.NAME)
+        check("%s: ... and only those compared are told" % name, texts.uncertain() == ["calm", "load", "save"]
+              and texts.some_stay())
+
+
+def told():
+    """The texts that the player sees in the original language: how many of them it takes to say it."""
+    def texts(items, assets=(), rooms=(), others=()):
+        code = [("gml_Object_obj_a_Create_0", let("menu", array(*[t for t in items if t not in others])) +
+                 [x for k, t in enumerate(others) for x in let("item%d" % k, text(t))] + [("exit",)]),
+                ("gml_Object_obj_a_Draw_0", draw(element("menu")) + draw(text("The night is long, full of noises.")) +
+                 [x for k, t in enumerate(others) for x in draw(variable("item%d" % k)) +
+                  when(equal(variable("item%d" % k), t), [], "l%d" % k)] + [("exit",)])]
+        return gamemaker_code.CodeTexts(Game(code=code, assets=list(assets), rooms=rooms).build())
+
+    menu = ["Start Game", "Settings", "Credits", "Exit"]
+    found = texts(menu, others=menu[:3])
+    check("drawn, but the code compares them: told, if they are a few", found.some_stay()
+          and found.uncertain() == sorted(menu[:3]) and "Exit" in {t for _, t in found.units})
+    found = texts(menu, others=menu[:2])
+    check("... two are not worth it, but they are counted", not found.some_stay() and len(found.uncertain()) == 2)
+    check("drawn, and also names in the game: the same", texts(menu, assets=menu[:3]).some_stay()
+          and not texts(menu, assets=menu[:2]).some_stay())
+    languages = ["English", "Fran\u00e7ais", "Espa\u00f1ol", "Deutsch", "\u65e5\u672c\u8a9e", "data/", "levels/"]
+    check("the names of the languages and the pieces of a path are not told",
+          texts(languages, others=languages).uncertain() == [])
+    signs = ["Use the arrow keys to walk.", "Press E near a sign to read it.", "Beware of the dog, he bites!"]
+    layers = ["Instances", "Background layer", "inst_4F2A", "Walls of the first floor"]
+    found = texts(menu, rooms=signs + layers)
+    check("the sentences placed in the rooms are told, not the names of the layers", found.some_stay()
+          and found.uncertain() == sorted(signs) and {t for _, t in found.units} >= set(menu))
+    found = texts(menu, rooms=signs[:2] + layers)
+    check("... with the same minimum", not found.some_stay() and found.uncertain() == sorted(signs[:2]))
+    check("... and not those that are names of something else", texts(menu, signs, signs).uncertain() == [])
 
 
 def details():
@@ -554,6 +633,8 @@ def full_flow(base):
     result = outcome["outcome"]
     check("the outcome is of a GameMaker game, with all the texts found", result.engine == "gamemaker"
           and result.written and result.translated_items == len(texts.units) and result.remaining == 0)
+    check("... and says that some of those drawn stay in the original language", result.code == "PARTIAL"
+          and result.reason == automatic.LEFT_IN_CODE)
     check("the codes of the game are protected", any("@name@" in t for t in expected.values()))
     check("nobody is told to choose a language that the game does not have",
           not any("keep the" in line for line in log))
@@ -660,7 +741,7 @@ def small_files(base):
         folder = os.path.join(base, name)
         code = ("gml_Object_obj_talk_Draw_0", [x for s in story for x in draw(text(s))] + [("exit",)])
         files = {n: t.encode("utf-8") if isinstance(t, str) else json.dumps(t).encode() for n, t in files.items()}
-        files.update({"data.win": game(more=[code], **options).build(), name + ".exe": b"MZ"})
+        files.update({"data.win": game(more=[code], main=[], **options).build(), name + ".exe": b"MZ"})
         for n, data in files.items():
             os.makedirs(os.path.dirname(os.path.join(folder, n)), exist_ok=True)
             with open(os.path.join(folder, n), "wb") as f:
@@ -687,7 +768,7 @@ def small_files(base):
     check("a small table and a story in the code: both are translated (%s, %d texts)" % (
         result.code, result.translated_items), result.code == "OK"
           and entries == [("translations.csv", "csv"), ("data.win", "gamemaker-code")]
-          and result.translated_items == len(MENU) + len(STORY) + len(TRANSLATED)
+          and result.translated_items == len(MENU) + len(STORY) + 1  # (and the one of SCRIPTS)
           and {"[it] " + t for t in STORY} <= strings and "[it] New Game" in read(folder, "translations.csv"))
     check("... and the player reads which language to keep", "language selected" in window(result)["text"])
     check("... Check: nothing to say", checks.check(profile, log=silent, translator="fake", events=[]) == [])
@@ -703,7 +784,7 @@ def small_files(base):
     _, result, entries, strings = translated(make("Json Game", files))
     check("a small language file and a story in the code: both are translated (%s, %d texts)" % (
         result.code, result.translated_items), result.code == "OK" and ("data.win", "gamemaker-code") in entries
-          and "[it] " + STORY[0] in strings and result.translated_items == len(names) + len(STORY) + len(TRANSLATED))
+          and "[it] " + STORY[0] in strings and result.translated_items == len(names) + len(STORY) + 1)
     _, result, entries, strings = translated(make("Whole Game", {"translations.csv": table}, STORY[:20]))
     check("a table and only a few texts in the code: the table, as always", result.code == "OK"
           and entries == [("translations.csv", "csv")] and STORY[0] in strings)
@@ -733,17 +814,104 @@ def small_files(base):
     project.game_open = was_open
 
 
+def read_by_the_game(name):
+    """handle = file_text_open_read(name); lines[| i] = file_text_read_string(handle)"""
+    return ("gml_Object_obj_talk_Create_0",
+            let("handle", call("file_text_open_read", text(name))) +
+            do("ds_list_add", variable("lines"), call("file_text_read_string", variable("handle"))) + [("exit",)])
+
+
+def story_files(base):
+    """The story in a file that PatchSmith does not translate (.txt, .csv with one language...): the player reads it."""
+    messages = ["Press space to continue.", "Inventory", "Game over"]
+    code = ("gml_Object_obj_talk_Draw_0", draw(call("ds_list_find_value", variable("lines"), variable("i"))) +
+            [x for t in messages for x in draw(text(t))] + [("exit",)])
+
+    def play(name, files, reads, more=(), **options):
+        folder = os.path.join(base, name)
+        files = {n: t if isinstance(t, bytes) else t.encode("utf-8") for n, t in files.items()}
+        files.update({"data.win": Game(code=[read_by_the_game(reads), code] + list(more), fonts={
+            "fnt_text": set(map(chr, range(32, 127)))}).build(), name + ".exe": b"MZ"})
+        for n, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, n)), exist_ok=True)
+            with open(os.path.join(folder, n), "wb") as f:
+                f.write(data)
+        before, log = fingerprints(folder), []
+        profile, _, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append, **options)
+        changed = {n for n, h in fingerprints(folder).items() if before.get(n, h) != h}
+        automatic.restore(folder, silent)
+        check("%s: Restore originals: folder identical to before" % name, fingerprints(folder) == before)
+        named = [line for line in log if "files that stay in the original language" in line]
+        return outcome["outcome"], changed, named, profile
+
+    was_open, project.game_open = project.game_open, lambda _: False
+    table = "id,speaker,text\n" + "".join('t%d,Bob,"Well, %s"\n' % (i, t) for i, t in enumerate(STORY))
+    for name, file, reads, content in (
+            ("Plain lines", "dialogue.txt", "dialogue.txt", "\r\n".join(STORY)),
+            ("Name and line", "dialogue.txt", "dialogue.txt", "\n".join("Bob|" + t for t in STORY)),
+            ("In a folder", "texts/dialogue.txt", "texts/dialogue.txt", "\n".join("{c_red}" + t for t in STORY)),
+            ("Name without extension", "Dialogue.txt", "dialogue", "\n".join(STORY)),
+            ("Another encoding", "dialogue.txt", "dialogue.txt", "\n".join(STORY).encode("utf-16")),
+            ("Table of one language", "dialogue.csv", "dialogue.csv", table),
+            ("Table with tabs", "dialogue.tsv", "dialogue.tsv", "\n".join("t%d\t%s" % x for x in enumerate(STORY))),
+            ("Settings format", "story.ini", "story.ini", "[day1]\n" + "\n".join('s%d="%s"' % x
+                                                                                for x in enumerate(STORY)))):
+        result, changed, named, _ = play(name, {file: content}, reads)
+        check("%s: the texts in the code are translated, and the player reads that the story stays" % name,
+              result.code == "PARTIAL" and result.reason == automatic.LEFT_IN_OTHER_FILES
+              and changed == {"data.win"} and len(named) == 1 and named[0].endswith(": " + file)
+              and not named[0].startswith(automatic.DETAIL))
+    dots, start = os.path.join(base, "dots.txt"), time.monotonic()
+    with open(dots, "w", encoding="utf-8") as f:
+        f.write("Who goes there, so late?! Wait... It is only the wind" + "." * 60000 + "x\n")
+    check("a line full of dots: its sentences are counted in no time", adapter_gamemaker._sentences(dots) == 2
+          and time.monotonic() - start < 5)
+    readme = "\n".join(STORY)
+    for name, files, reads in (
+            ("Not read by the game", {"manual.txt": readme, "readme.txt": readme, "LICENSE.txt": readme},
+             "dialogue.txt"),
+            ("Written by the game", {"save_log.txt": readme, "settings.ini": readme}, "save_log.txt"),
+            ("Few sentences", {"dialogue.txt": "\n".join(STORY[:19])}, "dialogue.txt"),
+            ("Not sentences", {"dialogue.txt": "\n".join("tile %d,%d,wall" % (i, i) for i in range(300))},
+             "dialogue.txt"),
+            ("Another language", {"story_fr.txt": readme}, "story_fr.txt")):
+        result, changed, named, _ = play(name, files, reads)
+        check("%s: nothing to say" % name, result.code == "OK" and not result.reason and changed == {"data.win"}
+              and not named)
+    # the game's own text files are translated, and the story is in another one
+    texts = "id,english,german\n" + "".join("k%d,%s,%s auf Deutsch\n" % (i, t, t) for i, t in enumerate(MENU))
+    result, changed, named, profile = play("Table and story", {"menu.csv": texts, "story.txt": readme}, "story.txt")
+    check("the texts of a table are translated, those of the story are not: the player reads it",
+          result.code == "PARTIAL" and result.reason == automatic.LEFT_IN_FILES and changed == {"menu.csv"}
+          and len(named) == 1 and named[0].endswith(": story.txt"))
+    files = {"lang/english.txt": "".join("%d %s\n" % x for x in enumerate(STORY)),
+             "lang/french.txt": "".join("%d %s\n" % x for x in enumerate(STORY))}
+    result, changed, named, _ = play("Lines only", files, "lang/english.txt", [(
+        "gml_Object_obj_talk_Create_1", do("file_text_open_read", text("lang/french.txt")) + [("exit",)])])
+    check("the texts of a game with a file for each language: nothing else stays", result.code == "OK"
+          and changed == {"lang/english.txt".replace("/", os.sep)} and not named)
+    tips = json.dumps({"tips": [{"title": "Tip number %d" % i, "text": "Remember to look behind the waterfall, "
+                                 "there is a chest number %d." % i} for i in range(12)]})
+    result, changed, named, _ = play("Experimental", {"tips.json": tips, "story.txt": readme}, "story.txt", force=True)
+    check("the same, with a file translated experimentally", result.code == "PARTIAL"
+          and result.reason == automatic.LEFT_IN_FILES and changed == {"tips.json"} and len(named) == 1)
+    project.game_open = was_open
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
         raise SystemExit("The test folder must be empty: %s" % base)
     os.makedirs(base, exist_ok=True)
     analysis()
+    lowercase()
+    told()
     details()
     refusals()
     writing()
     full_flow(base)
     small_files(os.path.join(base, "small files"))
+    story_files(os.path.join(base, "story files"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

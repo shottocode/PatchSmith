@@ -436,6 +436,18 @@ def analysis():
     check("given to an unknown function: stays", why.get("Winner takes it all.") == "given to steam_set_achievement")
     check("also a name in the game: stays", why.get("Old Mill") == gamemaker_code.NAME)
     check("nothing else is taken for a text of the game", units | set(why) == set(program.constants))
+    check("drawn, but also compared or a name: told among those that the player may see, if they are a few",
+          set(texts.uncertain()) == {"Old Mill", "Quick mode", "Winner takes it all."} and texts.some_stay())
+    program = game(more={"gml_Object_obj_menu_Create_1": [variable("write", "item", "continue"), variable(
+        "write", "item", "btn_quit")], "gml_Object_obj_menu_Draw_1": [variable("read", "item", 0x60), draw(0x60)]})
+    data = Game(yyc=True, assets=("Old Mill",), rooms=["Beware of the dog, he bites!", "Instances"])
+    for word in program.constants:
+        data.string(word)
+    texts = gamemaker_native.NativeTexts(program.build(), data.build())
+    check("a lowercase word kept in a variable and drawn: translated, not the name of something for the code",
+          "continue" in {t for _, t in texts.units} and "btn_quit" in {texts.strings[i] for i in texts.kept})
+    check("a sentence placed in a room is told too", "Beware of the dog, he bites!" in texts.uncertain()
+          and "Instances" not in texts.uncertain())
 
 
 def doubts():

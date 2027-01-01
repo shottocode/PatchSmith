@@ -115,6 +115,11 @@ class Items:
         # for PatchSmith they are machine translations, but they might have been fixed by hand in the file (see load)
         self.unannotated = 0
         self.previous = {}  # {text: note} of the translations that can be put back (see previous)
+        self.typed = {}  # {text: the words that the player has to type as they are} (Project.typed_in)
+
+    def protected_in(self, text):
+        """The codes and names that the translation of a text must have as they are."""
+        return self.protected + tuple(self.typed.get(text, ()))
 
     @property
     def name(self):
@@ -193,12 +198,14 @@ def load(profile_path, test=False, log=None):
     flagged_cache = adapter_unity.check_xunity_cache(cache, orig, dest, p.active_names(list(cache))) \
         if cache else {}
     for x in entries.values():
-        _problems_of(x, problems.get(x.text) or {}, dest, pattern, protected, references.get(x.text) or (),
-                     machine, provisional, flagged_cache)
+        _problems_of(x, problems.get(x.text) or {}, dest, p.pattern_of(x.text, pattern),
+                     protected + tuple(p.typed_in(x.text)), references.get(x.text) or (), machine, provisional,
+                     flagged_cache)
     for t in shared_translation.still_there(profile, p.memory, test):
         entry(t).problems["shared"] = "from a shared translation"
     items = Items(os.path.abspath(profile_path), profile, list(entries.values()), test, orig, protected,
                     bool(machine))
+    items.typed = {t: p.typed_in(t) for t in entries if p.typed_in(t)}
     if machine:
         items.unannotated = sum(1 for x in items.entries if isinstance(x.memory, str) and x.text not in machine)
     notes = previous(profile, test)

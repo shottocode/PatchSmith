@@ -611,7 +611,8 @@ def analyse(folder, root, version, old=None):
         files.append((full, scripts))
     output, _plugins = rpg.counted(folder, files, settings)
     in_code = len({s for source in code for s in sentences(source)})
-    return rpg.Analysis(settings, output, unreadable, kept, settings["font_name"] if font else None, 0, in_code)
+    return rpg.Analysis(settings, output, unreadable, kept, settings["font_name"] if font else None, 0, in_code,
+                        rpg.to_type(data, system))
 
 
 def _fitted(settings, version, root, folder, sources):

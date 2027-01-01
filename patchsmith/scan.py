@@ -1,9 +1,10 @@
 """Scan of the game folder: finds the files that contain readable text."""
 import json
 import os
+import re
 
 from . import (adapter_csv, adapter_gamemaker, adapter_gettext, adapter_ink, adapter_lines, adapter_webjson,
-               interruption, web_names)
+               interruption, json_languages, language, web_names)
 from .text import is_readable_text
 
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader",
@@ -25,6 +26,21 @@ STRINGS_THRESHOLD = 10
 # a {key: text} file without the language in its name is a text table if at least this share of its values is text
 # also for the rules of generic JSON files (sentences, capitalized words): not a list of files or colors
 TABLE_SHARE = 0.4
+# Files of few texts are judged together with those of the same folder made in the same way (a file for each room, for
+# each dialogue): at least SAME_FIELDS of their fields in common, and at least SENTENCES of their texts must be
+# sentences (the maps and the animations have names of layers, which the game looks up).
+SAME_FIELDS, SENTENCES, MAX_KINDS = 0.5, 0.4, 200
+# files that have nothing to do with those next to them: what they say is for programs, or for who installs the game
+_ALONE = re.compile(r"(?:^|/)(?:package|package-lock|manifest|[jt]sconfig|composer|bower|app|info|about|version|"
+                    r"preferences|options|achievements?|stats|dlc|[\w.-]*\.(?:config|schema|deps|runtimeconfig)|"
+                    r"(?:[\w .-]*[_. -])?(?:settings?|config|configuration|saves?|savegame|scores?|highscores?|log|"
+                    r"debug|backup|bak|old|copy|copia)[\d_-]*)\.json$", re.I)
+# sentences left out, and their share of all those found: from here on the player is told
+MANY_LEFT_OUT, VISIBLE_SHARE = 20, 0.1
+# fields of a file of few texts that say where to go or what to play: without a sentence in them they are names
+_REFERENCES = re.compile(r"(?:^|_)(?:next|go_?to|jump|targets?|triggers?|conditions?|requires?|anims?|animations?|"
+                         r"emotions?|expression|pose|portrait|sfx|scene|state|tags?|layers?|tileset|commands?|cmd|"
+                         r"function|variable|flags?)$", re.I)
 # detected engine -> font characters to respect in the game profiles of the generic search (see Project._adapt)
 FONT_ENGINES = {"GameMaker": "gamemaker", "XNA": "xna", "FNA": "xna", "MonoGame": "xna"}
 
@@ -60,23 +76,37 @@ def _json_candidate(rel, data):
     include, _ = adapter_webjson.suggest_schemas(stat)
     c = {"path": rel, "readable_strings": sum(stat[s]["readable"] for s in include),
          "chars": sum(stat[s]["chars"] for s in include), "stats": stat}
-    values = adapter_gamemaker._strings(data)
+    found = json_languages.Found(data)
+    if len(found.texts) > 1:
+        c["found"] = found
+    values = adapter_gamemaker._strings(data, 1)
     if values is not None:
         texts = [v for v in values if adapter_gamemaker.localization_text(v)]
         c["localization_patterns"] = adapter_gamemaker.json_patterns(data)
         c["localization_texts"] = [len(texts), sum(len(v) for v in texts)]
+        c["entries"] = len(values)
         # a text table has only texts and sections: a list of objects is a data file (e.g. PluginInfo.json of the
         # Wwise sounds, with the names and types of the libraries), where a single word is an identifier; and it is
         # not a save or an options file ('High', 'On' translated could no longer be read)
-        c["table"] = _sections_only(data) and not adapter_gamemaker._TO_SKIP.search(rel) and \
+        c["only_texts"] = _sections_only(data) and \
             sum(1 for v in values if is_readable_text(v)) >= TABLE_SHARE * len(values)
+        c["table"] = c["only_texts"] and len(values) >= adapter_gamemaker._MIN_JSON_ENTRIES and \
+            not adapter_gamemaker._TO_SKIP.search(rel)
+        c["codes"] = adapter_webjson.has_codes(data)
     return c
 
 
 def _sections_only(data, depth=0):
-    """True if the dictionary has only simple values and {key: value} sections, no lists."""
+    """True if the dictionary has only simple values, {key: value} sections and lists of texts (tips, credits): not
+    lists of objects, nor of files, colors or names."""
     return isinstance(data, dict) and depth < 20 and all(
-        not isinstance(v, (dict, list)) or _sections_only(v, depth + 1) for v in data.values())
+        _text_list(v) if isinstance(v, list) else not isinstance(v, dict) or _sections_only(v, depth + 1)
+        for v in data.values())
+
+
+def _text_list(items):
+    return all(isinstance(v, str) for v in items) and \
+        sum(map(is_readable_text, items)) >= TABLE_SHARE * len(items)
 
 
 def _csv_candidate(rel, f):
@@ -133,20 +163,192 @@ def language_of(c):
 
 def _mark_localization(candidates):
     """The {key: text} JSON files that are localization files: text tables (see TABLE_SHARE) or files of the
-    same family in at least two languages (lang/{L}.json, strings{L}.json). The rules of localization files apply to
-    them: single words are translated too."""
-    families = {}
+    same family in at least two languages (lang/{L}.json, strings{L}.json), also of few texts if their keys are the
+    same. The rules of localization files apply to them: single words are translated too. The short files of the
+    folder of a language (locales/en/menu.json, locales/en/pause.json) are one table together."""
+    families, folders, same = {}, {}, {}
+    for c in candidates:
+        if "localization_patterns" in c:
+            same.setdefault((os.path.dirname(c["path"]), tuple(c["localization_patterns"])), []).append(c)
+    for files in same.values():
+        if len({adapter_gamemaker.family(c["path"]) for c in files}) >= adapter_webjson.MIN_RECORDS:
+            for c in files:
+                c["codes"] = True  # (units/german/tank.json, units/german/gun.json)
     for c in candidates:
         code = adapter_gamemaker.path_language(c["path"])
         if "localization_patterns" in c and code:
-            families.setdefault(adapter_gamemaker.family(c["path"]), set()).add(code.split("-")[0])
+            c["family"], c["file_language"] = adapter_gamemaker.family(c["path"]), code
+            families.setdefault(c["family"], []).append(c)
+            if not c["table"] and c["only_texts"] and not c["codes"] and "{L}/" in c["family"]:
+                folders.setdefault(_language_folder(c), []).append(c)
+    for files in folders.values():
+        files = [c for c in files if not _not_of_the_game(c["family"])]
+        if sum(c["entries"] for c in files) >= adapter_gamemaker._MIN_JSON_ENTRIES:
+            for c in files:
+                c["table"] = not c.get("names_inside")
     for c in candidates:
-        if "localization_patterns" not in c:
-            continue
-        code = adapter_gamemaker.path_language(c["path"])
-        if c["table"] or (code and len(families.get(adapter_gamemaker.family(c["path"]), ())) >= 2):
+        if "localization_patterns" in c and (c["table"] or _in_more_languages(c, families.get(c.get("family"), ()))):
             c["localization"] = True
             c["readable_strings"], c["chars"] = c["localization_texts"]
+
+
+def _language_folder(c):
+    """What the files of the same language have in common: the path up to the language, and the language."""
+    return c["family"].split("{L}")[0], c["file_language"]
+
+
+def _not_of_the_game(family):
+    """True for the texts of a launcher or a library, for settings and saves ("locales/{L}/settings.json" is not)."""
+    return adapter_gettext._of_a_library(family) or adapter_gamemaker._TO_SKIP.search(family.split("{L}/")[0])
+
+
+def _in_more_languages(c, family):
+    """True if the file is there in another language too: both with many texts, or with the same keys."""
+    large, keys = c["entries"] >= adapter_gamemaker._MIN_JSON_ENTRIES, set(c["localization_patterns"])
+    for other in family:
+        if other["file_language"].split("-")[0] == c["file_language"].split("-")[0]:
+            continue
+        theirs = set(other["localization_patterns"])
+        if large and other["entries"] >= adapter_gamemaker._MIN_JSON_ENTRIES or c["only_texts"] and not c["codes"] \
+                and not _not_of_the_game(c["family"]) and 2 * len(keys & theirs) >= len(keys | theirs) > 0:
+            return True
+    return False
+
+
+def _mark_languages(candidates):
+    """The JSON files with the texts of all the languages (see json_languages): c["fields"] = {language: how many texts
+    it has}. The short ones, whose few texts do not tell enough, are judged together with those of the same folder."""
+    folders = {}
+    for c in candidates:
+        if "found" in c and not (c.get("localization") and _in_path(c)):
+            folders.setdefault((os.path.dirname(c["path"]), frozenset(c["found"].texts)), []).append(c)
+    for files in folders.values():
+        sure = [(c, json_languages.languages([c["found"]])) for c in files]
+        unsure = [c for c, texts in sure if not texts]
+        known = len(unsure) < len(files) or bool(json_languages.languages([c["found"] for c in unsure]))
+        for c, texts in sure:
+            texts = texts or known and json_languages.languages([c["found"]], known=True)
+            if texts:
+                c["fields"] = {code: len(values) for code, values in texts.items()}
+
+
+def _in_path(c):
+    return bool(c.get("file_language"))
+
+
+def choose_language(candidates, origin="auto", dest_lang=None, log=None):
+    """Of the JSON files with all the languages keeps only the texts of the original language (c["language"]). Returns
+    (candidates, the language to translate into if the game has it already)."""
+    files = [c for c in candidates if c.get("fields")]
+    if not files:
+        return candidates, None
+    counts = {}
+    for c in files:
+        for code, n in c["fields"].items():
+            counts[code] = counts.get(code, 0) + n
+    chosen, dropped, said = json_languages.original_language(counts, origin, dest_lang), set(), {}
+    for c in files:
+        here = {code: n for code, n in c["fields"].items() if n}
+        code = json_languages.original_language(here, chosen or origin) or (
+            json_languages.original_language(here, origin, dest_lang) if origin == "auto" else None)
+        if not code:
+            dropped.add(c["path"])
+            if log:
+                log("  %s: it has no texts in %s, so it stays as it is" % (c["path"], language.label(origin)))
+            continue
+        _only_language(c, code)
+        others = [x for x, n in here.items() if not language.same_language(x, code)]
+        if others:
+            said.setdefault((language.known_label(code), len(others)), []).append(c["path"])
+    for (name, n), paths in said.items() if log else ():
+        log("  All the languages in one file (%s): I only translate %s. The game's official translations (%d) stay as "
+            "they are." % (", ".join(paths[:3]) + (", ..." if len(paths) > 3 else ""), name, n))
+    total = counts.get(chosen, 0)
+    theirs = {code: n for code, n in counts.items() if dest_lang and chosen and language.same_language(code, dest_lang)
+              and not language.same_language(code, chosen)}
+    present = language.best([code for code, n in theirs.items() if n >= json_languages.FULL * total], dest_lang)
+    candidates = [c for c in candidates if c["path"] not in dropped]
+    _mark_groups(candidates)
+    return candidates, present
+
+
+def _only_language(c, code):
+    """Leaves in the candidate the texts of one language. If the file also has many texts outside its languages it is a
+    data file, and the rules of data files apply to all of it; a few of them (a title, a note) stay as they are."""
+    found, stat = c["found"], c["stats"]
+    include = json_languages.patterns(found, code)
+    known = {p for by_pattern in found.patterns.values() for p in by_pattern}
+    beside = [p for p in adapter_webjson.suggest_schemas(stat)[0] if p not in known]
+    c["language"] = code
+    c["include"] = include + (beside if sum(stat[p]["readable"] for p in beside) >= STRINGS_THRESHOLD else [])
+    c.pop("localization", None)
+    if found.plain and len(c["include"]) == len(include):
+        wanted = set(include)
+        texts = [v for by_pattern in found.patterns.values() for p, values in by_pattern.items() if p in wanted
+                 for v in values if adapter_gamemaker.localization_text(v)]
+        c["localization"], c["localization_patterns"] = True, include
+        c["readable_strings"], c["chars"] = len(texts), sum(map(len, texts))
+    else:
+        c["readable_strings"] = sum(stat[p]["readable"] for p in c["include"])
+        c["chars"] = sum(stat[p]["chars"] for p in c["include"])
+
+
+def _mark_groups(candidates):
+    """c["group"] = (texts, characters) of all the files that go with this one: those of the same folder made in the
+    same way, or of the same language."""
+    folders, groups = {}, {}
+    for c in candidates:
+        c.pop("group", None)
+        if c.get("format") or c.get("ink"):
+            continue
+        if c.get("localization") and _in_path(c):
+            groups.setdefault(_language_folder(c), []).append(c)
+        elif not _ALONE.search(c["path"]):
+            folders.setdefault((os.path.dirname(c["path"]), bool(c.get("fields"))), []).append(c)
+    for (_, with_languages), files in folders.items():
+        made = []  # [(fields, last keys, files)]
+        for c in files:
+            fields = set(adapter_webjson.suggest_schemas(c["stats"])[0])
+            keys = {adapter_webjson.last_key(p) for p in fields}
+            for one, other, same in made:
+                if with_languages or _alike(fields, one) or _alike(keys, other):
+                    same.append(c)
+                    break
+            else:
+                if len(made) < MAX_KINDS:
+                    made.append((fields, keys, [c]))
+        groups.update({(files[0]["path"], n): same for n, (_, _, same) in enumerate(made)
+                       if with_languages or _sentences(same) >= SENTENCES * sum(c["readable_strings"] for c in same)})
+    for files in groups.values():
+        _keep_names([c for c in files if "looked_up" in c and not c.get("localization")])
+        total = sum(c["readable_strings"] for c in files), sum(c["chars"] for c in files)
+        for c in files:
+            c["group"] = total
+
+
+def _keep_names(files):
+    """c["keep"] = the texts that are also names for the game, which looks them up: a key or an id in one of these
+    files, or the name of one of them ("rooms/Old Mill.json"). For web games see web_names.protect."""
+    names = set().union(*[c["looked_up"][0] for c in files])
+    stems = {web_names.plain(os.path.splitext(os.path.basename(c["path"]))[0]) for c in files}
+    for c in files:
+        c["keep"] = sorted(t for t in c["looked_up"][1] if t in names or web_names.plain(t) in stems)
+
+
+def _alike(one, other):
+    return len(one & other) >= SAME_FIELDS * len(one | other) and bool(one)
+
+
+def _sentences(candidates):
+    """How many sentences the JSON files have (see adapter_webjson.is_sentence)."""
+    return sum(s["sentences"] for c in candidates if c["stats"]
+               for s in map(c["stats"].get, adapter_webjson.suggest_schemas(c["stats"])[0]))
+
+
+def many_left_out(candidates):
+    """True if the files with little text (see above_threshold) have a part of the game's sentences that is seen."""
+    out = _sentences([c for c in candidates if not above_threshold(c) and not _ALONE.search(c["path"])])
+    return out >= MANY_LEFT_OUT and out >= VISIBLE_SHARE * (out + _sentences(filter(above_threshold, candidates)))
 
 
 def scan_folder(folder, log=print, engine_files=None, names=None):
@@ -169,7 +371,8 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
                 if size > MAX_JSON_SIZE:
                     large.append("%s (%d MB)" % (rel, size // (1024 * 1024)))
                     continue
-                f = adapter_webjson.JSONFile(path)
+                # (the original, also of a file already translated)
+                f = adapter_gamemaker.read_original(path, adapter_webjson.JSONFile)
             except (OSError, ValueError, UnicodeDecodeError):
                 unreadable.append(rel)
                 continue
@@ -181,11 +384,13 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
                 continue
             c = _json_candidate(rel, f.data)
             if names is not None and not c.get("ink"):
-                original = adapter_gamemaker.read_original(path, adapter_webjson.JSONFile).data
-                named[rel] = web_names.in_data(original)
-                if c.get("table") and web_names.names_its_objects(original):
+                named[rel] = web_names.in_data(f.data)
+                if c.get("only_texts") and web_names.names_its_objects(f.data):
                     c["table"], c["names_inside"] = False, True
-            if c["readable_strings"] or c.get("localization_texts", [0])[0]:
+            elif not c.get("ink") and not above_threshold(c):
+                c["looked_up"] = web_names.in_data(f.data), {
+                    v for _, _, v in adapter_webjson.leaves(f.data) if is_readable_text(v)}
+            if c["readable_strings"] or c.get("localization_texts", [0])[0] or "found" in c:
                 candidates.append(c)
         elif extension in adapter_csv.EXTENSIONS:
             if os.path.exists(path + ".import"):  # Godot source: the game uses the compiled file
@@ -204,10 +409,12 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
     for rel in left_out:
         others.setdefault("text", []).append(rel)
     _mark_localization(candidates)
+    _mark_languages(candidates)
     if names is not None:
-        names.update(*[found for rel, found in named.items()
-                       if not any(c["path"] == rel and c.get("localization") for c in candidates)])
-    candidates = [c for c in candidates if c["readable_strings"]]
+        tables = {c["path"] for c in candidates if c.get("localization")}
+        names.update(*[found for rel, found in named.items() if rel not in tables])
+    candidates = [c for c in candidates if c["readable_strings"] or c.get("fields")]
+    _mark_groups(candidates)
     candidates.sort(key=lambda c: -c["chars"])
     if large:
         log("  ! %d JSON files too large, not read (over %d MB): %s" % (
@@ -224,12 +431,18 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
 def above_threshold(c):
     """True if the candidate has enough texts to enter the game profile. A CSV table with one column per language
     always enters (it is surely a translation table: see adapter_csv.CSVFile.table), and so does a story written in
-    ink; for localization files the number of texts is enough (one-word labels are short)."""
+    ink; for localization files the number of texts is enough (one-word labels are short). The files of a group (see
+    _mark_groups) count together."""
     if c.get("format") == "csv" or c.get("ink"):
         return True
+    strings, chars = c.get("group") or (c["readable_strings"], c["chars"])
+    if c.get("fields"):
+        return strings >= adapter_csv.MIN_TEXTS
+    if c.get("localization") and _in_path(c) and not c["table"]:  # (there in other languages, with the same keys)
+        return True
     if c.get("localization") or c.get("format") == "lines":
-        return c["readable_strings"] >= STRINGS_THRESHOLD
-    return c["chars"] >= CHARS_THRESHOLD and c["readable_strings"] >= STRINGS_THRESHOLD
+        return strings >= STRINGS_THRESHOLD
+    return chars >= CHARS_THRESHOLD and strings >= STRINGS_THRESHOLD
 
 
 def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roots=(), engine=None, log=None):
@@ -241,6 +454,8 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
     log: to write which files with few texts are left out.
     """
     file, excluded = [], []
+    if any(c.get("fields") and not c.get("language") for c in candidates):  # (from the command line)
+        candidates = choose_language(candidates, origin, dest_lang, log)[0]
     for index in web_roots:
         file.append({"path": index, "format": "web-ui"})
     for c in candidates:
@@ -258,15 +473,25 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
             continue
         if c.get("localization"):
             file.append({"path": c["path"], "format": "json", "localization": True,
-                         "include": c["localization_patterns"], "exclude": []})
+                         "include": c["localization_patterns"], "exclude": [],
+                         **({"language": c["language"]} if c.get("language") else {})})
+            continue
+        if c.get("language"):
+            file.append({"path": c["path"], "format": "json", "include": c["include"], "exclude": [],
+                         "language": c["language"]})
             continue
         include, exclude = adapter_webjson.suggest_schemas(c["stats"])
+        if not above_threshold(dict(c, group=None)):
+            names = {p for p in include if not c["stats"][p]["sentences"]
+                     and _REFERENCES.search(adapter_webjson.last_key(p))}
+            include, exclude = [p for p in include if p not in names], exclude + sorted(names)
         file.append({
             "path": c["path"],
             "format": "json",
             "include": include,
             "exclude": exclude,
             **({"names_inside": True} if c.get("names_inside") else {}),
+            **({"keep": c["keep"]} if c.get("keep") else {}),
         })
     if log and excluded:
         log("  %d files with little text not included (fewer than %d texts or %d characters): %s" % (

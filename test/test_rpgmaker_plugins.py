@@ -8,20 +8,24 @@ Usage: python -I test/test_rpgmaker_plugins.py <test_folder_that_does_not_exist>
 - MV: the commands that write on the screen (D_TEXT, GabText), the others left alone;
 - what is written in the code of the plugins: translated only when the game draws it, with the code as it was (the
   real script of the page with a small engine that draws like RPG Maker, if Node.js is there);
+- the names of the database that the plugins look up in their own files, or open a picture with: they stay in the files
+  and are translated on the screen, also in a game translated by version 0.16.0;
 - damaged files are left as they are.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from patchsmith import auto as automatic, checks, project, rpgmaker_plugins as plugins  # noqa: E402
-from test_rpgmaker import (END, OUTCOMES, check, command, compact, data_of, event, fingerprints, map_file,  # noqa: E402
-                           message, mv_game, mz_game, read, records, write)
+from patchsmith import auto as automatic, checks, project, rpgmaker_plugins as plugins, web_names  # noqa: E402
+from test_rpgmaker import (END, OUTCOMES, check, command, compact, data_of, event, fingerprints, item,  # noqa: E402
+                           map_file, message, mv_game, mz_game, read, records, write)
 
 QUESTS = """//=============================================================================
 // QuestLog.js
@@ -391,8 +395,186 @@ def test_code(base):
           '"New Journey":"Hall of Heroes"' in page_script.replace('": "', '":"') and '"Hall of Heroes":' not in
           page_script and '"Gold:"' in page_script and p.last_apply["missing"] == 0
           and any("also the translation of" in x for x in log))
+    p.fix({next(t for t in p.memory if t[0].isalpha() and json.dumps(t) not in page_script): "Max?"})
+    p.apply()
+    check("... and one that is in a translation with a sign after it is translated only when nothing is around it",
+          'ONLY_WHOLE = {"Max": 1};' in read(folder, script).decode("utf-8"))
     automatic.restore(folder, lambda _m: None, outcome={})
     check("Restore originals: every file identical, the script is gone", fingerprints(folder) == fingerprints(original))
+
+
+def on_screen(folder):
+    """The dictionary of the script in the page; empty if there is none."""
+    path = os.path.join(folder, "patchsmith-traduzione.js")
+    script = read(folder, "patchsmith-traduzione.js").decode("utf-8") if os.path.exists(path) else ""
+    found = re.search(r"var DICTIONARY = (\{.*?\});\r?\n", script, re.S)
+    return json.loads(found.group(1)) if found else {}
+
+
+def as_before(action, *functions):
+    """The action without some functions: what a version that did not have them did."""
+    before = [(module, name, getattr(module, name, None)) for module, name in functions]
+    for module, name, _ in before:
+        setattr(module, name, lambda *a, **k: set())
+    try:
+        return action()
+    finally:
+        for module, name, function in before:
+            setattr(module, name, function)
+
+
+CRAFTING = """/*:
+ * @plugindesc Recipes, quests and prices.
+ */
+(function() {
+  var tables = ['Prices.csv', 'Names.csv'], list = read('data/Loot.txt');
+  function byName(name) { return $dataItems.filter(function(i) { return i && i.name === name; })[0]; }
+})();
+"""
+# {name of an item: does something look it up?}
+GOODS = {
+    "Iron Axe": True, "Oak Plank": True, "Copper Ring": True,  # a value, a list with the quantities, a key
+    "Wool": True, "Red Dye": True, "Tin Cup": True,  # a value of one word; JSON inside a string; a file in a folder
+    "Old Coin": True, "Clay Pot": True, "Fish, Dried": True, "Black Tea": True,  # a table, with capitals; a list
+    "Warm Cloak": True,  # the title of a quest that another one asks for
+    "Green Gem": False, "Lamp": False, "Blue Ribbon": False,  # in a sentence, a choice, notes nobody reads
+    "Straw Hat": False, "Paper Fan": False, "Glass Eye": False}  # next to their translation
+CRAFTING_FILES = {
+    "js/plugins/Crafting.js": CRAFTING,
+    "data/Crafting.json": json.dumps({
+        "recipes": [{"result": "Iron Axe", "needs": "Oak Plank:2, Nails x3"}, {"result": 7, "needs": ["Wool"]}],
+        "prices": {"Copper Ring": 30}, "extra": compact({"color": "Red Dye"})}, indent=1),
+    "data/quests/first.json": compact({"gives": "Tin Cup", "story": "Bring the Green Gem to the baker."}),
+    "data/Errands.json": json.dumps([
+        {"title": "A Cold Night", "text": "The keeper of the lighthouse is cold, find him something.",
+         "needs": "Warm Cloak"},
+        {"title": "Warm Cloak", "text": "The tailor has lost his best work, look for it."}], indent=1),
+    "data/Prices.csv": "item,price\nold coin,3\nClay Pot,20\n\"Fish, Dried\",4\n",
+    "data/Loot.txt": "Black Tea: 3\n\n", "data/Todo.txt": "Blue Ribbon\n",
+    "data/Hats.json": compact([{"id": 1, "en": "Straw Hat", "de": "Strohhut"}]),
+    "data/Words_en.json": compact({"fan": "Paper Fan"}), "data/Words_de.json": compact({"fan": "Papierf\u00e4cher"}),
+    "data/Names.csv": "id,english,german\n1,Glass Eye,Glasauge\n2,Door,T\u00fcr\n3,Wall,Wand\n",
+    "data/Scene.json": compact({"Inn": [command(102, ["Lamp", "Nothing"], 1, 0, 2, 0)] + END})}
+
+
+def test_names(base):
+    """The names of the database that a plugin reads from its own files."""
+    folder, original = os.path.join(base, "Crafts"), os.path.join(base, "original", "Crafts")
+    plugin_list = "var $plugins =\n[\n" + compact({"name": "Crafting", "status": True, "parameters": {}}) + "\n];\n"
+    for d in (folder, original):
+        mz_game(d, plugin_list, **CRAFTING_FILES, **{
+            "data/Items.json": records([None] + [item(i, n) for i, n in enumerate(GOODS, 1)]),
+            "data/Weapons.json": records([None, item(1, "Iron Axe")])})  # (nothing else to translate there)
+    before, log = fingerprints(folder), []
+
+    def run():
+        del log[:]
+        # (the table and the files in two languages would make it a game already translated)
+        return automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)
+
+    def names():
+        return [i["name"] for i in data_of(folder, "data/Items.json") if i]
+
+    as_before(run, (plugins, "names_in_files"), (plugins, "names_of_files"))
+    check("names in the plugins' files: as it was, the database no longer had them",
+          "[it] Iron Axe" in names() and data_of(folder, "data/Weapons.json")[1]["name"] == "[it] Iron Axe")
+    for again in ("a game translated by version 0.16.0", "the second time"):
+        path, completed, outcome = run()
+        wrong = [n for n, (name, looked_up) in zip(names(), GOODS.items())
+                 if n != ("" if looked_up else "[it] ") + name]
+        check("names in the plugins' files, %s: those looked up are the original ones, the others translated (%s)" % (
+            again, wrong), completed and outcome["outcome"].code == "OK" and not wrong)
+        check("... and the files where nothing else is translated are the original ones", all(
+            fingerprints(folder)[n] == before[n] for n in CRAFTING_FILES if "Errands" not in n and "first" not in n
+            and "Names" not in n and "Words" not in n and "Scene" not in n) and
+            fingerprints(folder)["data/Weapons.json"] == before["data/Weapons.json"])
+    errands = data_of(folder, "data/Errands.json")
+    check("the plugin's own texts: translated, except the title that is the name of an item (%s)" % errands[1]["title"],
+          [e["title"] for e in errands] == ["[it] A Cold Night", "Warm Cloak"] and errands[0]["needs"] == "Warm Cloak"
+          and all(e["text"].startswith("[it] ") for e in errands))
+    shown, kept = on_screen(folder), [n for n, looked_up in GOODS.items() if looked_up]
+    check("names left in the files: in the script of the page, and in the log",
+          all(shown.get(n) == "[it] " + n for n in kept)
+          and any("Names that the game's plugins or scripts may look up: %d (" % len(kept) in x for x in log))
+    check("Check: nothing wrong", not checks.check(path, apply=False, log=lambda _m: None))
+    automatic.restore(folder, lambda _m: None, outcome={})
+    check("names in the plugins' files: Restore originals identical", fingerprints(folder) == fingerprints(original))
+
+
+BUST = """/*:
+ * @plugindesc Shows a picture next to who speaks.
+ */
+(() => {
+  const start = Window_Message.prototype.startMessage;
+  Window_Message.prototype.startMessage = function() {
+    start.call(this);
+    this._bust.bitmap = ImageManager.loadPicture($gameMessage.speakerName());
+  };
+})();
+"""
+
+
+def test_pictures(base):
+    """The names a plugin builds the name of a picture or of a sound with."""
+    fields = {"items": {"Cellar Rat", "Rat", "Old Boot"}, "types": {"Sword", "Bow", "Axe"}, "few": {"Fire", "Ice"},
+              "other": {"\u53e4\u3044\u9375", "Hero's Shield", "Who is there?", "Forest Wolf"}}
+
+    def found(*files, single=True, **options):
+        return web_names.of_files(fields, [(f, single) for f in files], **options)
+    check("names and files: capitals, spaces and signs do not count",
+          found("cellar_rat", "HerosShield", "FIRE", "\u53e4\u3044\u9375", "who_is_there") == {
+              "Cellar Rat", "Hero's Shield", "Fire", "\u53e4\u3044\u9375"})
+    check("names and files: something before or after counts for two words, or for three names of the same field",
+          found("card_Cellar Rat", "forest-wolf-2", "card_fire", "ice_big", "mycellarrat") == {
+              "Cellar Rat", "Forest Wolf"}
+          and found("icon_sword", "icon_bow", "icon_axe", "icon_fire") == {"Sword", "Bow", "Axe"})
+    check("names and files: a file that the data name with its id or its own name is not opened with the name",
+          found("forest_wolf", "Old Boot", "cellar_rat", "Fire", written={
+              "forest_wolf", "img/Old Boot.png", "Fire"}) == {"Cellar Rat", "Fire"})
+    check("names and files: when the page cannot translate them, only what leaves no doubt",
+          found("Fire", "Cellar Rat", "card_forest_wolf", strict=True) == {"Cellar Rat"}
+          and found("Sword", "Bow", "Axe", strict=True) == {"Sword", "Bow", "Axe"}
+          and found("Fire", "Cellar Rat", single=False) == {"Cellar Rat"})
+
+    start, finder = time.monotonic(), web_names.Finder({"Iron Axe", "Wool"})
+    finder.table(("Wool" + " " * 290 + "grey\n") * 9000 + "Iron   Axe\nIron Axe   x  3\nWool   30\n")
+    check("names and amounts: a table in columns takes no time", time.monotonic() - start < 5
+          and finder.found == {"Iron Axe", "Wool"})
+    names = {"Cellar Rat": True, "Oil Lamp": True, "Torch": True, "Fire Sword": False, "Key": False, "Bat": False,
+             "Cave Bat": False, "Rope": False}
+    files = {"img/pictures/Village Elder.png_": b"1", "img/pictures/card_Cellar Rat.rpgmvp": b"2",
+             "img/busts/torch.webp": b"3", "audio/se/Oil Lamp.ogg_": b"4",
+             # of the engine, or opened by a field of the data
+             "img/system/Rope.png": b"5", "audio/se/Key.ogg": b"6", "img/enemies/Bat.png": b"7",
+             "img/enemies/Cave Bat.png": b"8", "img/tilesets/Fire Sword.png": b"9", "img/faces/People1.png": b"0"}
+    for name, code, page, expected in (
+            ("a plugin that opens them", BUST, True, True),
+            ("no plugin that opens files", "// SpeakerBust", True, False),
+            ("without the page", BUST, False, True)):
+        folder = os.path.join(base, name.replace(" ", "_"))
+        plugin_list = "var $plugins =\n[\n%s\n];\n" % compact({
+            "name": "SpeakerBust", "status": True, "parameters": {}})
+        mz_game(folder, plugin_list, **{"js/plugins/SpeakerBust.js": code, **files, "data/Items.json": records(
+            [None] + [item(i, n) for i, n in enumerate(names, 1)]), "data/Enemies.json": records([None, dict(
+                item(1, "Cave Bat"), battlerName="Cave Bat")]), **({} if page else {"index.html": None})})
+        before, log = fingerprints(folder), []
+        if page:
+            as_before(lambda: automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append),
+                      (plugins, "names_in_files"), (plugins, "names_of_files"))
+        path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)
+        stay = {n for n, used in names.items() if expected and used and (page or n == "Oil Lamp")}
+        found_names = [i["name"] for i in data_of(folder, "data/Items.json") if i]
+        check("names and pictures, %s: %s" % (name, found_names), completed and found_names == [
+            n if n in stay else "[it] " + n for n in names])
+        speaker = [c["parameters"][4] for c in data_of(folder, "data/Map001.json")["events"][1]["pages"][0]["list"]
+                   if c["code"] == 101][0]
+        check("names and pictures, %s: who speaks (%s)" % (name, speaker), speaker == (
+            "Village Elder" if expected else "[it] Village Elder"))
+        shown = on_screen(folder)
+        check("names and pictures, %s: translated on the screen" % name, not page or all(
+            (shown.get(n) == "[it] " + n) == expected for n in stay | {"Village Elder"}))
+        automatic.restore(folder, lambda _m: None, outcome={})
+        check("names and pictures, %s: Restore originals identical" % name, fingerprints(folder) == before)
 
 
 def test_damaged(base):
@@ -400,7 +582,8 @@ def test_damaged(base):
     for name, plugin_list, others in (
             ("cut", broken, {}), ("not a list", "var $plugins = 3;\n", {}),
             ("odd entries", "var $plugins =\n[null,3,{\"name\":5},{\"status\":true,\"parameters\":[]}];\n", {}),
-            ("own files", None, {"data/Book.json": b"\xff\xfe{", "data/Other.json": "[[[1", "data/Null.json": "null"})):
+            ("own files", None, {"data/Book.json": b"\xff\xfe{", "data/Other.json": "[[[1", "data/Null.json": "null"}),
+            ("too deep", None, {"data/Deep.json": '{"a": ' + "[" * 3000 + "]" * 3000 + "}"})):
         folder = os.path.join(base, name)
         game(folder, plugin_list, **others)
         before = fingerprints(folder)
@@ -422,6 +605,8 @@ def main(base):
     test_mz(base)
     test_mv(base)
     test_code(os.path.join(base, "code"))
+    test_names(os.path.join(base, "names"))
+    test_pictures(os.path.join(base, "pictures"))
     test_damaged(os.path.join(base, "damaged"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

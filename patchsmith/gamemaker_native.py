@@ -30,7 +30,7 @@ import struct
 
 from . import interruption, x86
 from .gamemaker import GameMakerError, executables, names_of_game, pieces
-from .gamemaker_code import CHANGED, Analysis, CodeTexts, Entry, UnknownCode, names_in
+from .gamemaker_code import CHANGED, Analysis, CodeTexts, Entry, UnknownCode, names_in, placed_in_rooms
 
 SECTION = b".psmith\0"
 _NAME = re.compile(rb"@{0,2}[A-Za-z_][\w@$]{0,250}\0")
@@ -2058,7 +2058,7 @@ class NativeTexts(CodeTexts):
         for i in analysis.literals:
             if i not in self.uses:
                 analysis.where[i].add("code not reached")
-        self._choose(code, analysis, names_in(data))
+        self._choose(code, analysis, names_in(data), placed_in_rooms(data))
 
     def serialize(self, replacements):
         """The program with the translations {address of the text: text}, checked. UnknownCode if there is no room for

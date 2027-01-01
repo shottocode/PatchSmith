@@ -17,9 +17,9 @@ from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, ga
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapter_renpy, adapter_rgss,
                adapter_rpgmaker, adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live,
                adapter_webjson, adapter_webui, archive, configurator, godot3, godot_texts, shared_file, interruption,
-               names, shared_translation, trial)
+               json_languages, names, shared_translation, trial, web_languages)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import gamemaker_native, main_character, rpgmaker_plugins, same_names, speakers
+from . import gamemaker_native, main_character, rpgmaker_plugins, same_names, speakers, typed_words
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
@@ -83,10 +83,14 @@ LEFT_IN_EXTERNAL = ("The texts that a plugin of the game keeps in files of its o
                     "language.")
 LEFT_IN_SCENARIO = ("Only the texts outside the scenario files (.ks) are translated: the story stays in the original "
                     "language.")
+LEFT_IN_SMALL = ("Some small files of the game have too few texts to tell what they are for: they stay in the original "
+                 "language.")
 LEFT_IN = {"code": LEFT_IN_CODE, "files": LEFT_IN_FILES, ".ks": LEFT_IN_SCENARIO, "plain": LEFT_IN_PLAIN,
            "ignored": LEFT_IN_IGNORED, "large": LEFT_IN_LARGE, "letters": LEFT_IN_LETTERS, "drawn": LEFT_IN_DRAWN,
            "unity": LEFT_IN_UNITY, "other_files": LEFT_IN_OTHER_FILES, "data.win": LEFT_IN_DATA,
-           "external": LEFT_IN_EXTERNAL, "program": LEFT_IN_PROGRAM}
+           "external": LEFT_IN_EXTERNAL, "program": LEFT_IN_PROGRAM, "small": LEFT_IN_SMALL}
+# a game with a password or a riddle (see typed_words): without saying the word
+NOTE_TYPED = "At some point the game can ask you to type a word: write it in the game's original language, %s."
 REASON_WEB_LIVE = ("The game text is encrypted: PatchSmith translates it for you while you're playing, directly within "
                    "the game page, without needing to open the encrypted file. The first time a phrase appears, it "
                    "is in the original language for a moment, then translated; after that, it is always translated.")
@@ -1002,6 +1006,7 @@ def _prepare_renpy(folder, existing, origin, dest_lang, outcome, log, backend="g
     profile["do_not_translate"] = list(dict.fromkeys((profile.get("do_not_translate") or []) + [
         t for t in sorted(found.titles) if t not in (profile.get("found_names") or [])]))
     profile["found_names"] = list(dict.fromkeys((profile.get("found_names") or []) + sorted(found.titles)))
+    typed_words.note(profile, found.typed)
     scan.save_json(path, profile)
     log("== 2/3 Ren'Py: the translation will be added as new files (keeping the original game files intact)")
     log("  Texts of the game: %d, of Ren'Py's own menus: %d" % (found.own, len(found.entries) - found.own))
@@ -1032,6 +1037,8 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         return False
     test = backend == "fake"
     project = Project(profile_path, log, test=test)
+    project.set_typed(found.typed)
+    project.origin = src_lang
     failed = 0
     if network:
         translator = _translator(backend, log)
@@ -1086,6 +1093,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     missing = _reason_renpy_missing(game, found)
     for r in missing:
         log("  ! " + r)
+    _log_typed(project, log)
     if 0 < found.built < MANY_BUILT:
         log("  Texts that the game's code puts together while playing, which stay in the original language: %d"
             % found.built)
@@ -1323,6 +1331,7 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
         if not existing:  # (until the answer nothing changes: the translations of another copy can still be reused)
             os.remove(path)
         return asked
+    _note_unread_files(path, log)
     log("== 2/3 GameMaker: I translate the original language text files (automatic backup of the originals)")
     return path, outcome
 
@@ -1419,7 +1428,7 @@ def _add_gamemaker_code(profile_path, log, outcome, consent=False):
             log("  The game's text files have %d texts: also translating the %d in its code (%s)" % (
                 len(known), len(beside), os.path.basename(program or data)))
             profile["file"].append(_code_entry(folder, data, texts, program))
-            if texts.uncertain():
+            if texts.some_stay():
                 profile["texts_left_in"] = "code"
     except gamemaker_code.UnknownCode as e:
         log(DETAIL + "  Code not read: %s" % e)
@@ -1429,6 +1438,31 @@ def _add_gamemaker_code(profile_path, log, outcome, consent=False):
         log(DETAIL + "  %s" % e)
     scan.save_json(profile_path, profile)
     return None
+
+
+def _unread_files(folder, data, known, origin, log):
+    """True if a part of the texts of a GameMaker game is in files that PatchSmith does not translate (see
+    adapter_gamemaker.unread_files): their names go in the log."""
+    try:
+        unread = adapter_gamemaker.unread_files(folder, untranslated(data), known, origin) if data else []
+    except (OSError, gamemaker.GameMakerError) as e:
+        log(DETAIL + "  %s" % e)
+        return False
+    if unread:
+        log("  ! The game also has texts in files that stay in the original language: %s" % (
+            ", ".join(unread[:3]) + (", ..." if len(unread) > 3 else "")))
+    return bool(unread)
+
+
+def _note_unread_files(profile_path, log):
+    """The same, for a game whose text files are translated: what stays goes into the game profile."""
+    profile = _read_profile(profile_path)
+    folder = profile["game_folder"]
+    if _unread_files(folder, adapter_gamemaker.data_file(folder), {v["path"] for v in profile["file"]},
+                     profile.get("file_language") or profile.get("source_language"), log) \
+            and profile.get("texts_left_in") in (None, "code"):  # (the others already say that many texts stay)
+        profile["texts_left_in"] = "files"
+        scan.save_json(profile_path, profile)
 
 
 def _read_program(program, data, log):
@@ -1498,8 +1532,9 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
     profile.update({"game_folder": os.path.abspath(folder).replace(os.sep, "/"), "engine": "gamemaker",
                     "source_language": origin, "target_language": dest_lang, "backend": backend,
                     "file": [_code_entry(folder, data, texts, program)]})
-    if other_files or uncertain:
-        profile["texts_left_in"] = "other_files" if other_files else "code"
+    unread = _unread_files(folder, data, (), origin if origin != language.AUTO else texts.source, log)
+    if other_files or unread or texts.some_stay():
+        profile["texts_left_in"] = "other_files" if other_files or unread else "code"
     path = existing or os.path.join(profiles_folder(), profile["name"] + ".json")
     scan.save_json(path, profile)
     return path, outcome
@@ -1621,15 +1656,17 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
         entries.append(page)
     _put_back_previous(profile, folder, entries, log)
     log("  Files with texts to translate: %d" % len(entries))
-    if page and analysis.kept:
+    # (not the names of one character: the game also draws the sentences like that, one at a time)
+    on_screen = [t for t in analysis.kept if page and len(t) > 1]
+    original = [t for t in analysis.kept if t not in on_screen]
+    if on_screen:
         log("  Names that the game's plugins or scripts may look up: %d (e.g. %s). They stay as they are in the files, "
-            "and are translated when they appear on the screen" % (len(analysis.kept), ", ".join(analysis.kept[:5])))
-    elif len(analysis.kept) == 1:
-        log("  One name stays in the original because the game's plugins or scripts may look it up: %s"
-            % analysis.kept[0])
-    elif analysis.kept:
+            "and are translated when they appear on the screen" % (len(on_screen), ", ".join(on_screen[:5])))
+    if len(original) == 1:
+        log("  One name stays in the original because the game's plugins or scripts may look it up: %s" % original[0])
+    elif original:
         log("  %d names stay in the original because the game's plugins or scripts may look them up (e.g. %s)" % (
-            len(analysis.kept), ", ".join(analysis.kept[:5])))
+            len(original), ", ".join(original[:5])))
     if analysis.plugins:
         log("  Texts that the game's plugins show to the player: %d (the plugins' other values stay as they are: they "
             "may be names of files or settings)" % analysis.plugins)
@@ -1646,6 +1683,7 @@ def _prepare_rpgmaker(folder, existing, origin, dest_lang, outcome, log, backend
     profile.update({"game_folder": os.path.abspath(folder).replace(os.sep, "/"), "engine": "rpgmaker",
                     "source_language": origin, "target_language": dest_lang, "backend": backend, "file": entries,
                     "rpgmaker": settings})
+    typed_words.note(profile, analysis.typed)
     for key in ("game_engine", "texts_left_in"):  # (of the generic search)
         profile.pop(key, None)
     external = adapter_rpgmaker.external_texts(root, [os.path.join(base, *r.split("/")) for r in tables]) \
@@ -1715,18 +1753,18 @@ def _prepare_tyrano(folder, existing, origin, dest_lang, outcome, log, backend, 
             len(analysis.unreadable), ", ".join(analysis.unreadable[:3])))
     prefix = os.path.relpath(root, base).replace(os.sep, "/")
     entries = [{"path": p if prefix == "." else prefix + "/" + p, "format": "tyrano"} for p, _ in analysis.files]
-    page = _page_entry(root, base, analysis.settings["kept"] + analysis.in_code, analysis.settings["names"])
+    page = _page_entry(root, base, analysis.settings["kept"] + analysis.on_page, analysis.settings["names"])
     if page:
         entries.append(page)
     log("  Files with texts to translate: %d" % len(entries))
     if analysis.settings["kept"]:
         log("  Names that stay in the original because the game's scripts look them up: %s" % ", ".join(
             analysis.settings["kept"][:5]))
-    if analysis.in_code and page:
+    if analysis.on_page and page:
         log("  Texts written in the game's code: %d. They are translated when they appear on the screen"
-            % len(analysis.in_code))
-    elif analysis.in_code:
-        log("  Sentences written in the game's scripts, which stay in the original: %d" % len(analysis.in_code))
+            % len(analysis.on_page))
+    elif analysis.on_page:
+        log("  Sentences written in the game's scripts, which stay in the original: %d" % len(analysis.on_page))
     if analysis.cuts:
         log("  The game's settings make it break the lines at any letter: some words may be cut in two")
     for name, letters in adapter_tyrano.lacking(root, typical_letters(dest_lang)).items():
@@ -1740,7 +1778,8 @@ def _prepare_tyrano(folder, existing, origin, dest_lang, outcome, log, backend, 
                     "tyrano": analysis.settings})
     for key in ("game_engine", "texts_left_in"):  # (of the generic search)
         profile.pop(key, None)
-    if analysis.unreadable or analysis.in_code:
+    # (not for the other texts of the page: they are shown whole, or they are of a plugin and may never appear)
+    if analysis.unreadable or analysis.in_code or analysis.on_page and not page:
         profile["texts_left_in"] = "files" if analysis.unreadable else "code"
     path = existing or os.path.join(profiles_folder(), name + ".json")
     scan.save_json(path, profile)
@@ -1875,39 +1914,84 @@ def _put_back_excluded(folder, rel_paths, log):
             log("  %s had been translated before but must not be translated: original put back" % rel)
 
 
-def _texts_language(folder, rel):
-    """Language recognized from the texts of a JSON or key=text file (from the original), or None."""
+def _put_back_languages(existing, folder, rel_paths, backend, log):
+    """Puts back the files with all the languages (see json_languages) that an older version translated in every
+    language: the official translation is in them."""
+    profile = _read_profile(existing) if existing and not trial.running() else {}
+    wrong = [f["path"] for f in profile.get("file", []) if f["path"] in rel_paths and not f.get("language")]
+    if not wrong:
+        return
+    profile["file"] = [f for f in profile["file"] if f["path"] not in wrong]
+    scan.save_json(existing, profile)
+    if not archive.containers({"file": [{"path": p} for p in wrong]}):
+        _put_back_excluded(folder, wrong, log)
+    elif archive.containers(profile):  # (the archive is written again without them)
+        Project(existing, log, test=(backend == "fake")).apply()
+    else:
+        _put_back_excluded(folder, [archive.split(wrong[0])[0]], log)
+
+
+def _texts_by_place(folder, rel):
+    """{position: text} of a JSON or key=text file (from the original)."""
     path = os.path.join(folder, *rel.split("/"))
     try:
         if rel.lower().endswith(scan.PAIRS_FORMATS):
-            found = [t for _, t in adapter_gamemaker.read_original(path, adapter_lines.read_file).texts()]
-        else:
-            found = [v for _, _, v in adapter_webjson.leaves(
-                adapter_gamemaker.read_original(path, adapter_gamemaker._read_json))]
+            return dict(adapter_gamemaker.read_original(path, adapter_lines.read_file).texts())
+        return {p: v for p, _, v in adapter_webjson.leaves(
+            adapter_gamemaker.read_original(path, adapter_gamemaker._read_json))}
     except (OSError, ValueError):
-        return None
-    texts = [v for v in found if is_readable_text(v)][:3000]
-    return language.detect(texts)[0] if texts else None
+        return {}
+
+
+def _is_translation(folder, rel, originals, keep_lang):
+    """True if the texts of a file are not in the original language. originals: the same file in that language, for the
+    short ones ("Nouvelle partie", "Options"), whose few words do not tell the language: most of them are different."""
+    texts = _texts_by_place(folder, rel)
+    readable = [v for v in texts.values() if is_readable_text(v)][:3000]
+    if not readable:
+        return False
+    detected, reason = language.detect(readable)
+    if not language.same_language(detected, keep_lang):
+        return True
+    if reason.startswith("common") or len(readable) >= scan.STRINGS_THRESHOLD:
+        return False
+    for original in originals:
+        theirs = _texts_by_place(folder, original)
+        pairs = [(v, theirs[p]) for p, v in texts.items() if p in theirs and is_readable_text(v)]
+        if pairs and 2 * sum(a != b for a, b in pairs) > len(pairs):
+            return True
+    return False
 
 
 def _original_language_only(candidates, folder, origin, dest_lang, log):
     """Among identical files in several languages (same family: local/{L}.json, lang/{L}/ui.json) keeps only those of
     the original language: the others are the game's official translations and must not be translated.
+    The same for the texts of a file with all the languages (see scan.choose_language).
     Returns (candidates to keep, removed paths, files in the target language)."""
+    before = {c["path"] for c in candidates}
+    candidates, present = scan.choose_language(candidates, origin, dest_lang, log)
+    for c in candidates:  # (as for the CSV tables: see _prepare)
+        if c.get("fields"):
+            c["languages"] = [present] if present else []
     families = {}
     for c in candidates:
         code, family = scan.language_of(c)
         if code:
             families.setdefault(family, []).append((c, code))
     base = (origin or "auto").split("-")[0].lower()
-    remove, target_files = set(), []
+    remove, in_target = before - {c["path"] for c in candidates}, {}
     for fam, items in sorted(families.items()):
         languages = {code.split("-")[0] for _, code in items}
         if len(languages) < 2:
             continue
-        target_files += [c["path"] for c, code in items if dest_lang and language.same_language(code, dest_lang)]
+        theirs = [c for c, code in items if dest_lang and language.same_language(code, dest_lang)]
         keep_lang = "en" if base == "auto" else base
         kept_items = [c for c, code in items if code.split("-")[0] == keep_lang]
+        # (the files of a folder for each language count together: locales/{L}/menu.json, locales/{L}/story.json)
+        group = in_target.setdefault(fam.split("{L}")[0], ([], [], []))
+        group[0].extend(c["path"] for c in theirs)
+        for files, amounts in zip((theirs, kept_items or [c for c, _ in items]), group[1:]):
+            amounts.append(max((c["readable_strings"] for c in files), default=0))
         if not kept_items:
             continue
         if base == "auto":  # an English much smaller than the other files is not necessarily the original language
@@ -1918,14 +2002,15 @@ def _original_language_only(candidates, folder, origin, dest_lang, log):
         for c, code in items:
             if code.split("-")[0] == keep_lang:
                 continue
-            detected = _texts_language(folder, c["path"])
-            if detected is None or language.same_language(detected, keep_lang):
+            if not _is_translation(folder, c["path"], [x["path"] for x in kept_items], keep_lang):
                 continue  # the texts are not in another language: it is not a translation, it stays
             dropped.append(c["path"])
         if dropped:
             remove.update(dropped)
             log("  Files per language (%s): I only translate the ones in %s; the other %d are the game's official "
                 "translations" % (fam, language.label(keep_lang), len(dropped)))
+    target_files = [path for paths, theirs, original in in_target.values()  # (not a translation just begun)
+                    if sum(theirs) >= json_languages.FULL * sum(original) for path in paths]
     return [c for c in candidates if c["path"] not in remove], remove, target_files
 
 
@@ -2252,9 +2337,28 @@ def _merge(old, new, log):
     keys = {f["path"]: f["include"] for f in new["file"] if f.get("localization") and "include" in f}
     # (0.7.1 translated a story as any other data, and the data that name their own objects as a language file)
     others = {f["path"]: f for f in new["file"] if f.get("ink") or f.get("names_inside")}
+    # (before 0.17.0 a file with all the languages was translated in every one of them, and a language file with a list
+    # inside as any other data)
+    recognized = {f["path"]: f for f in new["file"] if f.get("format") == "json" and (
+        f.get("language") or f.get("localization"))}
+    # (nor did it know the fields with the game's formulas)
+    formulas = {f["path"]: {p for p in f.get("exclude", ()) if not adapter_webjson.technical_key(p)}
+                for f in new["file"] if f.get("format", "json") == "json" and not f.get("localization")}
+    names = {f["path"]: f["keep"] for f in new["file"] if f.get("keep")}
     kept_items = []
     for f in old["file"]:
         f = others[f["path"]] if f["path"] in others and (f.get("localization") or not f.get("names_inside")) else f
+        now = recognized.get(f["path"])
+        if now and (now.get("language") != f.get("language") or not f.get("localization") and now.get("localization")):
+            by_hand = {p for p in f.get("exclude", ()) if f.get("localization") or not adapter_webjson.technical_key(p)}
+            f = dict(now, include=[p for p in now["include"] if p not in by_hand],
+                     exclude=[p for p in now["include"] if p in by_hand])
+        wrong = formulas.get(f["path"], set()) & set(f.get("include", ()))
+        if wrong:
+            f = dict(f, include=[p for p in f["include"] if p not in wrong],
+                     exclude=f.get("exclude", []) + sorted(wrong))
+        if f["path"] in names:
+            f = dict(f, keep=names[f["path"]])
         if archive.exists(folder, f["path"]):
             kept_items.append(f)
             if f.get("localization") and "include" in f:  # (not those moved to "exclude" by hand)
@@ -2457,24 +2561,37 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     target_languages = {adapter_gamemaker.path_language(p) for p in target_files} - {None}
     # CSV tables with the target language column filled: official translation
     for c in candidates if dest_lang else ():
-        full = [x for x in c.get("languages", ()) if c.get("format") == "csv" and x != c.get("language")
-                and language.same_language(x, dest_lang)]
+        full = [x for x in c.get("languages", ()) if (c.get("format") == "csv" or c.get("fields"))
+                and x != c.get("language") and language.same_language(x, dest_lang)]
         if full:
             target_files.append(c["path"])
             target_languages.update(full)
+    # (the pages of a packed game are those inside the archive; those of another archive are not the game's)
+    pages = [p for p in outcome["web_roots"]
+             if (p.startswith(outcome["packed"] + "!/") if packed_in else "!/" not in p)]
+    if web and dest_lang and not translate_anyway and not target_files:  # the texts may be in the code
+        where = packed_in.folder if packed_in else folder
+        menu = web_languages.in_menu(where, [os.path.dirname(p) for p in pages], dest_lang)
+        if menu and menu[2]:
+            target_files.append(menu[1])
+            target_languages.add(menu[0])
+        elif menu:
+            log("  ! The game's language menu has %s, but I can't tell whether its texts are there: look for it in the "
+                "game's options before using this translation." % language.known_label(menu[0]))
     if target_files and not translate_anyway:
         log("The game already has a translation in %s (%s): choose it in the game's language menu."
             % (language.known_label(language.best(target_languages, dest_lang) or dest_lang),
                ", ".join(sorted(target_files)[:2])))
+        _put_back_languages(existing, folder, [c["path"] for c in candidates if c.get("fields")], backend, log)
+        if installed_translation(folder):
+            log("  PatchSmith's automatic translation is still installed: if the game shows it instead of the official "
+                "language, press 'Restore originals' and then 'Analyze and translate' again.")
         return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, target_languages),
                             engine="web" if web else None,
                             actions=["choose_language", "translate_anyway"])
     scan.print_summary(candidates, others, lambda m: log(DETAIL + "  " + m))
     name = os.path.splitext(os.path.basename(existing))[0] if existing else name_for_folder(folder)
     # the detected engine stays in the game profile: in GameMaker and XNA the translations adapt to the font characters
-    # (the pages of a packed game are those inside the archive; those of another archive are not the game's)
-    pages = [p for p in outcome["web_roots"]
-             if (p.startswith(outcome["packed"] + "!/") if packed_in else "!/" not in p)]
     new = scan.create_profile(name, folder, candidates, origin, dest_lang, backend, pages if web else (),
                               engine=outcome.get("main_engine"), log=log)
 
@@ -2547,6 +2664,8 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
         left_in = web_names.left_in(profile, place) or ("code" if unseen else None)
         if left_in and not out_of_reach:
             profile["texts_left_in"] = left_in
+    if scan.many_left_out(candidates):
+        profile.setdefault("texts_left_in", "small")
     scan.save_json(path, profile)
     if gamemaker_engine(outcome):
         asked = _add_gamemaker_code(path, log, outcome, consent)
@@ -2554,6 +2673,7 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
             if not existing:  # (as in _prepare_gamemaker)
                 os.remove(path)
             return asked
+        _note_unread_files(path, log)
         profile = _read_profile(path)
         now = {f["path"] for f in profile["file"]}
         _put_back_excluded(folder, [p for p in before if p not in now], log)
@@ -2814,8 +2934,13 @@ def _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regen
     else:
         log("Done. Start the game to see the translation." if completed else
             "Partly done: some texts were left untranslated (see above).")
+    _log_typed(p, log)
     if profile.get("engine") == "gamemaker":
         _after_writing(p.profile, log, outcome, set_=backend != "fake")
+    else:
+        for code in sorted({f["language"] for f in p.profile["file"] if f.get("language")}):
+            log("In the game, keep the %s language selected: its texts are now translated."
+                % language.known_label(code))
     if profile.get("engine") == "unity-localization":
         source = profile.get("source_language") if profile.get("source_language") not in (None, language.AUTO) else "en"
         log("In the game, keep the %s language selected: its texts are now translated."
@@ -3180,6 +3305,7 @@ def reapply(folder, log=print, test=False, outcome=None):
         return bool(xna_full(path, log, network=False, backend="fake" if test else "google", outcome=outcome))
     project = Project(path, log, test=test)
     done = project.apply()
+    _log_typed(project, log)
     if profile.get("engine") == "gamemaker":
         _after_writing(project.profile, log, outcome if outcome is not None else {}, set_=not test)
     _apply_outcome(outcome, project, profile.get("engine") or ("web" if any(
@@ -3651,7 +3777,22 @@ def _extra_attempts(project):
         extra["font_adapted"] = project._font_adapted
     if getattr(project, "received", None):
         extra["received"] = project.received
+    if _typed_note(project):
+        extra["typed"] = _typed_note(project)
     return extra
+
+
+def _typed_note(project):
+    """What the player has to know of a game that asks to type a word (see typed_words), or ""."""
+    known = getattr(project, "profile", {}).get("typed_words")
+    return NOTE_TYPED % language.label(project.origin or project.source_language()) if known else ""
+
+
+def _log_typed(project, log):
+    if _typed_note(project):
+        log("  " + _typed_note(project))
+        log(DETAIL + "  Words to type: %s; texts that say them: %d" % (
+            ", ".join(project.profile["typed_words"]["words"]), len(project.profile["typed_words"]["kept"])))
 
 
 def _after_attempts(outcome, log):

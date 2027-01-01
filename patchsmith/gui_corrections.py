@@ -294,7 +294,7 @@ class Window:
         return _in_cell(x.text), _in_cell(translated), limit, problem
 
     def _warnings(self, x):
-        return corrections.warnings(x.text, self.translation_of(x), self.items.protected)
+        return corrections.warnings(x.text, self.translation_of(x), self.items.protected_in(x.text))
 
     def selected_lines(self):
         return [self.items.entries[int(i)] for i in self.tree.selection()]
@@ -494,7 +494,7 @@ class Window:
                          % _in_cell(blanks[0])[:80])
             self._go_to(blanks[0])
             return None
-        doubts = [(t, corrections.warnings(t, v, self.items.protected)) for t, v in self.changes.items()]
+        doubts = [(t, corrections.warnings(t, v, self.items.protected_in(t))) for t, v in self.changes.items()]
         doubts = [(t, a) for t, a in doubts if a]
         if doubts:
             lines = "\n".join("- \"%s\": %s" % (_in_cell(t)[:50], "; ".join(a)) for t, a in doubts[:5])

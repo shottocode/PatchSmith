@@ -15,7 +15,7 @@ The dictionary also has the texts of the stories written in ink that are inside 
 those of a Construct game: its data.json (names the game looks up, never changed) and its events (scripts/c3runtime.js).
 """
 import collections
-import html as html_lib
+import itertools
 import json
 import os
 import re
@@ -160,91 +160,92 @@ def _hidden_context(history, brackets, code, end):
     return bool(brackets) and brackets[-1] == "hidden" and recent[2] in (("punct", "("), ("punct", ","))
 
 
-def js_literals(code, context=False, functions=_UI_FUNCTIONS):
-    """String literals of a JavaScript source (minified too).
+def tokens(code):
+    """(kind, start, end) of every token of a JavaScript source (minified too); kind: "string" ('..' or ".."),
+    "template" (`..`), "regex", "word", "number" or "punct" (one character, or ++ and --). Comments are left out.
 
-    Small token reader: it tells apart strings '..' ".." `..`, comments and regular expressions,
-    so quotes inside a regex or a comment do not confuse the extraction.
-    A "/" is a regex only where an expression can start (after operators, '(', ',', words
-    like return/typeof, the ')' of if/while/for), otherwise it is a division.
-    context=True: pairs (string, interface), with interface True if the string is certainly a shown text
-    (see _ui_context), None if it certainly is not (see _hidden_context). functions: those that show their strings.
+    Small token reader: quotes inside a regex or a comment do not confuse it. A "/" is a regex only where an expression
+    can start (after operators, '(', ',', words like return/typeof, the ')' of if/while/for), otherwise it is a division.
     """
     i, n = 0, len(code)
     regex_allowed = True  # True if an expression can start at this point
     last = ""  # last significant character
     word_before = None  # last word read, if it is the last token
-    brackets = []  # for each '(': "condition" (if/while...), "ui" (_UI_FUNCTIONS), "hidden" (_HIDDEN_WORDS) or None
-    history = collections.deque(maxlen=3)  # the last three tokens: (type, value)
+    conditions = []  # for each '(': True if it is the one of if/while/for
     while i < n:
         c = code[i]
         if c.isspace():
             i += 1
-        elif c in "\"'":
-            j = _string_end(code, i)
-            s = code[i + 1:j - 1]
-            yield (s, _ui_context(history, brackets) or (
-                None if _hidden_context(history, brackets, code, j) else False)) if context else s
-            history.append(("string", s))
-            i, regex_allowed, last, word_before = j, False, c, None
+            continue
+        if c in "\"'":
+            kind, j, regex_allowed = "string", _string_end(code, i), False
         elif c == "`":
-            j, pieces = _read_template(code, i)
+            kind, j, regex_allowed = "template", _read_template(code, i)[0], False
+        elif c == "/":
+            after = code[i + 1] if i + 1 < n else ""
+            if after in ("/", "*"):  # a comment
+                j = code.find("\n" if after == "/" else "*/", i + (after == "*") * 2)
+                i = n if j < 0 else j + (after == "*") * 2
+                continue
+            j = _regex_end(code, i) if regex_allowed else None
+            kind, regex_allowed = ("regex", False) if j else ("punct", True)
+            j = j or i + 1
+        elif c.isalpha() or c in "_$" or ord(c) > 127:
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] in "_$" or ord(code[j]) > 127):
+                j += 1
+            kind, regex_allowed = "word", code[i:j] in _WORDS_BEFORE_REGEX and last != "."
+        elif c.isdigit():
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] in "._"):
+                j += 1
+            kind, regex_allowed = "number", False
+        elif c in "+-" and i + 1 < n and code[i + 1] == c:
+            kind, j = "punct", i + 2  # ++/--: after a value (postfix) a division follows, otherwise nothing changes
+        else:
+            kind, j, regex_allowed = "punct", i + 1, True  # operators, '.', ',', ';', ':', '{', '}', ...
+            if c == "(":
+                conditions.append(last == "a" and word_before in _CONDITION_WORDS)
+            elif c == ")":
+                regex_allowed = conditions.pop() if conditions else False
+            elif c == "]":
+                regex_allowed = False
+        yield kind, i, j
+        last = {"word": "a", "number": "0"}.get(kind, c)
+        word_before = code[i:j] if kind == "word" else None
+        i = j
+
+
+def _bracket(word, functions=_UI_FUNCTIONS):
+    """What the '(' after this word opens: "ui" for the functions that show their strings, "hidden" for those whose
+    strings nobody sees, or None."""
+    return "ui" if word in functions else "hidden" if word in _HIDDEN_WORDS else None
+
+
+def js_literals(code, context=False, functions=_UI_FUNCTIONS):
+    """String literals of a JavaScript source, one by one (see web_texts for the texts put together from them).
+
+    context=True: pairs (string, interface), with interface True if the string is certainly a shown text
+    (see _ui_context), None if it certainly is not (see _hidden_context). functions: those that show their strings.
+    """
+    brackets = []  # for each '(': see _bracket
+    history = collections.deque(maxlen=3)  # the last three tokens: (type, value)
+    for kind, i, j in tokens(code):
+        value = code[i:j] if kind in ("word", "punct") else None
+        if kind in ("string", "template"):
+            pieces = [code[i + 1:j - 1]] if kind == "string" else _read_template(code, i)[1]
             if context:
                 ui = _ui_context(history, brackets) or (None if _hidden_context(history, brackets, code, j) else False)
                 yield from ((p, ui) for p in pieces)
             else:
                 yield from pieces
-            history.append(("string", None))
-            i, regex_allowed, last, word_before = j, False, c, None
-        elif c == "/":
-            after = code[i + 1] if i + 1 < n else ""
-            if after == "/":
-                j = code.find("\n", i)
-                i = n if j < 0 else j
-                continue
-            if after == "*":
-                j = code.find("*/", i + 2)
-                i = n if j < 0 else j + 2
-                continue
-            end = _regex_end(code, i) if regex_allowed else None
-            if end:
-                i, regex_allowed = end, False
-            else:
-                i, regex_allowed = i + 1, True
-            last, word_before = "/", None
-            history.append(("punct", "/"))
-        elif c.isalpha() or c in "_$" or ord(c) > 127:
-            j = i + 1
-            while j < n and (code[j].isalnum() or code[j] in "_$" or ord(code[j]) > 127):
-                j += 1
-            word = code[i:j]
-            regex_allowed = word in _WORDS_BEFORE_REGEX and last != "."
-            i, last, word_before = j, "a", word
-            history.append(("word", word))
-        elif c.isdigit():
-            j = i + 1
-            while j < n and (code[j].isalnum() or code[j] in "._"):
-                j += 1
-            i, regex_allowed, last, word_before = j, False, "0", None
-            history.append(("number", None))
-        elif c in "+-" and i + 1 < n and code[i + 1] == c:
-            i += 2  # ++/--: after a value (postfix) a division follows, otherwise nothing changes
-            last, word_before = c, None
-            history.append(("punct", c + c))
-        else:
-            if c == "(":
-                brackets.append("condition" if word_before in _CONDITION_WORDS and last == "a" else
-                                 "ui" if word_before in functions and last == "a" else
-                                 "hidden" if word_before in _HIDDEN_WORDS and last == "a" else None)
-                regex_allowed = True
-            elif c == ")":
-                regex_allowed = (brackets.pop() == "condition") if brackets else False
-            elif c == "]":
-                regex_allowed = False
-            else:
-                regex_allowed = True  # operators, '.', ',', ';', ':', '{', '}', ...
-            i, last, word_before = i + 1, c, None
-            history.append(("punct", c))
+            history.append(("string", pieces[0] if kind == "string" else None))
+            continue
+        if value == "(":
+            brackets.append(_bracket(history[-1][1], functions) if history and history[-1][0] == "word" else None)
+        elif value == ")" and brackets:
+            brackets.pop()
+        history.append(("punct", "/") if kind == "regex" else (kind, value))
 
 
 # --- text filters -----------------------------------------------------------------------------
@@ -528,7 +529,8 @@ def extract_texts(root, log=None, report=None):
     the files skipped because they are too large. report: dictionary that receives what the script in the page cannot
     translate: "large" (the files not read), "drawn" (True if the game draws long sentences line by line) and "letters"
     (the texts drawn with the pictures of the letters)."""
-    found, large, long, letters, drawing, wrapping = {}, [], set(), [], False, False
+    from . import web_texts  # (it reads the code with the functions above)
+    found, large, long, letters, drawing, wrapping, read_back = {}, [], set(), [], False, False, set()
     construct = _construct_project(root)
     for path in web_files(root):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -543,46 +545,38 @@ def extract_texts(root, log=None, report=None):
                 if data is None:
                     large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
                     continue
-                content, _ = decode_html(data)
-                content = re.sub(r"<(script|style)\b.*?</\1\s*>", " ", content, flags=re.S | re.I)
-                content = re.sub(r"<!--.*?-->", " ", content, flags=re.S)
-                # visible text and attributes: single words too (PLAY, OK)
-                raw_texts = [(html_lib.unescape(g), True) for g in _HTML_TEXT.findall(content)]
-                raw_texts += [(html_lib.unescape(a or b), True) for a, b in _HTML_ATTR.findall(content)]
+                # visible text and attributes: single words too (PLAY, OK); then the code written in the page
+                texts, content = web_texts.in_page(decode_html(data)[0])
+                found.update(dict.fromkeys(texts))
             else:
                 data = read(path)
                 if data is None:
                     large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
                     continue
-                content, raw_texts = source(data), []
-                if not _LIBRARY.search(rel):
-                    drawing = drawing or bool(_DRAWING.search(content))
-                    wrapping = wrapping or bool(_WRAPPING.search(content))
-                if construct:
-                    events = _EVENTS.search(content)
-                    content = content[events.start():] if events else content
-                ink = adapter_ink.written_in(content)
-                if ink:
-                    stories, content = adapter_ink.stories(content, _string_end, _decode)
-                    for story in stories:
-                        for _, t in adapter_ink.texts(story, whole=True):
-                            found.setdefault(normalize(t), None)
-                            if _long(t):
-                                long.add(t)
-                        raw_texts += [(t, False) for t in adapter_ink.other_texts(story)]
-                for s, ui in js_literals(content, context=True):
-                    if not 1 <= len(s) <= 600:
-                        continue
-                    s = _decode(s)
-                    # ("^" before a text: a story that could not be read as a whole)
-                    raw_texts.append((s[1:], True) if ink and s[:1] == "^" else (s, ui))
+                content = source(data)
         except OSError:
             continue
-        for g, is_shown in raw_texts:
-            if is_shown_text(g) if is_shown else is_ui_text(g):
-                found.setdefault(normalize(g), None)
-                if not is_page and not _LIBRARY.search(rel) and _long(g):
-                    long.add(g)
+        if not _LIBRARY.search(rel):
+            drawing = drawing or bool(_DRAWING.search(content))
+            wrapping = wrapping or bool(_WRAPPING.search(content))
+        if construct:
+            events = _EVENTS.search(content)
+            content = content[events.start():] if events else content
+        read_back |= web_texts.read_in_page(content)
+        others, ink = [], adapter_ink.written_in(content)
+        if ink:
+            stories, content = adapter_ink.stories(content, _string_end, _decode)
+            for story in stories:
+                for _, t in adapter_ink.texts(story, whole=True):
+                    found.setdefault(normalize(t), None)
+                    if _long(t):
+                        long.add(t)
+                others += [(normalize(t), t) for t in adapter_ink.other_texts(story) if is_ui_text(t)]
+        # ("^" before a text: a story that could not be read as a whole)
+        for text, written in itertools.chain(others, web_texts.in_code(content, ink=bool(ink))):
+            found.setdefault(text, None)
+            if not _LIBRARY.search(rel) and _long(written):
+                long.add(written)
     for g in construct_texts(construct, letters) if construct else ():
         found.setdefault(normalize(g), None)
         if _long(g):
@@ -593,23 +587,34 @@ def extract_texts(root, log=None, report=None):
     if log and large:
         log("  ! %d web game files too large, not read for the menus (over %d MB): %s" % (
             len(large), MAX_SIZE // (1024 * 1024), ", ".join(large[:3])))
-    return list(found)
+    kept = {t for t in found if web_texts.is_read(t, read_back)}
+    if log and kept:
+        log("  Texts that stay in the original because the game reads them back from the screen: %d (e.g. %s)" % (
+            len(kept), ", ".join([t for t in found if t in kept][:3])))
+    return [t for t in found if t not in kept]
 
 
 # --- writing --------------------------------------------------------------------------------
 
-def generate_script(dictionary, construct=False, rpgmaker=False):
-    """The script with the dictionary. construct, rpgmaker: for a game made with them (see injector.js)."""
+def generate_script(dictionary, construct=False, rpgmaker=False, only_whole=()):
+    """The script with the dictionary. construct, rpgmaker: for a game made with them (see injector.js). only_whole: the
+    entries that are translated only when nothing is around them (see web_texts.inside_translations)."""
     template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "injector.js")
     with open(template_path, encoding="utf-8") as f:
         model = f.read()
+    from . import web_texts
     entries = {normalize(k): v for k, v in dictionary.items() if v and normalize(k) != v}
+    rules, pieces = web_texts.rules({k: v for k, v in entries.items() if web_texts.has_values(k)})
     # ensure_ascii: the dictionary becomes a safe JavaScript literal (no raw U+2028)
     if construct:
         model = model.replace("/*__CONSTRUCT__*/false", "true")
     if rpgmaker:
         model = model.replace("/*__RPGMAKER__*/false", "true")
-    return model.replace("/*__DICTIONARY__*/{}", json.dumps(entries, ensure_ascii=True, sort_keys=True))
+    whole = {normalize(t): 1 for t in only_whole}
+    for mark, data in (("/*__RULES__*/[]", rules), ("/*__PIECES__*/{}", pieces), ("/*__ONLY_WHOLE__*/{}", whole),
+                       ("/*__DICTIONARY__*/{}", entries)):
+        model = model.replace(mark, json.dumps(data, ensure_ascii=True, sort_keys=True))
+    return model
 
 
 def made_with_construct(root):

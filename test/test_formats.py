@@ -15,7 +15,12 @@ Fake games and files built here, modeled on real ones seen read-only (no texts f
 - Unreal without .locres and with an unreadable pak;
 - skipped files written to the log;
 - files with a key=text for each line and the language in their path (Minecraft: texts/en_US.lang): read, translated and
-  rewritten identical except the texts; the game's own translation recognized; settings and launchers left alone.
+  rewritten identical except the texts; the game's own translation recognized; settings and launchers left alone;
+- one JSON file with all the languages: only the original language is translated, the game's own translation is
+  recognized, and a file translated in every language by an older version goes back to the right state;
+- many small JSON files (a file for each room, for each part of the menus), with the names that the game looks up, and
+  lists of texts in a language file;
+- the language menu written in the code of a web game.
 Writes only in the temporary folder (PatchSmith's data included); no network (fake translator).
 """
 import hashlib
@@ -33,7 +38,7 @@ sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_csv, adapter_gamemaker, adapter_lines, adapter_unreal, adapter_webjson,
                         adapter_webui, adapter_xna, auto as automatic, backend, interruption, official_language,
-                        project, scan, steam)
+                        project, scan, steam, web_languages)
 from patchsmith.characters import ASCII  # noqa: E402
 import test_gamemaker  # noqa: E402  (data.win builder)
 import test_unreal as fake_unreal  # noqa: E402  (pak and .locres builder)
@@ -969,6 +974,457 @@ def test_pairs(base):
           profile is None and outcome["outcome"].code == "OFFICIAL" and fingerprints(official) == before)
 
 
+# --- 10. one JSON file with all the languages ------------------------------------------------------------
+
+SPOKEN = {
+    "en": ["New game", "Settings", "Exit to desktop", "Are you sure you want to delete this save?",
+           "The door is locked. You need a key.", "You have found a rusty key!", "Press any button to continue.",
+           "My father used to fish here when I was a child.", "Don't go into the forest at night.",
+           "The bridge collapsed after the storm.", "Thank you for your help, stranger.",
+           "I have nothing else to tell you.", "Your bag is full.", "QUIT"],
+    "fr": ["Nouvelle partie", "Param\u00e8tres", "Quitter vers le bureau",
+           "Voulez-vous vraiment supprimer cette sauvegarde ?",
+           "La porte est verrouill\u00e9e. Il vous faut une cl\u00e9.",
+           "Vous avez trouv\u00e9 une cl\u00e9 rouill\u00e9e !", "Appuyez sur un bouton pour continuer.",
+           "Mon p\u00e8re p\u00eachait ici quand j'\u00e9tais enfant.", "N'allez pas dans la for\u00eat la nuit.",
+           "Le pont s'est effondr\u00e9 apr\u00e8s la temp\u00eate.", "Merci pour votre aide, \u00e9tranger.",
+           "Je n'ai rien d'autre \u00e0 vous dire.", "Votre sac est plein.", "QUITTER"],
+    "de": ["Neues Spiel", "Einstellungen", "Zum Desktop beenden",
+           "M\u00f6chtest du diesen Spielstand wirklich l\u00f6schen?",
+           "Die T\u00fcr ist verschlossen. Du brauchst einen Schl\u00fcssel.", "Du hast einen Schl\u00fcssel gefunden!",
+           "Dr\u00fccke eine Taste, um fortzufahren.", "Mein Vater hat hier geangelt, als ich ein Kind war.",
+           "Geh nachts nicht in den Wald.", "Die Br\u00fccke ist nach dem Sturm eingest\u00fcrzt.",
+           "Danke f\u00fcr deine Hilfe, Fremder.", "Ich habe dir nichts weiter zu sagen.", "Deine Tasche ist voll.",
+           "BEENDEN"],
+    "it": ["Nuova partita", "Impostazioni", "Esci al desktop", "Vuoi davvero cancellare questo salvataggio?",
+           "La porta \u00e8 chiusa a chiave. Ti serve una chiave.", "Hai trovato una chiave arrugginita!",
+           "Premi un pulsante per continuare.", "Mio padre pescava qui quando ero bambino.",
+           "Non andare nella foresta di notte.", "Il ponte \u00e8 crollato dopo la tempesta.",
+           "Grazie per il tuo aiuto, straniero.", "Non ho altro da dirti.", "La tua borsa \u00e8 piena.", "ESCI"]}
+TITLES = range(len(SPOKEN["en"]))
+
+
+PAGE = "<html><head><title>Mill</title></head><body>%s<script src='game.js'></script></body></html>"
+
+
+def web_game(folder, files, page=PAGE % ""):
+    for name, data in dict({"index.html": page, "game.js": "start();", "package.json": {
+            "name": "mill", "main": "index.html"}}, **files).items():
+        data = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=1)
+        write_bytes(os.path.join(folder, *name.split("/")), data.encode("utf-8"))
+    return folder
+
+
+def translate(folder, dest="it", **options):
+    """(outcome, the entries of the game profile, log)"""
+    lines = []
+    path, _, result = automatic.analyze_and_translate(folder, options.pop("origin", "auto"), dest, "dictionary",
+                                                      lines.append, **options)
+    return result["outcome"], json.loads(read_bytes(path))["file"] if path else None, lines
+
+
+def read_json(folder, name):
+    return json.loads(read_bytes(os.path.join(folder, *name.split("/"))).decode("utf-8"))
+
+
+SHAPES = {  # {name: (the file with these languages, the texts of a language in it)}
+    "sections": (lambda codes: {c: {"t%d" % i: SPOKEN[c[:2].lower()][i] for i in TITLES} for c in codes},
+                 lambda data, c: list(data[c].values())),
+    "container": (lambda codes: {"version": "1.2", "translations": {
+        c: {"menu": {"t%d" % i: SPOKEN[c[:2].lower()][i] for i in TITLES}} for c in codes}},
+        lambda data, c: list(data["translations"][c]["menu"].values())),
+    "i18next": (lambda codes: {c: {"translation": {
+        "t%d" % i: SPOKEN[c[:2].lower()][i] for i in TITLES}} for c in codes},
+                lambda data, c: list(data[c]["translation"].values())),
+    "entries": (lambda codes: {"menu": {"t%d" % i: {c: SPOKEN[c[:2].lower()][i] for c in codes} for i in TITLES}},
+                lambda data, c: [data["menu"]["t%d" % i][c] for i in TITLES]),
+    "rows": (lambda codes: [dict({"id": "text_%d" % i, "note": "Shown in the main menu"},
+                                 **{c: SPOKEN[c[:2].lower()][i] for c in codes}) for i in TITLES],
+             lambda data, c: [row[c] for row in data]),
+    "names": (lambda codes: [dict({"id": i}, **{"text_" + c: SPOKEN[c[:2].lower()][i] for c in codes}) for i in TITLES],
+              lambda data, c: [row["text_" + c] for row in data]),
+    "objects": (lambda codes: {c: {"lines": [{"type": "line", "text": SPOKEN[c[:2].lower()][i]} for i in TITLES]}
+                               for c in codes}, lambda data, c: [x["text"] for x in data[c]["lines"]]),
+}
+
+
+def test_languages_in_a_file(base):
+    automatic.create_backend = lambda name, log=print: Translator()
+    for shape, (build, of_language) in SHAPES.items():
+        game = web_game(os.path.join(base, "all " + shape), {"data/lang.json": build(("en", "fr", "it"))})
+        before = fingerprints(game)
+        result, entries, lines = translate(game)
+        check("all the languages in a file (%s), Italian too: OFFICIAL, nothing touched" % shape,
+              result.code == "OFFICIAL" and entries is None and fingerprints(game) == before
+              and "translate_anyway" in result.actions and any("data/lang.json" in r for r in lines))
+        result, entries, _ = translate(game, translate_anyway=True)
+        data = read_json(game, "data/lang.json")
+        check("all the languages in a file (%s), translate anyway: only the English texts" % shape,
+              result.code == "OK" and all(of_language(data, c) == SPOKEN[c] for c in ("it", "fr"))
+              and not set(of_language(data, "en")[:13]) & set(SPOKEN["en"]))
+        automatic.restore(game, silent)
+        check("all the languages in a file (%s): restored byte for byte" % shape, fingerprints(game) == before)
+        game = web_game(os.path.join(base, "no Italian " + shape), {"data/lang.json": build(("fr", "en", "de"))})
+        result, entries, _ = translate(game)
+        data = read_json(game, "data/lang.json")
+        now = of_language(data, "en")
+        check("without Italian (%s): the English texts translated, French, German and the rest as they were" % shape,
+              result.code == "OK" and not set(now[:13]) & set(SPOKEN["en"]) and of_language(data, "de") == SPOKEN["de"]
+              and of_language(data, "fr") == SPOKEN["fr"] and (shape != "rows" or data[0]["id"] == "text_0"
+                                                               and data[0]["note"] == "Shown in the main menu"))
+
+    build, of_language = SHAPES["sections"]
+    game = web_game(os.path.join(base, "regions"), {"data/a.json": build(("en-US", "fr_FR", "it-IT"))})
+    check("codes with a region: recognized", translate(game)[0].code == "OFFICIAL")
+    names = {"english": "en", "italiano": "it", "Deutsch": "de"}
+    game = web_game(os.path.join(base, "named"), {"data/a.json": {
+        n: {"t%d" % i: SPOKEN[c][i] for i in TITLES} for n, c in names.items()}})
+    check("names of the languages: recognized", translate(game)[0].code == "OFFICIAL")
+    few = build(("en", "fr"))
+    few["it"] = {"t0": "Nuova partita", "t1": "Impostazioni"}
+    game = web_game(os.path.join(base, "just begun"), {"data/a.json": few})
+    result, _, _ = translate(game)
+    data = read_json(game, "data/a.json")
+    check("an Italian just begun is as if it were not there, and it is not touched",
+          result.code == "OK" and data["it"] == few["it"] and data["fr"] == few["fr"] and data["en"] != few["en"])
+    copy = dict(build(("en", "fr")), it=build(("en",))["en"])
+    check("an Italian that is still a copy of the English is not an official translation",
+          translate(web_game(os.path.join(base, "copy"), {"data/a.json": copy}))[0].code == "OK")
+    small = build(("fr", "de"))
+    small["en"] = {"t0": "New game"}
+    game = web_game(os.path.join(base, "small English"), {"data/a.json": small})
+    translate(game)
+    data = read_json(game, "data/a.json")
+    check("an English much smaller than the others is not the original language",
+          data["en"] == small["en"] and data["de"] == small["de"] and data["fr"] != small["fr"])
+    game = web_game(os.path.join(base, "chosen"), {"data/a.json": build(("en", "fr", "de"))})
+    translate(game, origin="de")
+    data = read_json(game, "data/a.json")
+    check("the language chosen in 'From' is the one translated", data["de"] != build(("de",))["de"]
+          and {k: data[k] for k in ("en", "fr")} == build(("en", "fr")))
+
+    # not languages: words, countries, the language menu itself
+    for name, data in {
+            "words": [{"id": "door_%d" % i, "no": "You can't open the door %d" % i, "en": "The door %d opens" % i}
+                      for i in range(20)],
+            "countries": {"items": {c: {"name": n, "text": "The people of %s love the sea and the sun" % n,
+                                        "food": "They eat %s with a lot of cheese" % f, "more": "It is far from here"}
+                                    for c, n, f in (("it", "Italy", "pasta"), ("fr", "France", "bread"),
+                                                    ("de", "Germany", "potatoes"), ("es", "Spain", "rice"))}},
+            "answers": [{"question": "Do you want to open the door %d?" % i,
+                         "question_no": "You leave the key on table %d" % i} for i in range(20)],
+            "menu": {"languages": {"en": "English", "it": "Italiano", "fr": "Fran\u00e7ais"}, "texts": {
+                "t%d" % i: t for i, t in enumerate(SPOKEN["en"] * 2)}}}.items():
+        candidates, _ = scan.scan_folder(web_game(os.path.join(base, "not " + name), {"data/a.json": data}), silent)
+        check("not languages (%s): translated as before" % name, candidates and not any(
+            c.get("fields") for c in candidates) and any(c["path"] == "data/a.json" for c in candidates))
+
+    # a file for each room, with few texts in each language; and the countries of the game next to its languages
+    rooms = {"data/rooms/%d.json" % i: {"id": i, "text": {c: SPOKEN[c][i] for c in ("en", "fr", "it")}} for i in TITLES}
+    game = web_game(os.path.join(base, "rooms with Italian"), rooms)
+    check("a file for each room with a few texts in every language: OFFICIAL", translate(game)[0].code == "OFFICIAL")
+    for data in rooms.values():
+        del data["text"]["it"]
+    game = web_game(os.path.join(base, "rooms without"), rooms)
+    result, _, _ = translate(game)
+    now = [read_json(game, name)["text"] for name in rooms]
+    check("without Italian: the English texts of every room, and only those",
+          result.code == "OK" and [t["fr"] for t in now] == SPOKEN["fr"]
+          and not [t for i, t in enumerate(now) if t["en"] == SPOKEN["en"][i]])
+    countries = {c: {"name": n, "capital": t} for c, n, t in (
+        ("it", "Italy", "Rome"), ("fr", "France", "Paris"), ("de", "Germany", "Berlin"))}
+    candidates, _ = scan.scan_folder(web_game(os.path.join(base, "countries too"), {
+        "data/lang.json": build(("en", "fr", "de")), "data/countries.json": countries}), silent)
+    check("countries next to the languages: not taken for languages",
+          [c["path"] for c in candidates if c.get("fields")] == ["data/lang.json"])
+
+    # a game translated by 0.16.0: every language had become Italian
+    for name, codes in (("with Italian", ("en", "fr", "it")), ("without", ("en", "fr", "de"))):
+        game = web_game(os.path.join(base, "old " + name), {"data/a.json": build(codes), "data/story.json": {
+            "s%d" % i: "The old story number %d of the mill" % i for i in range(30)}})
+        original = read_json(game, "data/a.json")
+        path, _ = automatic.prepare(game, "auto", "it", "dictionary", silent, translate_anyway=True)
+        profile = json.loads(read_bytes(path))
+        for entry in profile["file"]:
+            if entry["path"] == "data/a.json":
+                entry.pop("language", None)
+                entry["include"] = adapter_gamemaker.json_patterns(original)
+        scan.save_json(path, profile)
+        old = project.Project(path, silent)
+        old.translate(Translator())
+        old.apply()
+        wrong = read_json(game, "data/a.json")
+        result, _, _ = translate(game)
+        data = read_json(game, "data/a.json")
+        if name == "without":
+            check("translated by an older version: the other languages go back, the English stays translated",
+                  wrong["fr"] != original["fr"] and {k: data[k] for k in ("fr", "de")} == {
+                      k: original[k] for k in ("fr", "de")} and data["en"] != original["en"] and result.code == "OK")
+        else:
+            check("translated by an older version: the official Italian goes back, the profile no longer has the file",
+                  wrong["it"] != original["it"] and data == original and result.code == "OFFICIAL"
+                  and "data/a.json" not in [e["path"] for e in json.loads(read_bytes(path))["file"]])
+
+
+# --- 11. many small files, lists of texts -------------------------------------------------------------
+
+ROOMS = {"airlock": ("The Airlock", "Frost covers the inner door. Somebody left in a hurry.", [
+            "Look at the empty suit", "Force the door open", "Read the note on the wall"]),
+         "bridge": ("The Bridge", "All the screens are dark except one, which shows your own face.", [
+             "Touch the screen", "Sit in the captain's chair"]),
+         "galley": ("The Galley", "The soup on the stove is still warm, and nobody is here.", [
+             "Taste the soup", "Search the cupboards"]),
+         "medbay": ("The Medical Bay", "Two of the three beds were used last night.", [
+             "Open the medicine cabinet", "Check the third bed"]),
+         "engine": ("The Engine Room", "The engine hums a song you remember from your childhood.", [
+             "Listen to the song", "Turn the engine off"]),
+         "cabin": ("Your Cabin", "Your bed is made. You never make your bed.", ["Look under the bed", "Go to sleep"])}
+
+
+def room(key):
+    name, text, choices = ROOMS[key]
+    return {"id": key, "name": name, "description": text, "choices": [{"text": t, "goto": "bridge"} for t in choices]}
+
+
+def test_small_files(base):
+    game = web_game(os.path.join(base, "rooms"), dict({"data/rooms/%s.json" % k: room(k) for k in ROOMS}, **{
+        "package.json": {"name": "station", "main": "index.html", "description": "A very small game about a station"},
+        "manifest.json": {"name": "Station", "description": "A very small game about a station"},
+        "data/rooms/settings.json": {"name": "Some settings", "description": "These are the settings of the game"}}))
+    result, entries, lines = translate(game)
+    texts = [read_json(game, "data/rooms/%s.json" % k) for k in ROOMS]
+    check("a small file for each room: all translated, ids and the files of the program as they were",
+          result.code == "OK" and len([e for e in entries if "rooms/" in e["path"]]) == 6
+          and all(r["description"] != ROOMS[r["id"]][1] and r["choices"][0]["goto"] == "bridge" for r in texts)
+          and not any("settings" in e["path"] or "package" in e["path"] or "manifest" in e["path"] for e in entries))
+    levels = {"levels/map%d.json" % i: {"orientation": "Orthogonal", "layers": [
+        {"name": n, "type": "tilelayer"} for n in ("Ground", "Tile Layer 1", "Walls", "Object Layer")]}
+        for i in range(60)}
+    candidates, _ = scan.scan_folder(web_game(os.path.join(base, "maps"), levels), silent)
+    check("many maps with the names of their layers: still left out", not any(map(scan.above_threshold, candidates)))
+    # fields with the game's formulas, alone or next to the texts; also in a game translated by 0.16.0
+    armor = {"armor/boots%d.json" % i: {"item": "query.owner_%d == 'hero one'" % i, "scripts": {
+        "setup": "variable.boots_%d_visible = 0.0;" % i, "start": "showBoots('left', 'right', %d)" % i}}
+        for i in range(60)}
+    candidates, _ = scan.scan_folder(web_game(os.path.join(base, "armor"), armor), silent)
+    check("many files with the formulas of the game: left out", not any(map(scan.above_threshold, candidates)))
+    doors = {"data/doors/%s.json" % k: dict(room(k), when="player.keys >= 2 && door_open") for k in ROOMS}
+    game = web_game(os.path.join(base, "doors"), dict(doors, **{"data/quests.json": [
+        {"text": "This is the long sentence number %d of the game" % i, "when": "quest.step == %d && is_night" % i}
+        for i in range(20)]}))
+    path, _ = automatic.prepare(game, "auto", "it", "dictionary", silent)
+    profile = json.loads(read_bytes(path))
+    for f in profile["file"]:
+        if f["path"].startswith("data/"):
+            f["include"] += [p for p in f["exclude"] if p.endswith("when")]
+            f["exclude"] = []
+    scan.save_json(path, profile)
+    translate(game)
+    check("the formulas next to the texts stay as they are, also if an older version translated them",
+          all(q["when"] == "quest.step == %d && is_night" % i and "long sentence" not in q["text"]
+              for i, q in enumerate(read_json(game, "data/quests.json")))
+          and all(read_json(game, k)["when"] == d["when"] and read_json(game, k)["description"] != d["description"]
+                  for k, d in doors.items()))
+    check("sentences that are not formulas", all(map(adapter_webjson.is_sentence, (
+        "You need HP >= 50 to enter", "press A (or B) to go on", "gold (coins) found here", "Score = time + coins",
+        "Wait... what was that?", "if you want, take the key; then go"))))
+    apart = {"data/%s/one.json" % k: dict(room(k), **{"own_" + k: "x"}) for k in ROOMS}
+    apart.update({"more/%s/two.json" % k: {"text": ROOMS[k][1], "other": "The %s is a room of the station" % k}
+                  for k in ROOMS})
+    game = web_game(os.path.join(base, "apart"), dict(apart, **{"data/big.json": {
+        "t%d" % i: "This is the long sentence number %d of the game" % i for i in range(20)}}))
+    result, entries, lines = translate(game)
+    check("small files that go with no other: left out, said in the log and in the outcome (%s)" % result.code,
+          result.code == "PARTIAL" and result.reason == automatic.LEFT_IN["small"] and len(entries) == 2
+          and any("files with little text not included" in r and not r.startswith("\x1f") for r in lines))
+
+    parts = {"menu": {"play": "Play", "quit": "quit", "sound": "Sound", "on": "ON"},
+             "pause": {"resume": "Resume", "save": "Save and quit"},
+             "settings": {"music": "Music", "full": "Full screen"},
+             "story": {"s%d" % i: t for i, (_, t, _) in enumerate(ROOMS.values())}}
+    french = {"menu": dict(zip(parts["menu"], ("Jouer", "quitter", "Son", "OUI"))),
+              "pause": {"resume": "Reprendre", "save": "Sauvegarder et quitter"},
+              "settings": {"music": "Musique", "full": "Plein \u00e9cran"},
+              "story": {"s%d" % i: t for i, t in enumerate(SPOKEN["fr"][3:9])}}
+    for codes in (("en", "fr"), ("en",)):
+        names = dict(parts, **({} if len(codes) > 1 else {"more": {"m%d" % i: t for i, t in enumerate(SPOKEN["en"])}}))
+        game = web_game(os.path.join(base, "parts " + " ".join(codes)), {
+            "locales/%s/%s.json" % (c, n): french[n] if c == "fr" else texts
+            for c in codes for n, texts in names.items()})
+        before = fingerprints(game)
+        result, entries, _ = translate(game)
+        left = [v for n, texts in parts.items() for k, v in texts.items() if read_json(
+            game, "locales/en/%s.json" % n)[k] == v]
+        now = fingerprints(game)
+        check("a small file for each part of a language (%s): whole, single words too (left: %s)" % (codes, left),
+              not left and result.code == "OK" and len(entries) == 1 + len(names)
+              and not any(before[k] != now[k] for k in before if os.sep + "fr" + os.sep in k))
+    short = {"locales/%s/menu.json" % c: dict(zip(("new", "set", "exit"), SPOKEN[c])) for c in ("en", "fr", "it")}
+    check("a very short file there in Italian too: official", translate(web_game(os.path.join(base, "short"), short))[
+        0].code == "OFFICIAL")
+    begun = {"locales/%s/%s.json" % (c, n): {"t%d" % i: SPOKEN[c][i] for i in TITLES if n == "story" or i < 2}
+             for c in ("en", "fr", "it") for n in ("menu", "story") if c != "it" or n == "menu"}
+    game = web_game(os.path.join(base, "begun"), begun)
+    check("only the menu in Italian: the game is translated, the Italian file is not touched",
+          translate(game)[0].code == "OK" and read_json(game, "locales/it/menu.json") == begun["locales/it/menu.json"])
+    check("language files of few texts found in the other engines too", adapter_gamemaker.language_json_files(
+        web_game(os.path.join(base, "other engines"), dict(short, **{"data/en/a.json": {"play": "Play"},
+                                                                     "data/fr/a.json": {"font": "Arial"}}))) == {
+        "locales/%s/menu.json" % c: c for c in ("en", "fr", "it")})
+
+    table = {"menu": {"play": "PLAY", "quit": "quit", "sound": "Sound", "music": "Music", "event": "An event happened"},
+             "texts": {"t%d" % i: t for i, t in enumerate(SPOKEN["en"])}, "tips": [t for _, t, _ in ROOMS.values()]}
+    game = web_game(os.path.join(base, "tips"), {"lang/en.json": table})
+    result, entries, _ = translate(game)
+    now = read_json(game, "lang/en.json")
+    check("a language file with a list of texts inside: single words too",
+          entries[-1].get("localization") and not [k for k, v in table["menu"].items() if now["menu"][k] == v]
+          and not set(now["tips"]) & set(table["tips"]))
+    for name, items in {"files": ["img/door.png", "img/key.png"], "colors": ["#ff0000", "#00ff00"],
+                        "ids": ["sword", "old_shield", "helmet"], "objects": [{"role": "Music"}]}.items():
+        c = scan._json_candidate("lang/en.json", dict(table, tips=items))
+        check("a list of %s: not a language file" % name, not c.get("table"))
+
+    # a game translated by 0.16.0, which took the file as any other data
+    profile_path = automatic.find_profile(game)
+    profile = json.loads(read_bytes(profile_path))
+    include, exclude = adapter_webjson.suggest_schemas(scan._json_candidate("lang/en.json", table)["stats"])
+    profile["file"][-1] = {"path": "lang/en.json", "format": "json", "include": include, "exclude": exclude}
+    scan.save_json(profile_path, profile)
+    project.Project(profile_path, silent).apply()
+    before = read_json(game, "lang/en.json")["menu"]["quit"]
+    translate(game)
+    check("translated by an older version: the single words are added", before == "quit"
+          and read_json(game, "lang/en.json")["menu"]["quit"] == "esci")
+
+
+# --- 12. the language menu written in the code ----------------------------------------------------------
+
+MENUS = {
+    "object": '{en:"English",it:"Italiano",de:"Deutsch",fr:"Fran\\xe7ais"}',
+    "rows": '[{code:"en",flag:"gb",name:"English"},{code:"it",flag:"it",name:"Italiano"},{code:"de",name:"Deutsch"}]',
+    "names first": '[{name:"English",code:"en"},{name:"Italiano",code:"it"},{name:"Deutsch",code:"de"}]',
+    "pairs": '[["en","English"],["it","Italiano"],["fr","Fran\u00e7ais"]]',
+    "page": '<select><option value="en">English</option><option value="it" selected>Italiano</option>'
+            '<option value="fr-FR">Fran\u00e7ais</option></select>',
+}
+
+
+def code_texts(codes):
+    return "var texts={%s};" % ",".join("%s:%s" % (c, json.dumps(SPOKEN[c], ensure_ascii=False)) for c in codes)
+
+
+PLACES = ("Dark Forest", "Old Mill", "Cellar", "Village", "Lighthouse")
+UNITS = {"german": ("Tiger Tank", "Stuka Bomber", "Grenadier Squad"),
+         "russian": ("Heavy Tank", "Night Bomber", "Nurse"),
+         "english": ("Small Tank", "Torpedo Bomber", "Marksman Team")}
+
+
+def test_names_in_small_files(base):
+    """What the game looks up, in the files that are translated only because they are judged together."""
+    def place(i):
+        return {"name": PLACES[i], "description": SPOKEN["en"][i + 3] + " " + SPOKEN["en"][i + 4],
+                "look": "You look around for a while: %s" % SPOKEN["en"][i + 5],
+                "exits": {"north": PLACES[(i + 1) % len(PLACES)], "south": PLACES[i - 1]}}
+    places = {"data/rooms/%s.json" % n: place(i) for i, n in enumerate(PLACES)}
+    game = web_game(os.path.join(base, "rooms by name"), places)
+    result, entries, _ = translate(game)
+    now = {n: read_json(game, n) for n in places}
+    names = {t for e in entries if e.get("format") == "web-ui" for t in e.get("names", ())}
+    check("the exits are the names of the files of the rooms: the same in the files, translated on the screen",
+          result.code == "OK" and all(now[n]["exits"] == r["exits"] and now[n]["name"] == r["name"]
+                                      and now[n]["description"] != r["description"] for n, r in places.items())
+          and names == set(PLACES))
+
+    def talk(i):
+        return {"start": {"text": SPOKEN["en"][i + 3], "next": "Ask About Mill", "trigger": "Open Door"},
+                "Ask About Mill": {"text": "Will you help me to look for it in the cellar of the old mill?",
+                                   "choices": [{"text": "Yes, I do.", "goto": "End Talk"}]},
+                "End Talk": {"text": "Then come back here before the sun goes down, and be careful."}}
+    talks = {"talks/talk%d.json" % i: talk(i) for i in range(4)}
+    game = os.path.join(base, "gamemaker talks")
+    for name, data in dict(talks, **places).items():
+        write_bytes(os.path.join(game, *name.split("/")), json.dumps(data).encode("utf-8"))
+    write_bytes(os.path.join(game, "data.win"), test_gamemaker.data_win([("fntMain", LATIN)]))
+    before = fingerprints(game)
+    result, entries, _ = translate(game, force=True)
+    now = {n: read_json(game, n) for n in dict(talks, **places)}
+    check("a game without pages: the names of the lines and of the files, and where to go, stay as they are",
+          result.code == "OK" and all(
+              (r["start"]["next"], r["start"]["trigger"], r["Ask About Mill"]["choices"][0]["goto"]) ==
+              ("Ask About Mill", "Open Door", "End Talk") and r["start"]["text"] != talks[n]["start"]["text"]
+              and r["Ask About Mill"]["choices"][0]["text"] != "Yes, I do." for n, r in now.items() if n in talks)
+          and all(now[n]["exits"] == r["exits"] and now[n]["look"] != r["look"] for n, r in places.items()))
+    translate(game, force=True)
+    check("the same when it is analyzed again", {n: read_json(game, n) for n in now} == now)
+    automatic.restore(game, silent)
+    check("the small files are restored byte for byte", fingerprints(game) == before)
+
+    def unit(nation, i):
+        return {"name": UNITS[nation][i], "description": SPOKEN["en"][i + 3], "sprite": "tiger", "kind": "heavy"}
+    units = {"data/units/%s/unit%d.json" % (n, i): unit(n, i) for n in UNITS for i in range(3)}
+    units["data/story.json"] = {"scenes": [{"text": t} for t in SPOKEN["en"]]}
+    game = web_game(os.path.join(base, "units"), units)
+    translate(game)
+    check("the folders of some armies (german, russian) are not language folders: their sprites stay as they are", all(
+        (read_json(game, n)["sprite"], read_json(game, n)["kind"]) == ("tiger", "heavy") for n in units if "unit" in
+        os.path.basename(n)))
+    for n in units:
+        write_bytes(os.path.join(base, "gamemaker units", *n.split("/")), json.dumps(units[n]).encode("utf-8"))
+    check("the same in a GameMaker game", not adapter_gamemaker.language_json_files(
+        os.path.join(base, "gamemaker units")))
+
+    cities = {"IT": "Italy Rome Milan Naples Turin Palermo Genoa Bologna Florence Bari Catania Venice",
+              "FR": "France Paris Lyon Marseille Nice Nantes Lille Rennes Reims Toulon Dijon Brest",
+              "DE": "Germany Berlin Hamburg Munich Cologne Frankfurt Essen Bremen Dresden Leipzig Bonn Kiel"}
+    game = web_game(os.path.join(base, "cities"), {"data/a.json": {
+        c: {"city%d" % i: t for i, t in enumerate(names.split())} for c, names in cities.items()}})
+    result, _, _ = translate(game)
+    check("the cities of some countries are not the translations of the game", result.code == "OK"
+          and all("Turin" != t for t in read_json(game, "data/a.json")["IT"].values()))
+
+    _, excluded = adapter_webjson.suggest_schemas(adapter_webjson.schema_stats({
+        "a": "wait...<br>I hear something", "b": "a.k.a. <b>the boss</b>", "c": "variable.door_open = 0.0;",
+        "d": "player.items[0].count > 3", "e": "variable.hp < 5"}))
+    check("a sentence with a tag is not a formula", excluded == ["c", "d", "e"])
+    entry = {"path": "a.json", "format": "json", "localization": True}
+    profile = {"game_folder": os.path.join(base, "by hand"), "source_language": "auto", "target_language": "it",
+               "backend": "fake"}
+    write_bytes(os.path.join(base, "by hand", "a.json"), b"{}")
+    merged, _ = automatic._merge(
+        dict(profile, file=[dict(entry, include=["en.a", "de.a"], exclude=["en.key"])]),
+        dict(profile, file=[dict(entry, include=["en.a", "en.key"], exclude=[], language="en")]), silent)
+    check("a text taken out by hand stays out, whatever its key", merged["file"][0]["include"] == ["en.a"]
+          and merged["file"][0]["exclude"] == ["en.key"])
+
+
+def test_language_menu(base):
+    for name, menu in MENUS.items():
+        page = PAGE % (menu if name == "page" else "")
+        code = code_texts(("en", "it", "fr", "de")) + ("" if name == "page" else "var names=%s;" % menu)
+        game = web_game(os.path.join(base, "menu " + name), {"game.js": code}, page)
+        before = fingerprints(game)
+        result, _, _ = translate(game)
+        check("the language menu in the code (%s): OFFICIAL" % name,
+              result.code == "OFFICIAL" and fingerprints(game) == before and "translate_anyway" in result.actions)
+        if name == "object":
+            check("a language that the menu does not have: translated", translate(game, "es")[0].code == "OK")
+            check("translate anyway", translate(game, translate_anyway=True)[0].code == "OK")
+    code = "var names=%s;" % MENUS["object"]
+    game = web_game(os.path.join(base, "menu alone"), {"game.js": code + code_texts(("en",))})
+    result, _, lines = translate(game)
+    check("the menu without the texts: translated, and said in the log",
+          result.code == "OK" and any("The game's language menu has Italian" in r for r in lines))
+    two = '{en:"English",it:"Italiano"}'
+    world = "{%s}" % ",".join('%s%s:"%s"' % (a, b, {"en": "English", "it": "Italiano", "de": "Deutsch"}.get(
+        a + b, "Language")) for a in "abcdefi" for b in "abeklmntuv")
+    check("two names are not a menu, and the table of all the languages of the world is not the game's",
+          web_languages.menus(two) == [] and web_languages.menus(world) == [None]
+          and web_languages.menus(MENUS["object"]) == [{"en", "it", "de", "fr"}])
+    words = 'say("Italiano");say("English");say("Deutsch");'
+    check("names without their code are not a menu", web_languages.menus(words) == [])
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -985,6 +1441,10 @@ def main(base):
     test_unreal(base)
     test_log(base)
     test_pairs(base)
+    test_languages_in_a_file(base)
+    test_small_files(base)
+    test_names_in_small_files(base)
+    test_language_menu(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

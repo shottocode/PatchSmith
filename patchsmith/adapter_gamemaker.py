@@ -20,7 +20,7 @@ import os
 import re
 import struct
 
-from . import adapter_lines, gamemaker, language
+from . import adapter_lines, gamemaker, gamemaker_code, language
 from .characters import ASCII
 
 # full language names (valid anywhere in the path) and short codes (valid only in safe positions)
@@ -188,6 +188,58 @@ def localization_file(folder):
     return found
 
 
+_STORY_FILES = (".txt", ".csv", ".tsv", ".ini")
+MIN_STORY = 20  # sentences: fewer ones can be the settings of the game or notes of its author
+_TAG = re.compile(r"\{[^{}\n]*\}|<[^<>\n]*>|\[[^\[\]\n]*\]")
+_CELL = re.compile(r'"(?:[^"]|"")*"|[^|;\t=]+')  # the pieces of a line: Bob|Hello, id;"Hello", key=Hello
+_CSV_CELL = re.compile(r'"(?:[^"]|"")*"|[^|;\t=,]+')
+_STOPS = re.compile(r"(?<![.!?\u2026])[.!?\u2026]+(?!\S)")
+
+
+def _sentences(path):
+    """How many sentences a text file has, whatever its format."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", "replace")
+    text, counts = _TAG.sub(" ", text), []
+    for cell in (_CELL, _CSV_CELL) if path.lower().endswith((".csv", ".tsv")) else (_CELL,):
+        pieces = (re.sub(r"^[\s\d.:)-]+", "", p.strip().strip('"')) for line in text.splitlines()
+                  for p in cell.findall(line))
+        counts.append(sum(len(_STOPS.findall(p)) or 1 for p in pieces if gamemaker_code.sentence(p)))
+    return max(counts)
+
+
+def unread_files(folder, data, known=(), origin=None):
+    """The text files with sentences that the game reads and PatchSmith does not translate (paths, those with the most
+    sentences first), or [] if they have fewer than MIN_STORY. The game reads a file if its name is among the strings
+    of data.win (data: its path): a readme or a licence are not there. known: the files that are translated; origin:
+    the original language, if known (those in the other languages are the game's translations)."""
+    origin = origin if origin and origin != language.AUTO else "en"
+    with open(data, "rb") as f:
+        names = {re.split(r"[\\/]", s)[-1].lower() for s in gamemaker.strings(f.read())}
+    found = {}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in files:
+            stem, extension = os.path.splitext(name.lower())
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            if extension not in _STORY_FILES or not names.intersection((name.lower(), stem)) or rel in known \
+                    or ".patchsmith-" in name or _TO_SKIP.search(name) \
+                    or not language.same_language(path_language(rel) or origin, origin):
+                continue
+            try:
+                count = _sentences(path) if os.path.getsize(path) <= _MAXIMUM else 0
+            except OSError:
+                continue
+            if count:
+                found[rel] = count
+    return sorted(found, key=lambda r: (-found[r], r)) if sum(found.values()) >= MIN_STORY else []
+
+
 def choose_sources(found, origin="auto", folder=None):
     """(files to translate, languages present, language of the chosen files).
 
@@ -345,10 +397,9 @@ def _values(data):
             yield v
 
 
-def _strings(data):
+def _strings(data, minimum=_MIN_JSON_ENTRIES):
     """String values of a {key: text} dictionary, also split into sections ({"menu": {"_play": "Play"...}}) or
-    with lists of texts: at least _MIN_JSON_ENTRIES texts and 80% of the values (None if the file does not have this
-    shape)."""
+    with lists of texts: at least 'minimum' texts and 80% of the values (None if the file does not have this shape)."""
     if not isinstance(data, dict):
         return None
     try:
@@ -356,7 +407,7 @@ def _strings(data):
     except (RecursionError, ValueError):
         return None
     values = [v for v in all_ if isinstance(v, str)]
-    return values if len(values) >= max(_MIN_JSON_ENTRIES, 0.8 * len(all_)) else None
+    return values if len(values) >= max(minimum, 0.8 * len(all_)) else None
 
 
 def key_of(path):
@@ -409,9 +460,10 @@ def language_json_files(folder, log=None):
     """{relative path: language} of the JSON localization files: {key: text} dictionaries (also split into sections,
     and also with // comments and trailing commas, which many games accept) with the language in the path, present
     in at least two languages in the same family (local/{L}.json, lang/{L}/ui.json, localization/strings{L}.json;
-    read-only). Files created by PatchSmith (the added language) do not count. With 'log': the language files that
-    cannot be read."""
-    by_family, unreadable = {}, []
+    read-only). Those of few texts only if they have the same keys in two languages. Files created by PatchSmith (the
+    added language) do not count. With 'log': the language files that cannot be read."""
+    from .adapter_webjson import MIN_RECORDS, has_codes
+    by_family, unreadable, short, made = {}, [], {}, {}  # made: {(folder, keys): families} of the short ones
     for root, dirs, files in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         ours = created_by_patchsmith(root) if any(".patchsmith-" in f for f in files) else set()
@@ -428,7 +480,12 @@ def language_json_files(folder, log=None):
                 if os.path.getsize(p) > _MAXIMUM:
                     unreadable.append("%s (%d MB: too large)" % (rel, os.path.getsize(p) // (1024 * 1024)))
                     continue
-                if _strings(read_original(p, _read_json)) is None:
+                data = read_original(p, _read_json)
+                if _strings(data) is None:
+                    if _strings(data, 1) is not None and not has_codes(data):
+                        keys = frozenset(json_patterns(data))
+                        short.setdefault(family(rel), {})[rel] = file_language, keys
+                        made.setdefault((os.path.dirname(rel), keys), set()).add(family(rel))
                     continue
             except (OSError, ValueError) as e:
                 unreadable.append("%s (%s)" % (rel, str(e)[:80]))
@@ -438,6 +495,10 @@ def language_json_files(folder, log=None):
     for group in by_family.values():
         if len(set(group.values())) >= 2:
             found.update(group)
+    for group in short.values():
+        found.update({rel: code for rel, (code, keys) in group.items()
+                      if len(made[os.path.dirname(rel), keys]) < MIN_RECORDS and any(
+            code != other and 2 * len(keys & theirs) >= len(keys | theirs) > 0 for other, theirs in group.values())})
     if log and unreadable:
         log("  ! %d JSON language files not read: %s" % (len(unreadable), "; ".join(unreadable[:3])))
     return found

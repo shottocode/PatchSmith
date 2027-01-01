@@ -19,9 +19,10 @@ sentences (join_lines), translated whole and wrapped again (wrap) to the longest
 kind of message, measured with the widths of the game's font; so the number of 401 commands may change. The engine
 shows four lines at a time and opens a new page for the others, with the same face.
 
-Names a plugin or a script may look up (written between quotes in js/, or in commands and notes) stay in the original
-(code_names). The file is rewritten by replacing only the texts (RpgMakerFile.serialize): everything else stays
-identical byte by byte, line layout included, and the result is read back and compared before writing it.
+Names a plugin or a script may look up (written between quotes in js/, or in commands and notes: code_names; in the
+plugins' own data files, or equal to the name of a picture or of a sound: rpgmaker_plugins) stay in the original. The
+file is rewritten by replacing only the texts (RpgMakerFile.serialize): everything else stays identical byte by byte,
+line layout included, and the result is read back and compared before writing it.
 """
 import collections
 import copy
@@ -34,7 +35,7 @@ import struct
 import unicodedata
 import zipfile
 
-from . import font_unity, interruption, names as game_names
+from . import font_unity, interruption, names as game_names, typed_words
 from .adapter_webjson import MARKER
 
 CORES = {"rpg_core.js": "MV", "rmmz_core.js": "MZ"}  # the file of the engine that tells the version
@@ -930,8 +931,8 @@ def _shortened(rows, limit, width, ruler):
 
 # --- what is learned from the whole game (once, when preparing the translation) --------------------------------------
 
-Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts plugins in_code",
-                                  defaults=(0,))
+Analysis = collections.namedtuple("Analysis", "settings files unreadable kept fonts plugins in_code typed",
+                                  defaults=(0, None))
 
 
 def analyse(folder, root, version, old=None):
@@ -940,7 +941,8 @@ def analyse(folder, root, version, old=None):
     files: [(path from 'folder', number of texts)] of the files with something to translate;
     unreadable: [(path, reason)]; kept: the names left in the original because the game looks them up;
     fonts: what is known of the font, for the log; plugins: how many texts are shown by the plugins; in_code: how
-    many sentences are written in the scripts (XP, VX and VX Ace), which stay as they are.
+    many sentences are written in the scripts (XP, VX and VX Ace), which stay as they are; typed: the words that the
+    player has to type (typed_words.profile_entry).
     old: the settings of the previous time: the way the lines are joined must not change, or the translations already
     made (saved by text) would no longer be found."""
     paths = data_files(root)
@@ -971,12 +973,22 @@ def analyse(folder, root, version, old=None):
                                                    for k, w in base["widths"].items()}
     settings["currency"] = system.get("currencyUnit") if _whole(system.get("currencyUnit")) else "G"
     settings["font"], widths, fonts = _font(folder, root, version, system)
-    data = [f for _, f in files]
-    kept = learn(files, settings, widths, old, system.get("gameTitle"),
-                 lambda names: code_names(names, data, root, plugins))
-    settings["plugins"], extra = rpgmaker_plugins.analyse(root, folder, plugins, data, settings["keep"])
+    data, own = [f for _, f in files], rpgmaker_plugins.own_files(root, folder)
+    kept = learn(files, settings, widths, old, system.get("gameTitle"), lambda names: code_names(
+        names, data, root, plugins) | rpgmaker_plugins.names_in_files(root, folder, names, own) | names.intersection(
+            rpgmaker_plugins.names_of_files(root, plugins, data)))
+    settings["plugins"], extra = rpgmaker_plugins.analyse(root, folder, plugins, data, settings["keep"], own)
     output, shown = counted(folder, files + extra, settings)
-    return Analysis(settings, output, unreadable, kept, fonts, shown)
+    return Analysis(settings, output, unreadable, kept, fonts, shown, typed=to_type(data, system, extra))
+
+
+def to_type(files, system, extra=()):
+    """The words that the player has to type, for the game profile (see typed_words), or None. files: the RpgMakerFile
+    of the game, with their final units; extra: [(path, file)] of the plugins, which only have texts."""
+    words = typed_words.in_events(files, system)
+    units = [u for f in [*files, *(f for _full, f in extra)] for u in f.units.values()] if words else []
+    return typed_words.profile_entry(words, [u.text for u in units if u.kind in MESSAGES or u.kind == "help"],
+                                     [u.text for u in units])
 
 
 def learn(files, settings, widths, old, title, search):
@@ -1118,10 +1130,18 @@ def is_sentence(text):
 
 
 def external_texts(root, known=()):
-    """How many sentences there are in the .csv, .tsv and .txt files that only a plugin of the game reads: those that
-    the plugins, or their parameters, name (in the data folder, without the extension too). known: the paths of those
-    that are translated."""
-    code, sentences = None, set()
+    """How many sentences there are in the files of plugin_tables. known: the paths of those that are translated."""
+    sentences = set()
+    for path in plugin_tables(root, known):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            sentences.update(line for line in f.read().split("\n") if is_sentence(line))
+    return len(sentences)
+
+
+def plugin_tables(root, known=()):
+    """The paths of the .csv, .tsv and .txt files that only a plugin of the game reads: those that the plugins, or their
+    parameters, name (in the data folder, without the extension too), less the known ones."""
+    code = None
     known = {os.path.normcase(os.path.abspath(p)) for p in known}
     for at, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d.lower() not in (
@@ -1133,12 +1153,9 @@ def external_texts(root, known=()):
                 continue
             code = "\n".join(_plugin_code(root)).lower() if code is None else code
             name = name.lower()
-            if name not in code and not (os.path.basename(at).lower() == "data" and re.search(
-                    r"[\"'`/\\]%s\\*[\"'`]" % re.escape(name.rpartition(".")[0]), code)):
-                continue
-            with open(path, encoding="utf-8", errors="replace") as f:
-                sentences.update(line for line in f.read().split("\n") if is_sentence(line))
-    return len(sentences)
+            if name in code or os.path.basename(at).lower() == "data" and re.search(
+                    r"[\"'`/\\]%s\\*[\"'`]" % re.escape(name.rpartition(".")[0]), code):
+                yield path
 
 
 def _plugins(root):

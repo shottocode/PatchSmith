@@ -128,15 +128,16 @@ class Checks:
         self.dest = project.profile["target_language"]
         self.renpy = project.profile.get("engine") == "renpy"
         self.protected = tuple(sorted(set(project.codes) | set(project.active_names(texts))))
-        self.pattern = protected_pattern(self.protected)
+        self.pattern, self.project = protected_pattern(self.protected), project
 
     def problems(self, original, translated):
         """Empty: the translation can be used."""
-        found = entry_problems(original, translated, self.dest, self.pattern)
+        typed = tuple(self.project.typed_in(original))
+        found = entry_problems(original, translated, self.dest, self.project.pattern_of(original, self.pattern))
         if original == translated or found:
             return found
         # (a value at the start with its sign, "+25% damage", is a code only there: the numbers are already compared)
-        theirs, ours = (collections.Counter(c for c in protect(t, self.protected)[1] if c[0] not in "+-\u2212")
+        theirs, ours = (collections.Counter(c for c in protect(t, self.protected + typed)[1] if c[0] not in "+-\u2212")
                         for t in (original, translated))
         if theirs != ours or self._added(original, translated):
             found.append("placeholders")

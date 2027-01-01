@@ -10,7 +10,7 @@ import os
 import re
 import stat
 
-from .text import is_readable_text
+from .text import _CJK, is_readable_text
 
 # All the files PatchSmith creates in the game's folder contain this marker in their name.
 MARKER = "patchsmith-"
@@ -214,14 +214,32 @@ def leaves(data, path=(), pattern=""):
         yield path, pattern, data
 
 
+_WORD = re.compile(r"[^\W\d_]+")
+# instructions and conditions for the game: "player.gold == 10", "variable.door_open = 0.0;", "hasKey('red') && night",
+# not "wait...<br>I hear something", "a.k.a. <b>the boss</b>"
+_FORMULA = re.compile(r"!?[a-z_$][\w.$\[\]]*(?:\(.*\))?\s*(?:[=!<>]=|&&|\|\|).*|"
+                      r"(?=[\w$]+[.\[]|[a-z$]*_)[a-z_$][\w$]*(?:\.[\w$]+|\[[^\[\]\n]*\])*\s*[-+*/]?"
+                      r"(?:[=>]|<(?!/?[a-z][^<>]*>))\s*\S.*|"
+                      r"[a-z_$][\w.$\[\]]*\s*[-+*/]?=.*;\s*|[a-z_$][\w.$]*\(.*\)\s*;?\s*", re.S)
+
+
+def is_sentence(text):
+    """True for a readable text of at least three words (or eight signs of a language without spaces)."""
+    return (len(_WORD.findall(text)) >= 3 or len(_CJK.findall(text)) >= 8) and not _FORMULA.fullmatch(text)
+
+
 def schema_stats(data, max_examples=3):
-    """For each schema: how many strings, how many readable, characters, examples."""
+    """For each schema: how many strings, how many readable, how many of these are sentences or formulas, characters,
+    examples."""
     stat = {}
     for _, pattern, value_ in leaves(data):
-        s = stat.setdefault(pattern, {"strings": 0, "readable": 0, "chars": 0, "examples": []})
+        s = stat.setdefault(pattern, {"strings": 0, "readable": 0, "sentences": 0, "formulas": 0, "chars": 0,
+                                     "examples": []})
         s["strings"] += 1
         if is_readable_text(value_):
             s["readable"] += 1
+            s["sentences"] += is_sentence(value_)
+            s["formulas"] += bool(_FORMULA.fullmatch(value_))
             s["chars"] += len(value_)
             if len(s["examples"]) < max_examples:
                 s["examples"].append(value_[:90].replace("\n", " / "))
@@ -237,13 +255,22 @@ def technical_key(pattern):
     return key.lower() in TECHNICAL_KEYS or bool(_TECHNICAL_SUFFIX.search(key))
 
 
+_CODE_NAME = re.compile(r"[a-z\d_./-]+")
+MIN_RECORDS = 3  # files of a folder with the same keys: a file for each object of the game, not the parts of a table
+
+
+def has_codes(data):
+    """True if a technical key has the name of something of the game ("sprite": "tiger"), not a text ("Sound")."""
+    return any(technical_key(pattern) and _CODE_NAME.fullmatch(v) for _, pattern, v in leaves(data))
+
+
 def suggest_schemas(stat):
     """Splits the schemas into (include, exclude) with generic rules."""
     include, exclude = [], []
     for pattern, s in sorted(stat.items()):
         if s["readable"] == 0:
             continue
-        if technical_key(pattern):
+        if technical_key(pattern) or 2 * s["formulas"] > s["readable"]:
             exclude.append(pattern)
         else:
             include.append(pattern)

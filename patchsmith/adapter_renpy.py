@@ -34,7 +34,7 @@ import struct
 import warnings
 import zlib
 
-from . import language, legacy, names as game_names, renpy_code
+from . import language, legacy, names as game_names, renpy_code, typed_words
 from .adapter_csv import column_language
 from .adapter_webjson import write_atomic
 from .characters import Filter, adapt_chars, undrawable
@@ -752,8 +752,13 @@ def speaker_name(expression, characters, strings):
     expression = (expression or "").strip()
     if not expression or expression in _NOBODY:
         return None
-    name = literal(expression)
-    name = name if name is not None else characters.get(expression, expression)
+    made = _CHARACTER.match("_ = " + expression)
+    if made:  # Character("Old man") "Hello"
+        name = _character_name(made.string, made)
+        name = expression if name == "_" else name
+    else:
+        name = _python_value(expression)
+        name = name if name is not None else characters.get(expression, expression)
     for _ in range(9):  # made from another character, which can be made from another one
         if isinstance(name, tuple) and len(name) == 2:
             name = None if name[1] in _NOBODY else characters.get(name[1])
@@ -1005,7 +1010,31 @@ _NOT_SAY = set(("$|python|define|default|image|transform|style|show|scene|hide|w
                 "return|pass|pause|window|nvl|on|camera|rpy|testcase|layeredimage|init|translate|menu|label|screen|"
                 "if|elif|else|while|for|one_line_python|old|new|IF|ELIF|ELSE").split("|"))
 _SAY = re.compile(r"([A-Za-z_]\w*(?:\.\w+|\[[^\]\"'`]*\]|\([^()\"'`]*\))*)((?:\s+(?:[-@]\s*)?\w+)*?)\s*(?=r?[\"'`])")
+# a character written on the spot: Character("???", color="#fff") "Who is there?", chars["mara"] "Hi."
+_SAYING = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*")
+_IN_CALL = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[(\[{]|[)\]}]|[^\"'`()\[\]{}]+", re.S)
+_AFTER_CALL = re.compile(r"(?:\s+(?:[-@]\s*)?\w+)*?\s*(?=r?[\"'`])")
 _AFTER_SAY = re.compile(r"\s*(?:$|\(|nointeract\b|with\b|id\b)")
+
+
+def _speaking(text):
+    """Where the one who says a line ends, if it is a name with brackets that contain strings, or None."""
+    m = _SAYING.match(text)
+    if not m or m.group() in _NOT_SAY:
+        return None
+    pos, closing = m.end(), []
+    while closing or text[pos:pos + 1] in ("(", "["):
+        m = _IN_CALL.match(text, pos)
+        if not m:
+            return None
+        pos = m.end()
+        if m.group() in ("(", "[", "{"):
+            closing.append({"(": ")", "[": "]", "{": "}"}[m.group()])
+        elif m.group() in (")", "]", "}") and m.group() != closing.pop():
+            return None
+        if not closing:
+            pos = re.compile(r"(?:\.\w+)*").match(text, pos).end()
+    return pos
 
 
 def _say_parts(text):
@@ -1017,10 +1046,26 @@ def _say_parts(text):
             return text[:end].strip(), second, end2
         return None, said, end
     m = _SAY.match(text)
-    if not m or m.group(1) in _NOT_SAY:
+    if m:
+        who, end = m.group(1), m.end()
+    else:
+        end = _speaking(text) if "(" in text or "[" in text else None
+        m = _AFTER_CALL.match(text, end) if end else None
+        if not m:
+            return None
+        who, end = text[:end], m.end()
+    if who in _NOT_SAY:
         return None
-    said, end = script_string(text, m.end())
-    return (m.group(1), said, end) if said is not None else None
+    said, end = script_string(text, end)
+    return (who, said, end) if said is not None else None
+
+
+def _say(said, texts):
+    """A dialogue read by _say_parts."""
+    for t in said[1]:
+        texts.say(said[0], t)
+    if said[0] and said[0][-1] in ")]":  # _("Old man") "Hello"
+        texts.code(said[0], expression=True)
 
 
 def _subtree(node):
@@ -1098,8 +1143,7 @@ def _script_lines(nodes, texts):
         else:
             said = None if word in _NOT_SAY and word else _say_parts(text)
             if said and not below and _AFTER_SAY.match(text, said[2]):
-                for t in said[1]:
-                    texts.say(said[0], t)
+                _say(said, texts)
                 texts.code(text[said[2]:])
             elif below and word and word not in _NOT_SAY and text.endswith(":"):
                 texts.code(text)  # a statement made by the developer, with others inside
@@ -1114,8 +1158,8 @@ def _menu_lines(nodes, texts):
         first, end = script_string(text)
         if first is None or script_string(text, end)[0] is not None:
             said = None if re.match(r"(?:with|set)\b", text) else _say_parts(text)
-            for t in said[1] if said else ():  # the question asked by a character
-                texts.say(said[0], t)
+            if said:  # the question asked by a character
+                _say(said, texts)
         elif text[end:].strip():
             choices += first[:1]
             texts.code(text[end:])
@@ -1261,7 +1305,8 @@ class Found:
     """The texts of a game: 'entries' {text looked up by the engine: [(source text, kind)]}, 'dialogues' (to detect the
     language), 'default' (what the original language shows in place of a text), 'foreign' (translations inside the
     game), 'fonts', 'unread' [(file, reason)], 'variable' dialogues with the old %(name)s, whose text is known only
-    while playing; 'start' and 'language_menu' as in Texts (the menu also when some script could not be read)."""
+    while playing; 'start' and 'language_menu' as in Texts (the menu also when some script could not be read); 'typed'
+    the words that the player has to type (typed_words.profile_entry)."""
 
     def __init__(self):
         self.entries, self.dialogues, self.foreign, self.fonts, self.default = {}, [], {}, {}, {}
@@ -1271,6 +1316,7 @@ class Found:
         self.start, self.language_menu = None, False
         self.said = []  # [(source text, name of who says it)]
         self.values, self.built = set(), 0  # the variables whose value is translated; texts put together while playing
+        self.typed = None
 
     def sources(self):
         """The texts to translate, once each and in order."""
@@ -1474,14 +1520,18 @@ def _unmarked(own, found, characters):
     code, output = renpy_code.Collector(), Texts()
     for texts in own:
         code.extend(texts.unmarked)
-    speaking = {who for texts in own for who in texts.speakers.values() if who}
-    speaking = sorted(filter(None, map(literal, speaking)))
+    speakers = {who for texts in own for who in texts.speakers.values() if who}
+    speaking = sorted(filter(None, map(literal, speakers)))
     shown = [t for texts in own for e in texts.events for t in ([e[-1]] if e[0] != "menu" else e[1] + e[2])]
     more, found.values, found.built = renpy_code.settle(code, characters, speaking, shown,
                                                         game_names.common_words(found.dialogues))
     for t in more:
         output.string(t)
     _entries(output, found)
+    words, compared = renpy_code.answers(code, characters, speaking, shown + more, speakers)
+    found.values -= compared  # ("[password]" shown in a sentence: it is the word to type)
+    spoken = [found.default.get(k, k) for k in (t.replace("%%", "%") for t in found.dialogues)]
+    found.typed = typed_words.profile_entry(words, spoken + found.dialogues, found.sources())
     # a text that is only a variable ("[quest.title]") has nothing to translate, but its value has
     for t in shown + more:
         if t not in found.entries and renpy_code.inside(t) & found.values:

@@ -27,7 +27,7 @@ from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
                glossary, interruption, language, legacy, main_character, names as game_names, progress,
-               plurals, rpgmaker_terms, same_names, speakers, trial, vulgar)
+               plurals, rpgmaker_terms, same_names, speakers, trial, typed_words, vulgar, web_texts)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -163,9 +163,12 @@ def _move(src_lang, a):
         return False
 
 
-def capitalize_like(original, translated):
-    """If the original starts with a capital letter, so does the translation (Google writes 'francese' for 'French')."""
-    if original[:1].isupper() and translated[:1].islower():
+def capitalize_like(original, translated, kept=()):
+    """If the original starts with a capital letter, so does the translation (Google writes 'francese' for 'French').
+    kept: the codes, names and words to type of the original (text.protect), which stay as they are also at the
+    start."""
+    if original[:1].isupper() and translated[:1].islower() and not any(
+            translated.startswith(p) and not translated[len(p):len(p) + 1].isalpha() for p in kept if p):
         return translated[:1].upper() + translated[1:]
     return translated
 
@@ -649,6 +652,8 @@ class Project:
         self.received = None  # what a shared translation gave to the last translation (see shared_translation.take)
         self._names = ()  # game names not to translate, for the texts of this translation (_prepare_names)
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
+        self._typed = None  # the words to type, in the texts that say them (typed_in)
+        self.origin = None  # the language of the game, once it is known (translate)
         self._same = {}  # the names of the game that the next lines must say as elsewhere (see same_names.settle)
         self.same_names = set()  # the texts redone for them, and those that came from the memory of all the games
         self._from_shared, self._names_notes, self._live_names, self._user_chose = set(), None, None, False
@@ -1043,10 +1048,38 @@ class Project:
         self._who = who if effect else None
         self._characters, self._lines_of = speakers.read(speakers.path(self.profile, self.test)) if effect else ({}, {})
 
-    def _protected(self):
-        """The game's codes and names to protect in the texts to translate (text.protect)."""
+    def _protected(self, text=None):
+        """The game's codes and names to protect in the texts to translate (text.protect). text: the one (or its line)
+        they are for, which may have words of its own (typed_in)."""
         codes = self.codes if hasattr(self, "profile") else []
-        return tuple(sorted(set(codes) | set(getattr(self, "_names", ()))))
+        return tuple(sorted(set(codes) | set(getattr(self, "_names", ())) | set(self.typed_in(text) if text else ())))
+
+    def typed_in(self, text):
+        """The words of a text, or of one of its lines, that the player has to type as they are: see typed_words."""
+        if getattr(self, "_typed", None) is None:
+            self._typed = {}
+            known = getattr(self, "profile", {}).get("typed_words") or {}
+            for whole, words in known.get("kept") or ():
+                for piece in {whole, *(line for _, line, _ in split_lines(whole))}:
+                    inside = {w for w in words if w in piece}
+                    if inside:
+                        self._typed.setdefault(piece, set()).update(inside)
+        return self._typed.get(text, ())
+
+    def set_typed(self, known):
+        """The words to type as they are in the game now (typed_words.profile_entry, or None)."""
+        typed_words.note(self.profile, known)
+        self._typed = None
+
+    def pattern_of(self, text, pattern):
+        """'pattern' (the protected_pattern of _protected) for this text, with the words to type that it has."""
+        return protected_pattern(self._protected(text)) if self.typed_in(text) else pattern
+
+    def _broken(self, text, translated):
+        """Glossary.broken, without the terms that in this text are the word to type."""
+        absent, version = self._glossary.broken(text, translated)
+        kept = [w.casefold() for w in self.typed_in(text)] if absent else ()
+        return [n for n in absent if not any(n.casefold() in w or w in n.casefold() for w in kept)], version
 
     def _outside_glossary(self, text):
         """The terms of the user's glossary that the saved translation of a text does not use, if it is a machine
@@ -1054,7 +1087,7 @@ class Project:
         v = self.memory.get(text)
         if not self._glossary or not self.is_machine(text):
             return []
-        absent, version = self._glossary.broken(text, v)
+        absent, version = self._broken(text, v)
         problem = self._problems.get(text) or {}
         return [] if absent and problem.get("glossary") == version and problem.get("value") == v else absent
 
@@ -1133,7 +1166,7 @@ class Project:
                 continue
             for (_, n, _), (_, v, _) in zip(parts, saved):
                 if n in protected and v:
-                    v, codes = protect(v, self._protected())
+                    v, codes = protect(v, self._protected(n))
                     # with the same codes, in the same order, and as good as a new one must be
                     if codes == protected[n][1] and not glossary.missing(self._glossary.found(
                             protected[n][0]), v) and not translation_problems(protected[n][0], v, dest):
@@ -1216,7 +1249,7 @@ class Project:
             entry, v = self._problems.get(t) or {}, self.memory.get(t)
             if not self._glossary and not entry.get("glossary"):
                 continue
-            absent, version = self._glossary.broken(t, v) if self.is_machine(t) else ([], "")
+            absent, version = self._broken(t, v) if self.is_machine(t) else ([], "")
             if absent and not asked and self._why_outside(absent) == OTHER_NAME:
                 continue
             if absent and (t in self._succeeded or t in failed):
@@ -1276,7 +1309,7 @@ class Project:
                 redo[t] = problem.get("reason") or "not suitable for the game"
                 continue
             references = ((contexts or {}).get(t) or {}).get("references") or {}
-            reasons = entry_problems(t, v, dest, pattern, list(references.values()))
+            reasons = entry_problems(t, v, dest, self.pattern_of(t, pattern), list(references.values()))
             if reasons:
                 redo[t] = "suspicious saved translation (%s)" % ", ".join(reasons)
         if redo:
@@ -1408,6 +1441,7 @@ class Project:
             orig, reason = language.detect(texts)
             self.log("Game language detected: %s" % language.label(orig))
             self.log(DETAIL + "  (language detected from: %s)" % reason)
+        self.origin = orig
         if orig.split("-")[0] == dest.split("-")[0]:
             name = language.already_label(orig, dest)
             self.log("The game is already in %s: nothing to translate." % name)
@@ -1514,8 +1548,8 @@ class Project:
             if not _is_short(t) or shared.get(t) == v:
                 continue
             already = self._shared_origin.get(t) or {}
-            # left as it is: only in this game; and in another one the main character can be another
-            if v.strip() == t.strip() or t in self._said_to:
+            # left as it is, or with a word to type: only in this game; in another one the main character can be another
+            if v.strip() == t.strip() or t in self._said_to or self.typed_in(t):
                 if t in shared and already.get("by_hand") and already.get("game") == name:  # (fixed before)
                     del shared[t], self._shared_origin[t]
                     additions += 1
@@ -1630,8 +1664,8 @@ class Project:
             self._note_fast(succeeded)
             if shared is not None:
                 self._update_shared(shared, orig, dest, [t for t in new_lines if not self._in_glossary(t) and
-                                                         t not in self.same_names and not self._persons(t, orig)],
-                                    before)
+                                                         t not in self.same_names and not self._persons(t, orig) and
+                                                         not self.typed_in(t)], before)
             failed, has_changed = set(self.last_failed), False
             for t in unique:
                 entry = self._problems.get(t)
@@ -1717,7 +1751,7 @@ class Project:
             redo.pop(t, None)
         self._current_texts = [t for t in unique if t not in standard]  # (the others are not asked shorter)
         own |= ready  # (alone, in another game, it can be another word)
-        own |= {t for t in unique if self._in_glossary(t) or self._persons(t, orig)}
+        own |= {t for t in unique if self._in_glossary(t) or self._persons(t, orig) or self.typed_in(t)}
         # a translation of this game made by someone else, if there is one; the user's glossary comes first
         from . import shared_translation
         if shared_translation.take(self, unique, redo) and self.recovery and getattr(backend, "uses_context", False):
@@ -1894,7 +1928,7 @@ class Project:
                     (self._problems.get(t) or {}).get("where") == "game":
                 continue
             references = ((contexts or {}).get(t) or {}).get("references") or {}
-            reasons = entry_problems(t, v, dest, pattern, list(references.values()))
+            reasons = entry_problems(t, v, dest, self.pattern_of(t, pattern), list(references.values()))
             if not reasons and v == before.get(t) and t not in self._for_character:
                 reasons = ["the same as before"]
             if reasons:
@@ -1935,7 +1969,7 @@ class Project:
             if self._persons(t, orig) or t in self._said_to or auto == "" and (self._in_glossary(t) or t in ready):
                 continue  # (in another game the person can be another one, and the glossary too: see put_back; a
                 # translation of the translator, chosen instead of a ready one, is not a fix: see chosen_by_user)
-            if v.strip() == t.strip():  # left as it is (e.g. a name): holds only for this game
+            if v.strip() == t.strip() or self.typed_in(t):  # left as it is (e.g. a name): holds only for this game
                 continue
             already = self._shared_origin.get(t) or {}
             if shared.get(t) == v or (already.get("by_hand") and already.get("game") != self.profile.get("name")):
@@ -2122,7 +2156,7 @@ class Project:
         shortened = []
         for group in _groups(list(long_labels), getattr(backend, "max_texts", TEXTS_PER_GROUP)):
             interruption.check()
-            protected = {t: protect(t, self._protected()) for t in group}
+            protected = {t: protect(t, self._protected(t)) for t in group}
             requests = []
             for t in group:
                 c = (contexts or {}).get(t) or {}
@@ -2141,12 +2175,12 @@ class Project:
             for t, response in zip(group, responses):
                 old_folder = self.memory[t]
                 new_value = restore_placeholders(response, protected[t][1], protected[t][0]) if response else None
-                new_value = capitalize_like(t, new_value) if new_value else None
+                new_value = capitalize_like(t, new_value, protected[t][1]) if new_value else None
                 references = list((((contexts or {}).get(t) or {}).get("references") or {}).values())
                 if new_value and new_value.strip() and not _unchanged(t, new_value) \
                         and _weight(new_value) < _weight(old_folder) \
-                        and not self._glossary.broken(t, new_value)[0] \
-                        and not entry_problems(t, new_value, dest, pattern, references):
+                        and not self._broken(t, new_value)[0] \
+                        and not entry_problems(t, new_value, dest, self.pattern_of(t, pattern), references):
                     self.memory[t] = new_value
                     shortened.append(t)
                 # still too long: it stays noted (the shorter one too); if it fits, it leaves the list
@@ -2357,7 +2391,7 @@ class Project:
         cores_ok = getattr(self, "_cores_ok", {})
         cores = list(dict.fromkeys(n for parts in split_parts.values() for _, n, _ in parts
                                     if _to_translate(n) and not (step and n in cores_ok)))
-        protected = {n: protect(n, self._protected()) for n in cores}
+        protected = {n: protect(n, self._protected(n)) for n in cores}
         # a line made only of the game's codes and names ('Cup Dog Games') stays as it is, without asking for it
         unchanged = {n: n for n in cores if protected[n][1] and not _to_translate(_TOKEN.sub("", protected[n][0]))}
         terms = getattr(self, "_glossary", None)  # a line that is a term of the user's glossary: its translation
@@ -2410,7 +2444,7 @@ class Project:
                 raise
             for n, restored_text in fallback.items():
                 if restored_text:
-                    mapping[n] = capitalize_like(n, restored_text)
+                    mapping[n] = capitalize_like(n, restored_text, protected[n][1])
         self.last_group = {"split": split_parts, "protected": protected, "mapping": mapping,
                            "fallen_back": to_fall_back}
         return self._in_memory(split_parts, mapping)
@@ -2424,7 +2458,7 @@ class Project:
             if restored_text is None and protected[n][1] and t:
                 to_fall_back.append(n)
             elif restored_text:
-                mapping[n] = capitalize_like(n, restored_text)
+                mapping[n] = capitalize_like(n, restored_text, protected[n][1])
         return mapping, to_fall_back
 
     def _in_memory(self, split_parts, mapping):
@@ -2477,7 +2511,8 @@ class Project:
             except Exception as e:  # noqa: BLE001 - the new rounds are an extra: the translations made are written
                 self.log("  ! new pass failed (%s: %s)" % (type(e).__name__, e))
                 self.last_error = e
-            self._cores_ok.update({n: capitalize_like(n, r) for n, r in fallback.items() if r})
+            self._cores_ok.update({n: capitalize_like(n, r, protect(n, self._protected(n))[1])
+                                   for n, r in fallback.items() if r})
             remaining += self._in_memory(split_parts, {})
             self._save_memory()
         # no automatic model switch: the one chosen by the user is used (the Quality model instead of the Fast
@@ -2497,7 +2532,7 @@ class Project:
             for _, n, _ in split_lines(t):
                 if not n or not _to_translate(n) or n in self._cores_ok:
                     continue
-                proposal = self._seen_rejects.get(protect(n, self._protected())[0])
+                proposal = self._seen_rejects.get(protect(n, self._protected(n))[0])
                 if proposal:
                     reasons += [m for m in proposal[1] if m not in reasons]
             output[t] = ("rejected by the checks (%s)" % ", ".join(reasons)) if reasons else \
@@ -2511,7 +2546,7 @@ class Project:
         prepared, unique_pieces, piece_round = {}, [], {}
         code = re.compile(r"\[\[\d+\]\]")
         for core in cores:
-            text, placeholders = protect(core, self._protected())
+            text, placeholders = protect(core, self._protected(core))
             pieces = re.split(r"(\[\[\d+\]\])", text)
             if sentences:  # also between one sentence and the next (the spaces between sentences stay as they are)
                 pieces = [x for p in pieces for x in
@@ -3128,7 +3163,8 @@ class Project:
 
     def _apply_tyrano(self, entry):
         """Scenario file of TyranoScript (adapter_tyrano). The letters the game's font lacks are drawn by the engine (a
-        browser) with another one: nothing to adapt."""
+        browser) with another one: nothing to adapt. A file that cannot be written again goes back to the original, and
+        the outcome says it: the rest of the story goes on."""
         f, units = self._load(entry)
         if units is None:
             self.log("  %s: This file no longer exists in the game, so I'm skipping it" % entry["path"])
@@ -3136,15 +3172,22 @@ class Project:
         replacements = {pos: self.plain(self.memory[text]) for pos, text in units
                         if isinstance(self.memory.get(text), str) and self.memory[text].strip()}
         originals = dict(units)
-        data_bytes, rejected = f.serialize({pos: t for pos, t in replacements.items() if t != originals[pos]},
-                                           self.profile["target_language"])
+        path = self._game_path(entry["path"])
+        try:
+            data_bytes, rejected = f.serialize({pos: t for pos, t in replacements.items() if t != originals[pos]},
+                                               self.profile["target_language"])
+        except Exception as e:  # noqa: BLE001 - whatever it is, it must not leave the game translated halfway
+            self.log("  ! %s skipped: %s" % (entry["path"], str(e) if isinstance(e, ValueError) else repr(e)))
+            self.profile["texts_left_in"] = "files"
+            units, replacements, rejected = [], {}, {}
+            with open(self._original(path, entry=entry), "rb") as source:
+                data_bytes = source.read()
         for pos, reason in rejected.items():
             del replacements[pos]
             self._refuse(originals[pos], reason, entry)
         self._rejected += len(rejected)
         missing = len(units) - len(replacements)
         self._remaining(t for pos, t in units if pos not in replacements)
-        path = self._game_path(entry["path"])
         self._prepare_write(path, data_bytes)
         adapter_webjson.write_atomic(path, data_bytes)
         self._writes += 1
@@ -3340,9 +3383,11 @@ class Project:
             self.log("  ! %s: Tag insertion failed, interface NOT modified" % entry["path"])
             return 0, len(units)
         html_bytes = adapter_webui.encode_html(new_html, encoding)
+        others = [(t, v) for t, v in self.for_game().items() if t not in dictionary and isinstance(v, str)]
         script_bytes = adapter_webui.generate_script(
             dictionary, adapter_webui.made_with_construct(os.path.dirname(index)),
-            self.profile.get("engine") == "rpgmaker").encode("utf-8")
+            self.profile.get("engine") == "rpgmaker",
+            web_texts.inside_translations(dictionary, others)).encode("utf-8")
         script = os.path.join(os.path.dirname(index), adapter_webui.SCRIPT_NAME)
 
         # 1) backup and record (fingerprint and created file) before any writing

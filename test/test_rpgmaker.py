@@ -8,6 +8,7 @@ Usage: python -I test/test_rpgmaker.py <test_folder_that_does_not_exist>
   choices follow them; names the plugins look up stay; second run, game update, Restore originals identical;
 - a game translated by the old experimental procedure: first back to the original, with the translations kept;
 - MZ: speaker's name, font and sizes from System.json, plugin that wraps by itself, files with BOM, \\u or indentation;
+- the words that the player has to type (Name Input Processing), which stay in their clues;
 - refused with the reason: encrypted data, game in a single file, two games, anti-cheat; the game's own Italian; the
   game open.
 The texts of the plugins: test_rpgmaker_plugins. XP, VX and VX Ace: test_rgss.
@@ -29,7 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fake_unity  # noqa: E402
 from patchsmith import (adapter_rpgmaker as rpg, auto as automatic, checks, corrections,  # noqa: E402
                         outcome as outcomes, project, scan, speakers, system as computer)
-from patchsmith.backend import Local, create_backend  # noqa: E402
+from patchsmith.backend import Fake, Local, create_backend  # noqa: E402
+from patchsmith.text import DETAIL  # noqa: E402
 
 OUTCOMES = []
 FACE = ["Actor1", 0, 0, 2]
@@ -947,6 +949,74 @@ def test_folders(base):
     check("and Restore originals gives back the game as it was", fingerprints(folder) == before)
 
 
+def typed(base, number, commands, before=(), party=()):
+    """(words, {text: those kept in it}) that the player has to type, in a game with these commands."""
+    folder = os.path.join(base, "Game %d" % number)
+    mv_game(folder, [None, event(1, "Talk", list(before) + END), event(2, "Door", list(commands) + END)])
+    system_ = data_of(folder, "www/data/System.json")
+    write(folder, {"www/data/System.json": compact(dict(system_, partyMembers=list(party)))})
+    found = rpg.analyse(folder, os.path.join(folder, "www"), "MV").typed
+    return (found["words"], {t: w for t, w in found["kept"]}) if found else ([], {})
+
+
+def test_typed(base):
+    """The words that the player has to type: the name of a character that the events ask for and compare."""
+    ask, door = command(303, 2, 12), command(111, 4, 2, 1, "moonlight")
+
+    def script(code, number=111):
+        return command(number, 12, code) if number == 111 else command(number, code)
+    cases = (  # commands, sentences, party, words
+        ([ask, door], (), [1], ["moonlight"]), ([ask, door, command(111, 4, 2, 1, "")], (), [1], ["moonlight"]),
+        ([ask, script("$gameActors.actor(2).name().toLowerCase() === 'moonlight'")], (), [1], ["moonlight"]),
+        ([ask, script("\"Old Oak\" == $gameActors.actor( 2 ).name()")], (), [1], ["Old Oak"]),
+        ([ask, script("['oak', \"elm\"].includes($gameActors.actor(2).name().trim())")], (), [1], ["elm", "oak"]),
+        ([ask, script("if ($gameActors.actor(2)._name != 'oak') {", 355)], (), [1], ["oak"]),
+        # the hero, the name of a character, numbers; a comparison without anything typed, or with another character
+        ([ask, door], (), [1, 2], []), ([ask, command(129, 2, 0, 1), door], (), [1], []),
+        ([ask, door], message("Your name is \\N[2], then."), [1], []), ([door], (), [1], []),
+        ([ask, door], [command(101, "", 0, 0, 2, "\\N[2]"), command(401, "Hello, my old friend.")], [1], []),
+        ([ask, door, command(102, ["\\n[2]!", "No"], 1, 0, 2, 0)], (), [1], []),
+        ([ask, command(111, 4, 2, 1, "A")], (), [1], []),
+        ([ask, command(111, 4, 2, 1, "harold"), command(111, 4, 2, 1, "1234")], (), [1], []),
+        ([ask, command(111, 4, 1, 1, "moonlight"), command(111, 4, 2, 0)], (), [1], []),
+        ([ask, script("$gameActors.actor(3).name() == 'oak' && $gameVariables.value(2) == 'elm'")], (), [1], []))
+    wrong = [(n, words) for n, (commands, before, party, words) in enumerate(cases)
+             if typed(base, n, commands, before, party=party)[0] != words]
+    check("the words that the player has to type, not the name of the hero (wrong: %s)" % wrong, not wrong)
+    says = ("Say the word \\C[2]Lantern\\C[0], my friend.", "I lost my \\C[3]lantern\\C[0] near the lake.",
+            "\\.An old lantern\\. is on the table.", "He needs a lantern to read.", "Without a lantern it is dark.")
+    sentences = [c for t in says for c in message(t)] + [command(102, ["Lantern", "Ask about it"], 1, 0, 2, 0)]
+    words, kept = typed(base, 50, [ask, command(111, 4, 2, 1, "lantern")], sentences, party=[1])
+    check("they stay as they are in the sentences that say what to type, not in the others nor in a choice (%r)" % kept,
+          words == ["lantern"] and kept == {says[0]: ["Lantern"], says[1]: ["lantern"]})
+
+    folder = os.path.join(base, "Cellar")
+    clue = ["The old captain whispered: the password of the cellar", "is moonlight. Do not forget it."]
+    mv_game(folder, [None, event(1, "Captain", message(*clue) + END), event(2, "Door", [
+        ask, door, *message("The door opens with a long creak.", indent=1), command(0, indent=1), command(412)] + END)])
+    before, real, log = fingerprints(folder), Fake.translate_lines, []
+    Fake.translate_lines = lambda self, lines, *a, **k: [
+        r and r.replace("moonlight", "chiaro di luna") for r in real(self, lines, *a, **k)]
+    try:
+        _path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", log.append)
+    finally:
+        Fake.translate_lines = real
+    e, events = outcome["outcome"], data_of(folder, "www/data/Map001.json")["events"]
+    shown = " ".join(c["parameters"][0] for c in events[1]["pages"][0]["list"] if c["code"] == 401)
+    check("a game with a password: the clue keeps it (%s), and the final window says to write it in the original "
+          "language, without saying the word" % shown, (
+              completed and e.code == "OK" and "is moonlight. Do not" in shown
+              and e.extra["typed"] == automatic.NOTE_TYPED % "English (en)" and e.extra["typed"] in log[-2]
+              and e.extra["typed"] in outcomes.window(e)["text"] and "moonlight" not in outcomes.window(e)["text"]
+              and not any("moonlight" in r for r in log if not r.startswith(DETAIL))
+              and [c for c in events[2]["pages"][0]["list"] if c["code"] in (303, 111)] == [ask, door]))
+    outcome = {}
+    automatic.reapply(folder, lambda _m: None, test=True, outcome=outcome)
+    check("... also after Reapply", outcome["outcome"].extra.get("typed") == e.extra["typed"])
+    automatic.restore(folder, lambda _m: None, outcome={})
+    check("... and Restore originals gives back the game as it was", fingerprints(folder) == before)
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -961,6 +1031,7 @@ def main(base):
     test_mz(base)
     test_refused(os.path.join(base, "refused"))
     test_folders(os.path.join(base, "folders"))
+    test_typed(os.path.join(base, "typed"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return 1 if failed else 0

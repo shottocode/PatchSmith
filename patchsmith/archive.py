@@ -645,6 +645,7 @@ class Workspace:
         self.path, self.container = _under(folder, container), container
         self.signature = _signature(self.path)
         archive = Archive(self.path)
+        self.names = tuple(archive.files)  # of all its files, also those that are not extracted
         self.folder = tempfile.mkdtemp(prefix="patchsmith-")
         self._delete = weakref.finalize(self, shutil.rmtree, self.folder, True)
         self.root = _under(self.folder, container + "!")
@@ -714,6 +715,18 @@ def workspace(folder, container, fresh=False):
             del _open[old]
         _open[key] = found
     return found
+
+
+def names_in(folder):
+    """The paths (from 'folder', with /) of the files that the archive has there, also those that are not extracted
+    (pictures, sounds), if 'folder' is in one of the last Workspaces."""
+    inside = os.path.join(os.path.abspath(folder), "").lower()
+    for found in _open.values():
+        base = os.path.join(os.path.abspath(found.root), "").lower()
+        if inside.startswith(base):
+            start = inside[len(base):].replace(os.sep, "/")
+            return [n[len(start):] for n in found.names if n.lower().startswith(start)]
+    return []
 
 
 def disk_space(folder):

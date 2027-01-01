@@ -180,6 +180,78 @@ def test_names(base):
     check("names in app.asar: Restore originals", restored(game, before))
 
 
+def test_names_outside(base):
+    """The names written in the data files that are not translated, and those of the pictures."""
+    print("== The names in the other files of the game")
+    beasts = {"Forest Wolf": True, "Cave Bear": True, "Raven": True, "River Snake": False, "Snow Fox": False,
+              "Old Ghost": False, "Lost Monk": False}  # {name: does it have to stay in the file?}
+    goods = {"Iron Axe": True, "Oak Plank": True, "Copper Ring": True, "Silk Rope": False, "Blue Ribbon": False,
+             "Glass Eye": False}
+    story = "All it wants is the %s, so keep your distance and wait for the night."
+    files = {
+        "index.html": page("game.js", body="<p id=t></p>"), "game.js": b"start(load('data/all.json'));",
+        "data/all.json": dump({
+            "beasts": [{"id": n, "key": "snow_fox" if name == "Snow Fox" else "", "name": name,
+                        "picture": "old_ghost.png" if name == "Old Ghost" else "", "description": story % name.lower()}
+                       for n, name in enumerate(beasts)],
+            "goods": [{"name": name, "description": story % name.lower()} for name in goods]}),
+        # too few texts to be translated: they ask for the goods by name
+        "data/recipes.json": dump([{"result": "Iron Axe", "needs": ["Oak Plank:2"]}]),
+        "data/prices.csv": b"item;price\nCopper Ring;30\n",
+        "data/hats.json": dump([{"en": "Blue Ribbon", "de": "Blaues Band"}]), "package.json": RUNTIME["package.json"],
+        "data/readme.txt": b"Silk Rope\n", "words/en.json": dump({"a": "Glass Eye"}),
+        "words/de.json": dump({"a": "Glass Eye"}),
+        "img/forest_wolf.png": b"1", "img/CaveBear.webp": b"2", "img/Raven.png": b"3", "sound/card_river.ogg": b"4",
+        "img/snow_fox.png": b"5", "img/old_ghost.png": b"6", "node_modules/a/lost_monk.png": b"7"}
+    for name, packed_game in (("loose", False), ("in app.asar", True)):
+        game = os.path.join(base, "names-outside" + "-packed" * packed_game, "Game")
+        write(game, {**ELECTRON, "resources/app.asar": asar(files)} if packed_game else {**RUNTIME, **files})
+        before = fingerprints(game)
+
+        def data(rel):
+            return json.loads(asar_files(read(game, "resources", "app.asar"))[rel] if packed_game else
+                              read(game, *rel.split("/")))
+
+        def names(group):
+            return [x["name"] for x in data("data/all.json")[group]]
+
+        functions = [(n, getattr(web_names, n, None)) for n in ("in_other_files", "of_files")]
+        for n, _ in functions:  # as version 0.16.0 did
+            setattr(web_names, n, lambda *a, **k: set())
+        try:
+            translate(game)
+        finally:
+            for n, function in functions:
+                setattr(web_names, n, function)
+        check("names outside, %s: without looking there they were all translated" % name, all(
+            n.startswith("[it] ") for n in names("beasts") + names("goods")))
+        for _ in range(2):
+            outcome, path, log = translate(game)
+            check("names outside, %s: those that have their picture stay, also in a game translated before (%s)" % (
+                name, names("beasts")), outcome.code == "OK" and names("beasts") == [
+                    n if stays else "[it] " + n for n, stays in beasts.items()])
+            check("names outside, %s: those of the recipes and of the prices stay (%s)" % (name, names("goods")),
+                  names("goods") == [n if stays else "[it] " + n for n, stays in goods.items()])
+        script = asar_files(read(game, "resources", "app.asar"))[adapter_webui.SCRIPT_NAME].decode("utf-8") \
+            if packed_game else read(game, adapter_webui.SCRIPT_NAME).decode("utf-8")
+        check("names outside, %s: translated on the screen, and the log says how many" % name, all(
+            '"%s"' % n in script and '"[it] %s"' % n in script for n in (
+                "Forest Wolf", "Cave Bear", "Raven", "Iron Axe", "Oak Plank", "Copper Ring"))
+            and "6 names that the game also uses in its code" in log)
+        check("names outside, %s: the sentences are translated" % name, all(
+            x["description"].startswith("[it] ") for group in data("data/all.json").values() for x in group))
+        check("names outside, %s: Restore originals" % name, restored(game, before))
+
+    game = os.path.join(base, "names-outside-other-page", "Game")
+    write(game, {**ELECTRON, "resources/app/package.json": b'{"name": "game", "main": "main.js"}',
+                 "resources/app/main.js": b"win.loadFile('game.html')", **{
+                     "resources/app/" + k.replace("index.", "game."): v for k, v in files.items()}})
+    outcome, path, log = translate(game)
+    new = [x["name"] for x in loaded(game, "resources", "app", "data", "all.json")["beasts"]]
+    check("names outside, without a page that PatchSmith knows: one word with a picture is not enough (%s)" % new[:4],
+          new[:4] == ["Forest Wolf", "Cave Bear", "[it] Raven", "[it] River Snake"])
+
+
 # --- 2. ink -----------------------------------------------------------------------------------------------------------
 
 def story():
@@ -435,7 +507,8 @@ def main(base):
     os.makedirs(base)
     project.DATA_ROOT = os.path.join(base, "data_folder")
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
-    for test in (test_commands, test_names, test_ink, test_construct, test_line_ends, test_large, test_drawn):
+    for test in (test_commands, test_names, test_names_outside, test_ink, test_construct, test_line_ends, test_large,
+                 test_drawn):
         test(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

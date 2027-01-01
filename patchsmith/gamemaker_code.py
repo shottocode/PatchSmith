@@ -191,13 +191,40 @@ class Code:
 def names_in(data, others=()):
     """The strings of a data.win that its other chunks point to: names of variables, functions, assets... others: more
     pointers to names."""
-    table = pieces(data)
-    start = table["STRG"][0]
-    strings = {p + 4 for p in struct.unpack_from("<%dI" % struct.unpack_from("<I", data, start)[0], data, start + 4)}
+    table, strings = pieces(data), _addresses(data)
     found = strings.intersection(others)
-    for name, (start, size) in table.items():
-        if name not in ("STRG", "TXTR", "AUDO", "CODE"):
-            found |= strings.intersection(struct.unpack_from("<%dI" % (size // 4), data, (start + 3) // 4 * 4))
+    for name in table:
+        if name not in _WITHOUT_NAMES:
+            found |= _pointed(data, strings, table[name])
+    return {read_string(data, p) for p in found}
+
+
+_WITHOUT_NAMES = ("STRG", "TXTR", "AUDO", "CODE")
+_ROOMS = ("ROOM", "SEQN")
+
+
+def _addresses(data):
+    """Where the strings of a data.win are, as the other chunks point to them."""
+    start = pieces(data)["STRG"][0]
+    return {p + 4 for p in struct.unpack_from("<%dI" % struct.unpack_from("<I", data, start)[0], data, start + 4)}
+
+
+def _pointed(data, strings, piece):
+    """Those of the strings that a chunk (its start and its size) points to."""
+    start, size = piece
+    return strings.intersection(struct.unpack_from("<%dI" % (size // 4), data, (start + 3) // 4 * 4))
+
+
+def placed_in_rooms(data):
+    """The sentences that only the rooms and the sequences of a data.win point to: from GameMaker 2024 a text can be
+    placed there without any code. They are only counted: the names of layers and objects, which point to their strings
+    in the same way, are not sentences."""
+    table, strings = pieces(data), _addresses(data)
+    found = {p for name in _ROOMS if name in table for p in _pointed(data, strings, table[name])
+             if sentence(read_string(data, p))}
+    for name in table if found else ():
+        if name not in _WITHOUT_NAMES + _ROOMS:
+            found -= _pointed(data, strings, table[name])
     return {read_string(data, p) for p in found}
 
 
@@ -800,6 +827,9 @@ class Analysis:
 _IDENTIFIER = re.compile(r"^[A-Za-z]\w*$")
 _FILE = re.compile(r"[\\/]\w|\.\w{2,4}$|^\w+://|^#[0-9A-Fa-f]{6}$|^[\w.-]+@[\w.-]+$")
 _WORD = re.compile(r"[^\W\d_]{2,}")
+_LOWERCASE = re.compile(r"[a-z]{2,}$")
+_KEYBOARD = re.compile(r"(enter|space(bar)?|shift|ctrl|alt|esc|escape|tab|backspace|caps(lock)?|insert|del|"
+                       r"page(up|down)|num(pad|lock)|wasd|[lrm]mb)$")
 
 
 def readable(text):
@@ -817,6 +847,13 @@ def label(text):
     return True
 
 
+def lone_word(text):
+    """True for a single lowercase word, as in the menus written all in lowercase ("continue", "quit"): not "btnQuit",
+    "slot1" or "x", nor what is written on a key."""
+    s = text.strip()
+    return bool(_LOWERCASE.match(s)) and not _KEYBOARD.match(s)
+
+
 def sentence(text):
     """True if it is clearly a sentence: at least four words, and one of the signs or capitals of a sentence."""
     s = text.strip()
@@ -827,10 +864,13 @@ def sentence(text):
 
 
 _SIGNS = set("#$%&*+/<=>@[\\]^_`{|}~")
+_LANGUAGES = set(language.NAMES.values()) | language.ENDONYMS
 _HASH = re.compile(r"(?<!\\)#")
 _ORDINARY = re.compile(r"[^\W\d_][^\W\d_A-Z]*(?:[ '-][^\W\d_][^\W\d_A-Z]*)*$")  # "it", "Battle Barge"; not "PLAYER"
 NAME, NO_WORDS, UNSURE, OTHER_LANGUAGE = "also a name in the game", "no words", "not sure that it is shown", \
     "in another language"
+# fewer texts that the game shows and also uses to work are not worth telling: they can be messages for the developer
+MIN_DRAWN = 3
 
 
 class CodeTexts:
@@ -843,10 +883,10 @@ class CodeTexts:
             raise GameMakerError("the game's code is in its executable (YYC)")
         code = Code(data)
         self.data = data
-        self._choose(code, Analysis(code), code.used_as_names())
+        self._choose(code, Analysis(code), code.used_as_names(), placed_in_rooms(data))
 
-    def _choose(self, code, analysis, names):
-        """names: the texts that the game also uses as names."""
+    def _choose(self, code, analysis, names, placed=()):
+        """names: the texts that the game also uses as names; placed: those that are in its rooms."""
         self.strings = code.strings
         self.not_followed = analysis.not_followed
         reasons, shown = collections.defaultdict(set), collections.defaultdict(set)
@@ -862,11 +902,14 @@ class CodeTexts:
                 self.kept[i] = NAME
             elif reasons[text]:
                 self.kept[i] = min(reasons[text])
-            elif DIRECT in shown[text] or sentence(text) or (SHOWN in shown[text] and label(text)):
+            elif DIRECT in shown[text] or sentence(text) or (
+                    SHOWN in shown[text] and (label(text) or lone_word(text))):
                 good.append(i)
             else:
                 self.kept[i] = UNSURE
         self.source = language.detect([code.strings[i] for i in good])[0]
+        self.drawn = {i for i in self.kept if SHOWN in shown[code.strings[i]]}  # surely shown, and still kept
+        self.placed = sorted(t for t in placed if not self._other_language(t))
         self.units, self._hashes = [], set()
         for i in good:
             text = code.strings[i]
@@ -898,10 +941,27 @@ class CodeTexts:
     def texts(self):
         return self.units
 
-    def uncertain(self):
-        """The texts that the player may see and stay in the original language."""
+    def _doubtful(self):
+        """The texts that may be shown, or not."""
         return [self.strings[i] for i, why in self.kept.items() if why not in (NO_WORDS, NAME, OTHER_LANGUAGE)
                 and (sentence(self.strings[i]) or why == UNSURE and label(self.strings[i]))]
+
+    def _seen(self):
+        """The texts that the player surely sees in the original language: those drawn that the game also uses to work
+        (not the names of the languages, the pieces of a path, or a lowercase word that is also a name in the game) and
+        those placed in the rooms."""
+        drawn = {self.strings[i] for i in self.drawn if self.kept[i] not in (NO_WORDS, OTHER_LANGUAGE) and (
+            label(self.strings[i]) or self.kept[i] == "compared" and lone_word(self.strings[i]))}
+        return sorted(t for t in drawn if not t.endswith(("/", "\\")) and t.strip() not in _LANGUAGES
+                      and not self._other_language(t)) + self.placed
+
+    def uncertain(self):
+        """The texts that the player may see and stay in the original language."""
+        return list(dict.fromkeys(self._doubtful() + self._seen()))
+
+    def some_stay(self):
+        """True if the player must be told that some texts stay in the original language."""
+        return bool(self._doubtful()) or len(set(self._seen())) >= MIN_DRAWN
 
     def languages(self):
         """{language: how many sentences written in the code are surely in it}."""

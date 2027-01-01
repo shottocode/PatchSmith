@@ -68,8 +68,9 @@ def is_name(text, english=True, words=2):
 
 def visible(text, codes=()):
     """A text without the game's codes and the names that stay as they are: the translator does not receive them, and a
-    name inside a tag (<sprite="Luna Drop">) is not said to anyone."""
-    return _TOKEN.sub(" ", protect(text, codes)[0])
+    name inside a tag (<sprite="Luna Drop">) is not said to anyone. codes: also the function that gives those of a
+    text (Project._protected)."""
+    return _TOKEN.sub(" ", protect(text, codes(text) if callable(codes) else codes)[0])
 
 
 def _singulars(name, english):
@@ -193,8 +194,8 @@ def while_playing(project, origin):
         project._live_names = {}
         if handles(origin):
             names = Saved(project.memory, is_english(origin))
-            where, _ = _sentences(project.memory, names, names.english, project._protected())
-            names.without = _kept(project.memory, where, project._protected())
+            where, _ = _sentences(project.memory, names, names.english, project._protected)
+            names.without = _kept(project.memory, where, project._protected)
             project._live_names = names
     return project._live_names
 
@@ -220,7 +221,7 @@ def fixed_names(project):
         return isinstance(memory.get(name), str) and is_name(name, english, words=1)
 
     def names_in(text):
-        text = visible(text, project._protected())
+        text = visible(text, project._protected)
         names = [n for n in inside(text, known, english) if n in fixed]
         # a word alone: not where all the words have a capital letter ("Hit and Run", "Friendly Fire")
         title = not any(w[0].islower() for w in _WORD.findall(text) if len(w) > _LINKING) and \
@@ -282,7 +283,7 @@ def leave(project, texts, origin):
     for t in texts:
         v = project.memory.get(t)
         if isinstance(v, str):
-            different = _different(found(visible(t, project._protected()), names, names.english), v,
+            different = _different(found(visible(t, project._protected), names, names.english), v,
                                    project.profile["target_language"])
             if different or t in names:
                 _note(project, t, different, heard=True)
@@ -325,14 +326,14 @@ def _less_translated(name, word, now):
 
 def _questions(project, where, names, dest):
     """[(name, (a sentence, its translation))]: the names that several sentences say differently, to ask how."""
-    codes, output = project._protected(), []
+    codes, output = project._protected, []
     for n, texts in where.items():
         if _noted(project, n).get("heard"):
             continue
         others = [t for t in texts if _speaks(n, visible(t, codes)) and
                   not respected(names[n], project.memory[t], dest)]
         if len(others) >= AGREE:
-            pairs = (_said(n, protect(t, codes)[0], protect(project.memory[t], codes)[0])
+            pairs = (_said(n, protect(t, codes(t))[0], protect(project.memory[t], codes(t))[0])
                      for t in sorted(others, key=len))
             output += [(n, p) for p in [p for p in pairs if p][:HEARD]]
     return output
@@ -344,13 +345,13 @@ def _heard(project, backend, orig, dest, where, names, questions):
     from .backend import _weight
     answers = backend.translate_lines([n for n, _ in questions], orig, dest, contexts=[
         {"glossary": {a: b}} for _, (a, b) in questions])
-    proposals, codes = collections.defaultdict(collections.Counter), project._protected()
+    proposals, codes = collections.defaultdict(collections.Counter), project._protected
     for (n, _), v in zip(questions, answers):
         v = (v or "").strip().rstrip(".!:,;").strip("\"\u00ab\u00bb\u201c\u201d\u201e ")
         v = capitalize_like(n, _without_article(v, names[n], dest))
         if v and "\n" not in v and len(v.split()) <= len(n.split()) + 3 and not _less_translated(n, v, names[n]):
             proposals[n][v] += 1
-    changed, pattern = {}, protected_pattern(codes)
+    changed, pattern = {}, protected_pattern(codes())
     for n, words in proposals.items():
         voices = [project.memory[t] for t in where[n] if _speaks(n, visible(t, codes))]
 
@@ -379,7 +380,7 @@ def _better(project, text, old, new, names, counts, dest, context=None):
         return False  # (it would not fit: see Project._shorten)
     broken = project._glossary.broken
     return len(broken(text, new)[0]) <= len(broken(text, old)[0]) and not entry_problems(
-        text, new, dest, protected_pattern(project._protected()), references)
+        text, new, dest, protected_pattern(project._protected(text)), references)
 
 
 def keep_better(project, before, orig, dest, contexts=None):
@@ -390,7 +391,7 @@ def keep_better(project, before, orig, dest, contexts=None):
         new = project.memory.get(t)
         if t in project._succeeded and isinstance(old, str) and new != old:
             names = project._glossary.found(t)
-            counts = inside(visible(t, project._protected()), names.__contains__, english)
+            counts = inside(visible(t, project._protected), names.__contains__, english)
             if not _better(project, t, old, new, names, counts, dest, (contexts or {}).get(t)):
                 project.memory[t] = old
                 back.append(t)
@@ -419,7 +420,7 @@ def settle(project, backend, orig, dest, contexts=None):
     ours = now | set(getattr(project, "_current_texts", ())).intersection(project.fast_texts())
     if not ours:
         return False
-    english, memory, codes = is_english(orig), project.memory, project._protected()
+    english, memory, codes = is_english(orig), project.memory, project._protected
     names = Saved(memory, english)
     where, inside_of = _sentences(memory, names, english, codes)
     names.without = _kept(memory, where, codes) | {  # (the user's glossary already says how it is)

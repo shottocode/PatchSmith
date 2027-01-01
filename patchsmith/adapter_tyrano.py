@@ -7,7 +7,8 @@ files, data/scenario/*.ks, plain text with tags in square brackets.
     [glink text="Go out" target="*out" x=300 y=200]   @bg storage="room.jpg"   ; a comment
 
 What is translated: the sentences, the names shown with them and the values of the tags that show a text (TEXTS, and the
-macros of the game that pass a value on to one of them). Everything else stays as it is, byte by byte.
+macros of the game that pass a value on to one of them). Everything else stays as it is, byte by byte; the texts of the
+[html] blocks and those in the code are for the script in the game's page (see Analysis.on_page and adapter_webui.py).
 
 The saved games hold the position in the file as a number: the index of the piece (a tag, a stretch of text, a label)
 among those the engine finds. So a translated file has the same pieces, one for one, on the same lines: a piece no
@@ -18,10 +19,13 @@ that does nothing, [r cond="false"], and a word that would need one more goes in
 Written from the behaviour of the engine (2013-2024); no code of TyranoScript is used here.
 """
 import collections
+import html as html_lib
 import json
 import os
+import posixpath
 import re
 
+from . import adapter_webui, web_texts
 from .adapter_gamemaker import path_language
 from .adapter_rpgmaker import font_widths
 from .adapter_webjson import MARKER
@@ -59,11 +63,30 @@ _PARAM = re.compile(r"""[ \t]*([^\s=]+)(?:[ ]*=[ ]*("(?:[^"\\]|\\.)*"|'(?:[^'\\]
 _CODE_STRING = re.compile(r"""(["'])((?:(?!\1)[^\\\n])+)\1""")
 _ARGUMENT = re.compile(r"(?:%|&mp\.)(\w+)(?:\|.*)?$")  # a value received by a macro
 _FILE_NAME = re.compile(r"\.\w{2,4}$")
+_FILES = ("storage", "graphic", "file", "folder", "target")  # parameters with the name of a file, or of a label
+_EXPRESSIONS = ("exp", "preexp", "cond")
 _USED = re.compile(r"\bmp\.(\w+)|(?:^|[\s\"'(])%(\w+)")
+_STORED = re.compile(r"(?<![\w.])([\w.]+)\s*=\s*mp\.(\w+)")
 _TOKEN = re.compile(r"\{(\d+)\}")
 # the languages written without spaces between the words
 _UNSPACED = ("ja", "zh", "th", "lo", "km", "my")
 WRAP = {"r": 16, "other": 40}  # letters of a line from which a [r] is taken for the author's own word wrap
+
+# --- the texts that only the script in the page can translate (see Analysis.on_page) ---
+_GAP = web_texts.VALUE  # a tag inside an [html] block: what it writes there is known only while playing
+_NODE = re.compile(r"(?:^|>)([^<>]+)(?=<|$)")  # a text between two tags, or between one and the end
+_ATTRIBUTE = re.compile(r"""\s(?:title|alt|placeholder|aria-label)\s*=\s*(?:"([^"<>]+)"|'([^'<>]+)')""", re.I)
+_UNSEEN = re.compile(r"<!--.*?(?:-->|$)|<(script|style)\b.*?(?:</\1\s*>|$)", re.S | re.I)
+_MARKUP = re.compile(r"</?[a-zA-Z][^<>]*>")
+_LONGEST = 2000  # characters of a text that the script in the page looks up (see injector.js)
+_SHOWING = adapter_webui._UI_FUNCTIONS | {"html"}  # (jQuery, which the engine uses)
+_LIBRARY = re.compile(r"(?:^|/)(?:(?:jquery|pixi|phaser|live2d)[\w.-]*|three)\.js$|\.min\.js$|polyfill|/vendors?/",
+                      re.I)
+_LIBRARY_HEADER = re.compile(r"\s*/\*!|.*@(?:license|preserve)\b", re.S)
+_FUNCTION = re.compile(r"\bfunction\b|=>")
+_DIRECTIVE = re.compile(r"use strict$|.*\b(?:gl_|vec[234]\b)", re.S)  # (the second: the programs of the video card)
+# a name between quotes, or the key of a list ({Akane: "akane.ogg"})
+_NAMED = re.compile(r"""(?=(["'`])((?:(?!\1)[^\\\n]){1,60})\1)|[{,]\s*(\w+)\s*:""")
 
 Param = collections.namedtuple("Param", "value start end quote")
 
@@ -120,7 +143,8 @@ def _tag_end(line, p, quotes):
 
 
 def parse(lines, quotes=True):
-    """The elements of a scenario file, in the order (and with the count) of the engine."""
+    """The elements of a scenario file, in the order (and with the count) of the engine. The content of [html] is code
+    too, with the name "html"."""
     found, comment, script, html = [], False, False, False
     for n, line in enumerate(lines):
         body = line.strip(_SPACE)
@@ -148,6 +172,7 @@ def parse(lines, quotes=True):
             name, params = _parameters(line[at + 1:end], at + 1)
             found.append(Element(n, at, end, "tag", name, params))
             script = script or name == "iscript"
+            html = (html or name == "html") and name != "endhtml"
         else:
             p = at + 1 if first == "_" else at
             while p < end:
@@ -157,7 +182,8 @@ def parse(lines, quotes=True):
                     text = line[p:q]
                     if "\\" in text and "[" == line[q:q + 1]:  # (a bracket written as such: the line is left alone)
                         text, q = line[p:end], end
-                    found.append(Element(n, p, q, "code" if script or html or "\\" in text else "text", text=text))
+                    found.append(Element(n, p, q, "code" if script or html or "\\" in text else "text",
+                                         "html" if html and not script else "", text=text))
                     p = q
                     continue
                 q = _tag_end(line[:end], p, quotes)
@@ -216,10 +242,59 @@ def _read(path):
         return b""
 
 
+def _is_shown(text, rule=adapter_webui.is_shown_text):
+    """One of the rules of adapter_webui, which are for the short texts of a menu, for the long ones too."""
+    start = text if len(text) <= 400 else text[:400].rsplit(" ", 1)[0].rstrip("(,=")
+    return len(text) <= _LONGEST and rule(start)
+
+
+def html_texts(markup):
+    """The texts of a piece of a page: those between its tags, and those of the attributes that are shown."""
+    markup = _UNSEEN.sub("<>", markup)
+    found = _NODE.findall(markup) + [a or b for a, b in _ATTRIBUTE.findall(markup)]
+    return [adapter_webui.normalize(html_lib.unescape(t)) for t in found]
+
+
+def script_texts(code):
+    """The texts of a script that may appear on the screen. Nothing says which ones do, and it may use them as names: so
+    it stays as it is, and the script in the page translates those that the game shows."""
+    found = []
+    for text, shown in adapter_webui.js_literals(code, context=True, functions=_SHOWING):
+        if shown is None or not 1 < len(text) <= 2 * _LONGEST or _DIRECTIVE.match(text):
+            continue
+        text = adapter_webui._decode(text)
+        if _MARKUP.search(text):
+            found += filter(_is_shown, html_texts(text))
+            continue
+        text = adapter_webui.normalize(text)
+        if _is_shown(text, adapter_webui.is_shown_text if shown else adapter_webui.is_ui_text):
+            found.append(text)
+    return found
+
+
+def _is_library(name, code):
+    """True for a script that is not about this game: a library, or anything a program made shorter (not a long list of
+    texts on one line, which has no functions)."""
+    return bool(_LIBRARY.search(name) or _LIBRARY_HEADER.match(code[:2000]) or "define.amd" in code) or \
+        len(code) > max(5000, 300 * (code.count("\n") + 1)) and 500 * len(_FUNCTION.findall(code)) > len(code)
+
+
+def _scripts(root, read):
+    """[(path, code)] of the scripts that the scenarios load: [loadjs], from data/others."""
+    names = dict.fromkeys(posixpath.normpath("data/others/" + e.params["storage"].value.replace("\\", "/"))
+                          for _, elements in read for e in elements
+                          if e.kind == "tag" and e.name == "loadjs" and "storage" in e.params)
+    found = [(n, _read(os.path.join(root, *n.split("/")))) for n in names
+             if n.startswith("data/") and n.lower().endswith(".js")]
+    return [(n, adapter_webui.source(data)) for n, data in found if 0 < len(data) <= adapter_webui.MAX_SIZE]
+
+
 class Analysis:
     """What is known of a game before translating it. files: [(path from the root, number of texts)]; settings: for the
     game profile (see TyranoFile); unreadable: the scenario files that are not text; in_code: sentences written in the
-    scripts, or given to a macro whose script uses them, which stay as they are; cuts: the game may break the lines
+    scripts, or given to a macro whose script uses them, which stay as they are; on_page: the texts for the script in
+    the page, which are those, without the ones it can never find, and the others that are not in a sentence or in a
+    tag (in the [html] blocks, in the .js files, kept in a variable by a macro); cuts: the game may break the lines
     inside a word; languages: those of the translations made by the authors."""
     def __init__(self, root):
         parser = _read(os.path.join(root, "tyrano", "plugins", "kag", "kag.parser.js"))
@@ -229,7 +304,8 @@ class Analysis:
         keeps = b"KeepSpaceInParameterValue" in parser and options.get("KeepSpaceInParameterValue") != "1"
         self.settings = {"quotes": b"start_quot" in parser or not parser, "tabs": not keeps, "names": [], "kept": [],
                          # shown: {name in the scripts: the one the player reads}; speakers: {macro: who speaks after}
-                         "macros": {}, "shown": {}, "speakers": {}}
+                         # called: {macro: {parameter with the name of a character: "name" or "jname"}}
+                         "macros": {}, "shown": {}, "speakers": {}, "called": {}}
         self.cuts = options.get("WordBreak") == "false" or options.get("defaultChEffect", "none") not in (
             "none", "fadeIn", "")
         lang = os.path.join(root, "data", "others", "lang")  # (version 6: translations made by the authors)
@@ -237,36 +313,65 @@ class Analysis:
         self.files, self.unreadable, self.in_code = [], [], []
         self.scenarios = _scenarios(root)
         read, codes, self._in_scripts, self._files = [], [], {}, {}
+        # {macro: its parameters used in an expression}, {(macro, parameter): variables that keep it}, {macro: its
+        # parameters written by [emb]}, what [emb] writes: in the messages, so one letter at a time
+        self._in_expressions, self._variables, self._written, self._embedded = {}, {}, {}, set()
+        self._blocks, self._pages = [], []  # the code of each script and expression, the content of each [html]
         for rel in self.scenarios:
             try:
                 text = _decode(_read(os.path.join(root, *rel.split("/"))))[1]
-            except TyranoError:
+                read.append((rel, parse(text.split("\n"), self.settings["quotes"])))
+            except Exception:  # noqa: BLE001 - not text, or written in a way nobody foresaw: the others go on
                 self.unreadable.append(rel)
-                continue
-            read.append((rel, parse(text.split("\n"), self.settings["quotes"])))
         for _, elements in read:
             self._look(elements, codes)
         for _ in range(3):  # (macros that call other macros)
             if not any([self._macros(elements) for _, elements in read]):
                 break
+        scripts = _scripts(root, read)
         strings = {m.group(2) for code in codes for m in _CODE_STRING.finditer(code)}
-        jnames = {e.params["jname"].value for _, elements in read for e in elements
-                  if e.kind == "tag" and "jname" in e.params}
+        tags = [e for _, elements in read for e in elements if e.kind == "tag"]
+        jnames = {e.params["jname"].value for e in tags if "jname" in e.params}
         # a name that the scripts compare, or that another tag looks up, must stay the same everywhere
-        keys = {e.params["name"].value for _, elements in read for e in elements
-                if e.kind == "tag" and e.name in ("voconfig", "fuki_chara") and "name" in e.params} - jnames
+        keys = {e.params["name"].value for e in tags
+                if e.name in ("voconfig", "fuki_chara") and "name" in e.params} - jnames
+        keys |= {m.group(2) or m.group(3) for code in codes + self._pages + [code for _, code in scripts]
+                 for m in _NAMED.finditer(code)}
         self.settings["kept"] = sorted((strings | keys) & (jnames | {
-            e.text for _, elements in read for e in elements if e.kind == "speaker"}))
-        strings |= {e.params[k].value for _, elements in read for e in elements if e.kind == "tag"
-                    for k in self._in_scripts.get(e.name, set()).difference(shown_parameters(
-                        e.name, self.settings["macros"]), self._files.get(e.name, ()))
-                    if k in e.params and not _FILE_NAME.search(e.params[k].value)}
+            e.text for _, elements in read for e in elements if e.kind == "speaker"} | {
+            e.params[k].value for e in tags for k in self.settings["called"].get(e.name, ()) if k in e.params}))
+        values = list(self._given(tags, self._in_scripts))
+        strings |= set(values)
+        values += self._given(tags, self._in_expressions)
+        strings |= set(self._given(tags, {m: {k for k in names if k in self._written.get(m, ()) or
+                                              self._variables.get((m, k), set()) & self._embedded}
+                                          for m, names in self._in_expressions.items()}))
         self.in_code = sorted(s for s in strings if _IDEOGRAPH.search(s) and len(s) > 3 or s.count(" ") >= 3)
+        ideographs = total = 0
         for rel, _ in read:
             path = os.path.join(root, *rel.split("/"))
-            f = TyranoFile(path, self.settings, _read(path))
+            try:
+                f = TyranoFile(path, self.settings, _read(path))
+                f.said()
+            except Exception:  # noqa: BLE001 - (as above)
+                self.unreadable.append(rel)
+                continue
             if f.texts():
                 self.files.append((rel, len(f.texts())))
+                ideographs += sum(bool(_IDEOGRAPH.search(t)) for _, t in f.texts())
+                total += len(f.texts())
+        nodes = {t: web_texts.source(t, True) if _GAP in t else t if _is_shown(t) else None
+                 for page in self._pages for t in html_texts(page)}
+        # (the plugins are often Japanese, whatever the language of the game: their messages would be of no use)
+        in_scripts = [t for code in self._blocks + [c for n, c in scripts if not _is_library(n, c)]
+                      for t in script_texts(code) if bool(_IDEOGRAPH.search(t)) == (2 * ideographs > total)]
+        # who speaks, if a macro says it (#%who): the name is in a tag that may use it for more
+        names = [_sets_speaker(e, self.settings["speakers"]) for e in tags if _ARGUMENT.match(
+            self.settings["speakers"].get(e.name) or "")]
+        self.on_page = list(dict.fromkeys(
+            [s for s in self.in_code if not _MARKUP.search(s)] + [t for t in nodes.values() if t]
+            + [t for t in values if _is_shown(t, adapter_webui.is_ui_text)] + in_scripts
+            + [t for t in names if t and t[0] not in "&%" and adapter_webui.is_shown_text(t)]))
         words = os.path.join(root, "tyrano", "lang.js")
         if self.files and _read(words):
             try:
@@ -276,12 +381,36 @@ class Analysis:
             if count:
                 self.files.append(("tyrano/lang.js", count))
 
+    def _given(self, tags, used):
+        """The values given to the macros of the game in the parameters 'used' ({macro: names}), without those already
+        translated in the tag and the names of files."""
+        for e in tags:
+            for k in sorted(used.get(e.name, set()).difference(shown_parameters(
+                    e.name, self.settings["macros"]), self._files.get(e.name, ()))):
+                if k in e.params and not _FILE_NAME.search(e.params[k].value) and e.params[k].value[:1] not in "&%":
+                    yield e.params[k].value
+
     def _look(self, elements, codes):
+        script, page = False, None  # page: the content of the [html] it is in
         for e in elements:
-            if e.kind == "code":
+            if e.kind == "tag" and e.name in ("html", "endhtml"):
+                self._pages += [page] if page else []
+                page = "" if e.name == "html" else None
+            elif page is not None and e.kind in ("tag", "code"):  # (the engine puts the lines one after the other)
+                page += _GAP if e.kind == "tag" else e.text if e.name == "html" else ""
+            elif e.kind == "tag" and e.name == "emb" and "exp" in e.params:
+                self._embedded.add(e.params["exp"].value)
+            if e.kind == "code" and e.name != "html":
                 codes.append(e.text)
-            elif e.kind == "tag":
-                codes += [p.value for k, p in e.params.items() if k in ("exp", "cond") or p.value.startswith("&")]
+                if script:
+                    self._blocks[-1] += "\n" + e.text
+                else:
+                    self._blocks.append(e.text)
+            script = e.kind == "code" and e.name != "html"
+            if e.kind == "tag":
+                found = [p.value for k, p in e.params.items() if k in ("exp", "cond") or p.value.startswith("&")]
+                codes += found
+                self._blocks += found
                 if e.name == "chara_new" and "name" in e.params and \
                         e.params["name"].value not in self.settings["names"]:
                     self.settings["names"].append(e.params["name"].value)
@@ -292,8 +421,9 @@ class Analysis:
         """The macros of the game whose parameters end up in a text shown to the player, and only there."""
         macros, current, added = self.settings["macros"], None, False
         speakers, depth = {}, 0  # depth: how many [if] it is in, where who speaks is known only while playing
-        shown, other = {}, {}
+        shown, other, called, page = {}, {}, self.settings["called"], False
         for e in elements:
+            page = (page or e.name == "html") and not (e.kind == "tag" and e.name == "endhtml")
             if e.kind == "tag" and e.name == "macro":
                 current, depth = e.params["name"].value if "name" in e.params else None, 0
             elif e.kind == "tag" and e.name == "endmacro":
@@ -311,13 +441,26 @@ class Analysis:
                     m = _ARGUMENT.match(p.value)
                     if e.name == "emb" and key == "exp" and re.fullmatch(r"mp\.\w+", p.value):
                         shown.setdefault(current, set()).add(p.value[3:])
+                        if not page:
+                            self._written.setdefault(current, set()).add(p.value[3:])
                     elif m and key in shown_parameters(e.name, macros):
                         shown.setdefault(current, set()).add(m.group(1))
+                        kind = key if (e.name, key) in NAMES else called.get(e.name, {}).get(key)
+                        if kind and m.group(1) not in called.get(current, {}):
+                            called.setdefault(current, {})[m.group(1)], added = kind, True
                     else:
                         used = {a or b for a, b in _USED.findall(p.value)}
                         other.setdefault(current, set()).update(used)
-                        if key in ("storage", "graphic", "file", "folder", "target"):
+                        if key in _FILES:
                             self._files.setdefault(current, set()).update(used)
+                        elif key in _EXPRESSIONS or key in self._in_expressions.get(e.name, ()):
+                            known = self._in_expressions.setdefault(current, set())
+                            added = added or not used <= known
+                            known |= used
+                            for name in used:  # (the variables that keep it here, or in the macro that receives it)
+                                self._variables.setdefault((current, name), set()).update(
+                                    {v for v, n in _STORED.findall(p.value) if n == name},
+                                    self._variables.get((e.name, key), ()))
             elif current and e.kind == "code":
                 used = {a or b for a, b in _USED.findall(e.text)}
                 other.setdefault(current, set()).update(used)
@@ -400,7 +543,7 @@ class TyranoFile:
         shown = {e.params["name"].value: e.params["jname"].value for e in self._elements
                  if e.kind == "tag" and e.name == "chara_new" and {"name", "jname"} <= set(e.params)}
         shown = dict(self.settings.get("shown") or {}, **shown)
-        at = {u["at"][0]: u["text"] for (kind, _), u in self._units.items() if kind == "line"}
+        at = {u["at"][0]: u["text"] for u in self._units.values() if "tags" in u}
         output, speaker = [], None
         choices = []  # for each [if] it is in: who spoke before, and who may speak after it
         for i, e in enumerate(self._elements):
@@ -452,7 +595,7 @@ class TyranoFile:
 
     def _find(self):
         units, current = {}, []
-        macros = self.settings.get("macros", {})
+        macros, called = self.settings.get("macros", {}), self.settings.get("called", {})
         elements = self._elements
 
         def _close():
@@ -474,13 +617,14 @@ class TyranoFile:
             else:
                 _close()
             if e.kind == "speaker" and self._is_name(e.text, "name"):
-                units[("speaker", i)] = {"text": e.text, "at": [i], "param": None}
+                units[("speaker", i)] = {"text": e.text, "at": [i], "param": None, "name": True}
             elif e.kind == "tag":  # (inside a sentence too: a macro of the game with a text of its own)
                 for key in shown_parameters(e.name, macros):
                     p = e.params.get(key)
+                    name = key if (e.name, key) in NAMES else called.get(e.name, {}).get(key)
                     if p and p.value not in _KEPT_WORDS.get(e.name, ()) and (
-                            self._is_name(p.value, key) if (e.name, key) in NAMES else self._translatable(p.value)):
-                        units[(key, i)] = {"text": p.value, "at": [i], "param": key}
+                            self._is_name(p.value, name) if name else self._translatable(p.value)):
+                        units[(key, i)] = {"text": p.value, "at": [i], "param": key, "name": bool(name)}
         _close()
         return units
 
@@ -571,11 +715,12 @@ class TyranoFile:
         spaced = dest.split("-")[0] not in _UNSPACED
         changed = {}  # {index of the element: ("text" or "tag", what is written in its place, name of the tag)}
         owners = {}  # {index of the element: positions of the translations written there}
-        # (the sentences last: they may contain a tag with a text of its own, already translated)
-        for pos, new in sorted(replacements.items(), key=lambda x: x[0][0] == "line"):
+        # (the sentences last: they may contain a tag with a text of its own, already translated. They are known by
+        # their tags, not by the position: a macro of the game may have a parameter called "line")
+        for pos, new in sorted(replacements.items(), key=lambda x: "tags" in self._units[x[0]]):
             unit = self._units[pos]
             try:
-                pieces = self._write(unit, new, spaced, changed) if pos[0] == "line" else {
+                pieces = self._write(unit, new, spaced, changed) if "tags" in unit else {
                     unit["at"][0]: self._write_value(unit, new, changed.get(unit["at"][0]))}
             except TyranoError as e:
                 rejected[pos] = str(e)
@@ -628,7 +773,7 @@ class TyranoFile:
         new = self._clean(new, unit["text"])
         if new[:1] in ("&", "%") or ("#" in new and "#" not in unit["text"] and not self._quotes):
             raise TyranoError("the game uses the character %s for its own commands" % new[:1])
-        if unit["param"] is None or (e.name, unit["param"]) in NAMES:  # the same in chara_new and after a "#"
+        if unit["name"]:  # the same in chara_new and after a "#"
             new = self._value(re.sub("['`]", "’", new.replace(":", " ")), '"')
         if unit["param"] is None:
             return "speaker", new, ""

@@ -8,6 +8,7 @@ Usage: python -I test/test_rgss.py <test_folder_that_does_not_exist>
   choices and their labels, names that the scripts look up, notes, switches, scripts, files; second run, Reapply,
   Check, game update, Restore originals;
 - the words of the menus in the script Vocab: only the plain strings of its constants;
+- the words that the player has to type, which stay in their clues;
 - fonts: the letters they lack; a text without a known encoding stays;
 - refused with the reason: encrypted archives, a font without the alphabet, data without scripts, two games, 2000/2003.
 """
@@ -25,6 +26,7 @@ import test_rpgmaker as mv  # noqa: E402
 from fake_rgss import Obj, Text, command, message, record  # noqa: E402
 from patchsmith import (adapter_rgss as rgss, adapter_rpgmaker as rpg, auto as automatic, checks,  # noqa: E402
                         project, ruby_marshal as ruby)
+from patchsmith.backend import Fake  # noqa: E402
 from test_rpgmaker import ASCII, OUTCOMES, check, fingerprints, read, write  # noqa: E402
 
 
@@ -511,6 +513,39 @@ def test_refused(base):
     check("and restored identical", fingerprints(folder) == before)
 
 
+def test_typed(base, version):
+    """The word that the events compare with a typed name stays as it is in the message that says it."""
+    compared = (command(111, 4, 2, 1, "ember"), command(111, 12, "$game_actors[2].name.downcase == 'ember'"),
+                command(111, 12, '["ember", "embers"].include?($game_actors[2].name)'))
+    real = Fake.translate_lines
+    for n, condition in enumerate(compared):
+        folder = os.path.join(base, "%s %d" % (version, n))
+        door = [*message(version, "Who goes there? Speak."), command(303, 2, 8), condition,
+                *message(version, "The stone slides away.", indent=1), command(0, indent=1), command(412)]
+        fake.game(folder, version, files(version, ["The word is ember, and", "the door will open for you."],
+                                         ["Hello there, my friend!"], ["Yes", "Ask about the storm"], door))
+        before, log = fingerprints(folder), []
+        Fake.translate_lines = lambda self, lines, *a, **k: [
+            r and r.replace("ember", "brace") for r in real(self, lines, *a, **k)]
+        try:
+            _path, completed, e = analyze(folder, log=log)
+        finally:
+            Fake.translate_lines = real
+        clue = " ".join(messages(folder)[0])
+        automatic.restore(folder, lambda _m: None, outcome={})
+        check("%s: a word to type (%s) stays in its clue (%s), and the player is told" % (
+            version, condition.values["parameters"][-1], clue), completed and e.code == "OK"
+              and "word is ember, and" in clue and e.extra.get("typed") == automatic.NOTE_TYPED % "English (en)"
+              and fingerprints(folder) == before)
+    folder = os.path.join(base, version + " hero")
+    fake.game(folder, version, files(version, ["The word is ember, and", "the door will open for you."],
+                                     ["Hello there, my friend!"], ["Yes", "Ask about the storm"],
+                                     [command(303, 1, 8), command(111, 4, 1, 1, "ember"), command(412)]))
+    path, _completed, e = analyze(folder)
+    check("%s: the name of the hero is not a word to type" % version, "typed" not in e.extra
+          and "typed_words" not in json.load(open(path, encoding="utf-8")))
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -520,6 +555,7 @@ def main(base):
     test_pieces(os.path.join(base, "pieces"))
     for version in fake.EXTENSIONS:
         test_version(base, version)
+        test_typed(os.path.join(base, "typed"), version)
     test_name_boxes(base)
     test_vocab(base)
     test_script_sentences(base)
