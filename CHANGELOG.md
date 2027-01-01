@@ -2,6 +2,25 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.16.0
+
+**Ren'Py: the texts that stayed in English**
+- Many games show messages, notices, titles of quests and questions without marking them for translation, and they stayed in the original language. Now PatchSmith finds them in the game's code, without running it.
+- The names of the characters are translated when they are ordinary words ("Old Man") or in another alphabet; "Eileen" stays Eileen.
+
+**Godot: dialogues, tables and stories**
+- Games with the dialogues in Dialogic 2, Dialogue Manager, `.csv` tables or ink: what the characters say is now translated before you play, without their names and effects mixed in.
+- Games whose menus are in the translation tables and whose story is elsewhere: now the story is translated too. If some sentences may stay in the original language, PatchSmith says how many.
+- In some games a text already translated was translated a second time.
+
+**RPG Maker: the name above the message**
+- The names written in the message itself (`\n<Old Man>`) are translated, in MV, MZ, XP, VX and VX Ace.
+
+**Plurals**
+- In games made with Unity and Unreal a text can have more forms ("an apple", "5 apples"). Sometimes the translator also changed the word with which the game chooses between them, and the text was wrong or missing. Now that part cannot change, and the texts already broken are redone.
+
+In the games already translated, press **Analyze and translate** again: only what is missing or broken is translated, and your corrections stay.
+
 ## 0.15.0
 
 **The same name everywhere**

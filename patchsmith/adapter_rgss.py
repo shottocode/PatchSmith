@@ -237,7 +237,7 @@ class RgssFile(rpg.RpgMakerFile):
 
     def arrange(self, pos, translated, ruler):
         output = super().arrange(pos, translated, ruler)
-        if isinstance(output, str) and "\r\n" in rpg._at(self.data, pos):
+        if isinstance(output, str) and self.units[pos].kind != "box" and "\r\n" in rpg._at(self.data, pos):
             output = output.replace("\n", "\r\n")
         return output
 
@@ -248,7 +248,8 @@ class RgssFile(rpg.RpgMakerFile):
         count, xp = self._count(pos), self.first_line and rpg._command(rpg._at(self.data, pos))[0] == 101
         output = []
         for i, line in enumerate(lines):
-            first = xp and i % self._limit(self.units[pos]) == 0  # XP: another message after four lines
+            # XP: another message after four lines
+            first = xp and i % (self.settings.get("message_rows") or rpg.MESSAGE_ROWS) == 0
             code = 101 if first else 401 if xp else None
             output.append((0 if first and i else min(i, count - 1), code, line))
         return output

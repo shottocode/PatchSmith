@@ -21,12 +21,13 @@ import os
 import re
 import struct
 
-from . import adapter_gamemaker, adapter_godot, godot3, language
+from . import adapter_gamemaker, adapter_godot, adapter_ink, godot3, godot_dialogues, language
 from .adapter_godot import SEEN, Encrypted, GodotError, _DAMAGED, _Reader, _uncompressed, _zstd
 
 MAX_SEEN = 3000
 WHOLE_GAME = 300  # from this many texts on, the tables are those of the whole game (see beside_tables)
 BESIDE = 50  # with fewer texts than this next to them too: they are what is left from the development
+MANY_OUTSIDE = 20  # sentences that are not in the tables of a whole game: from here on the player is told
 
 # --- binary resources (.scn, .res) -----------------------------------------------------------------------------------
 #
@@ -351,7 +352,7 @@ EDGES = r"(?s)^((?:\s|%s)*)(.*?)((?:\s|%s)*)$" % (TAG, TAG)
 _EDGES = re.compile(EDGES, re.A)
 _NUMBER = r"[-+]?\d+(?:[.,]\d+)*"
 # what changes while playing: %s, %d, %.1f (String % values) and {name} (String.format)
-_VARIABLE = r"%[-+ 0*.\d]*[scdoxXfv]|\{[\w ]{1,30}\}"
+_VARIABLE = r"%[-+ 0*.\d]*[scdoxXfv]|\{[\w .]{1,40}\}"
 _PIECES = re.compile("(%s)|(%s)|(%%%%)" % (TAG, _VARIABLE))
 _LETTERS = re.compile(r"[^\W\d_]{2}|[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _CODE = re.compile(r"://|[;{}]\s*\n|^\s*(?:shader_type|func |extends |var |SELECT )|^[\w./\\-]*[/\\][\w./\\-]*$"
@@ -544,7 +545,7 @@ _HIDDEN_PROPERTY = re.compile(r"^metadata/|(?:^|/|_)(?:path|code|group|bus|anima
                               r"nodes/|parameters/|theme_|resource_|shader|current_)|(?:node|scene|file|bus|class|"
                               r"action|signal|method|font|anim|animation|group|track|bone|param|state|layer)_?names?$")
 _CODE_WORD = re.compile(r"^\S*(?:_\w|[a-z][A-Z]|[A-Za-z:]\d)\S*$")
-_DATA_FILES = (".json", ".csv", ".txt", ".dtl", ".dialogue", ".yarn", ".ink")
+_DATA_FILES = (".json", ".csv", ".txt", ".dtl", ".dch", ".dialogue", ".yarn", ".ink")
 MAX_FILE = 20_000_000
 
 
@@ -603,8 +604,9 @@ def _property_texts(prop, strings, names):
     return [] if _HIDDEN_PROPERTY.search(prop) else [t for t in strings if shown(t)]
 
 
-def _file_texts(name, data, names=frozenset()):
-    """The texts of a file of the package that is not a script, as templates. names: see shown_names."""
+def _file_texts(name, data, names=frozenset(), code=None):
+    """The texts of a file of the package that is not a script, as templates. names: see shown_names; code: the
+    language of the game."""
     low = name.lower()
     output = []
     if low.endswith((".scn", ".res")):
@@ -617,10 +619,20 @@ def _file_texts(name, data, names=frozenset()):
         for p, strings in _text_resource(data.decode("utf-8", "replace")):
             output += _property_texts(p, strings, names)
     elif low.endswith(".json"):
-        output = [t for t in _json_strings(json.loads(data.decode("utf-8-sig"))) if shown(t)]
+        value = json.loads(data.decode("utf-8-sig"))
+        output = godot_dialogues.story(value) if adapter_ink.is_story(value) else _json_strings(value)
+        output = [t for t in output if shown(t)]
     else:
-        lines = [r.strip() for r in data.decode("utf-8-sig", "replace").splitlines()]
-        output = [r for r in lines if " " in r and shown(r)]
+        text = data.decode("utf-8-sig", "replace")
+        found = godot_dialogues.cells(text, code) if low.endswith(".csv") else None
+        if low.endswith(".dtl"):
+            output = [t for t in godot_dialogues.timeline(text) if shown(t, True)]
+        elif low.endswith(".dch"):
+            output = godot_dialogues.character(text)
+        elif found is not None:
+            output = [t for t in found if shown(t)]
+        else:
+            output = [r for r in map(str.strip, text.splitlines()) if " " in r and shown(r)]
     # in the files that are not scripts "%" and "{...}" are what they look like, except the ones used by the scripts
     return output
 
@@ -637,14 +649,26 @@ def _of_other_languages(pck, code):
 
 
 def translated_beside(pck, code, dest_lang):
-    """True if the game has data files in this language next to the same ones in the language 'code'."""
-    return any(language.same_language(c, dest_lang) for c in _of_other_languages(pck, code).values())
+    """True if the game has data files in this language next to the same ones in the language 'code', or a table with a
+    column for it."""
+    if any(language.same_language(c, dest_lang) for c in _of_other_languages(pck, code).values()):
+        return True
+    for name in pck.file:
+        if name.lower().endswith(".csv") and not name.lower().startswith("addons/") and \
+                pck.file[name].size <= MAX_FILE:
+            try:
+                text = pck.read_file(name).decode("utf-8-sig", "replace")
+            except (GodotError, ValueError, struct.error):
+                continue
+            if any(language.same_language(c, dest_lang) for c in godot_dialogues.languages(text)):
+                return True
+    return False
 
 
-def texts_of(pck, log=None, code=None):
+def texts_of(pck, log=None, code=None, stories=False):
     """The texts of the game, as templates, each one once; those of the add-ons only if they are in scenes. Files that
     can't be read are left out (GodotError if none can: encrypted scripts). code: the language of the game, to leave
-    out the files that are a translation of it."""
+    out the files that are a translation of it. stories: only the files made for the texts (see godot_dialogues)."""
     if any(n.lower().endswith(".gde") for n in pck.file):  # (Godot 3; in Godot 4 the file itself says it)
         raise Encrypted("the game's scripts are encrypted")
     texts, names, problem, read = {}, set(), None, 0
@@ -654,7 +678,7 @@ def texts_of(pck, log=None, code=None):
         low = name.lower()
         if not low.endswith((".gd", ".gdc", ".scn", ".res", ".tscn", ".tres") + _DATA_FILES) \
                 or pck.file[name].size > MAX_FILE or low.startswith("addons/") or "license" in low or name in others \
-                or "credits" in low and low.endswith(".txt"):
+                or "credits" in low and low.endswith(".txt") or stories and not godot_dialogues.is_story(name):
             continue
         try:
             data = pck.read_file(name)
@@ -664,7 +688,7 @@ def texts_of(pck, log=None, code=None):
                 texts[name] = [t for t in script_texts(tokens) if shown(t)]
                 names |= shown_names(tokens)
             else:
-                texts[name] = _file_texts(name, data, names)
+                texts[name] = _file_texts(name, data, names, code)
             read += 1
         except (GodotError, ValueError, struct.error, IndexError, TypeError, RecursionError) as e:
             problem = problem or (e if isinstance(e, GodotError) else GodotError("%s: %s" % (name, e)))
@@ -675,12 +699,50 @@ def texts_of(pck, log=None, code=None):
     return list(dict.fromkeys(t for name in sorted(texts) for t in texts[name]))
 
 
+def line_ids(pck):
+    """{ID: text} of the lines of Dialogue Manager that have one (see godot_dialogues)."""
+    output = {}
+    for name in sorted(filter(godot_dialogues.has_lines, pck.file)):
+        try:
+            data = pck.read_file(name)
+            if name.lower().endswith(".tres"):
+                values = [_dictionaries(m.group(2)) for m in _TEXT_RESOURCE.finditer(
+                    data.decode("utf-8", "replace").replace("\r\n", "\n"))]
+            else:
+                values = [v for _kind, properties in resources(data) for _name, v in properties]
+            for v in values:
+                output.update(godot_dialogues.line_ids(v))
+        except (GodotError, ValueError, struct.error, IndexError, TypeError, RecursionError):
+            continue  # (its texts can't be read either: see texts_of)
+    return output
+
+
+def _dictionaries(source):
+    """[{key: text}] of the dictionaries written in a value in text form: only the texts."""
+    output, stack, key = [], [], None
+    for kind, value in tokens_of_source(source):
+        if kind == "op" and value == "{":
+            stack.append({})
+            key = None
+        elif kind == "op" and value == "}" and stack:
+            output.append(stack.pop())
+        elif kind == "op" and value == ",":
+            key = None
+        elif kind in ("text", "name") and stack:
+            if key is None:
+                key = value
+            else:
+                stack[-1].setdefault(key, value)
+                key = None
+    return output
+
+
 class Template:
     """A text of the game: 'source' is what is translated, with {0}, {1}... in place of the codes and of what changes
     while playing; 'pieces' [(kind, text)] with kind "fixed", "tag", "number" or "any"."""
 
     def __init__(self, text, seen=False):
-        body = _EDGES.match(text).group(2)
+        body = self.written = _EDGES.match(text).group(2)
         self.pieces = []
         if seen:  # a text seen while playing: its numbers may change
             parts = [("number" if i % 2 else "fixed", x) for i, x in enumerate(re.split("(%s)" % _NUMBER, body))]
@@ -722,6 +784,21 @@ class Template:
         if sorted(found) != sorted(str(i) for i in range(len(codes))):
             return None
         return re.sub(r"\{(\d+)\}", lambda m: numbers[int(m.group(1))], translated)
+
+    def whole(self, translated):
+        """The translation with everything back in place, also the variable parts as the game writes them ("%s",
+        "{{name}}"). None if one is missing or repeated, or if the values, that go to the %s in order, would be
+        exchanged."""
+        codes = [t for kind, t in self.pieces if kind != "fixed"]
+        parts = re.split(r"\{(\d+)\}", translated)
+        found = [int(n) for n in parts[1::2]]
+        in_order = [n for n in found if n < len(codes) and codes[n].startswith("%")]
+        if sorted(found) != list(range(len(codes))) or in_order != sorted(in_order):
+            return None
+        if in_order:  # ("%d%%": a percent sign of the text)
+            parts[::2] = [t.replace("%", "%%") for t in parts[::2]]
+        parts[1::2] = [codes[n] for n in found]
+        return "".join(parts)
 
     def expression(self):
         """The regular expression that recognizes the text while playing."""
@@ -767,15 +844,24 @@ def templates(texts, seen=()):
 
 
 def beside_tables(pck, names, tables, code=None):
-    """The texts of the scenes and scripts (see templates) of a game whose tables with these names have only a few of
-    its texts (often those of a menu made by others). Empty if the tables are those of the whole game: then the scenes
-    have their keys, and texts written only to try them. tables: those of every language {language: names}; code: the
-    language of the game."""
+    """(texts of a game that its tables with these names do not have (see templates), True if they are only those of
+    its files of dialogues and data, number of sentences that stay out). Tables with a few of the texts are often those
+    of a menu made by others: also the scenes and scripts are translated. Those of the whole game have them all: then
+    the scenes have their keys, and texts written only to try them; but a story in files of its own is not that.
+    tables: those of every language {language: names}; code: the language of the game."""
+    from .rpgmaker_plugins import is_sentence
+
+    def sentences(found):
+        return sum(is_sentence(" ".join(t.fixed)) for t in found.values())
     in_tables = len(texts_of_tables(pck, names))
-    if in_tables >= WHOLE_GAME:
-        return {}
     found = outside_tables(templates(texts_of(pck, code=code)), pck, tables)
-    return found if len(found) >= max(BESIDE, in_tables) else {}
+    many = sentences(found)
+    if in_tables < WHOLE_GAME and (len(found) >= max(BESIDE, in_tables) or many >= max(BESIDE, in_tables // 2)):
+        return found, False, 0
+    stories = outside_tables(templates(texts_of(pck, code=code, stories=True)), pck, tables) if many >= BESIDE else {}
+    if sentences(stories) >= BESIDE:
+        return stories, True, many - sentences(stories)
+    return {}, False, many
 
 
 def texts_of_tables(pck, names):
@@ -799,9 +885,10 @@ def outside_tables(found, pck, tables, texts=()):
     return {s: t for s, t in found.items() if t.text not in known}
 
 
-def dictionary(found, translations, tables=()):
+def dictionary(found, translations, tables=(), ids=None):
     """(what the script needs {"exact": {text: translation}, "templates": [[expression, translation, fixed part,
-    weak]]}, sources whose translation lost a code). tables: the texts of the game's tables, if it has those too."""
+    weak]]}, sources whose translation lost a code). tables: the texts of the game's tables, if it has those too; ids:
+    see line_ids."""
     exact, rules, lost = {}, [], []
     for source, t in found.items():
         translated = translations.get(source)
@@ -814,8 +901,21 @@ def dictionary(found, translations, tables=()):
             lost.append(source)
         elif t.variable:
             rules.append([t.expression(), new, max(t.fixed, key=len), t.weak()])
+            # a script or a plugin that asks for it as it is written, and then puts in the values: tr("%d coins") % n
+            whole = t.whole(translated)
+            exact.setdefault(t.written, whole or t.written)  # (values exchanged: when a label shows it)
+            done = Template(re.sub(r"\{\{.*?\}\}", "{x}", whole or ""))
+            if done.variable and _LETTERS.search("".join(done.fixed)) and done.expression() != t.expression():
+                # with its values it is already done
+                rules.append([done.expression(), done.filled(done.source), max(done.fixed, key=len), done.weak()])
         else:
             exact[t.text] = new
+    for name, text in (ids or {}).items():  # without a translation the text, or the player would read the ID
+        before, body, after = _EDGES.match(text).group(1, 2, 3)
+        t = Template(text)
+        new = translations.get(t.source)
+        new = t.whole(new) if isinstance(new, str) and new.strip() else None
+        exact.setdefault(name, before + (new or body) + after)
     translated = {t: translations[t] for t in tables if isinstance(translations.get(t), str) and
                   translations[t].strip()}
     exact.update(translated)
@@ -901,6 +1001,7 @@ var _sorted: Array = []
 var _labels := {}
 var _typed := {}
 var _growing := {}
+var _given := {}
 var _numbers := RegEx.new()
 var _letters := RegEx.new()
 var _lock := Mutex.new()
@@ -1047,6 +1148,10 @@ func translated(text: String) -> String:
 		if _cache.size() >= MAX_CACHE:
 			_cache.clear()
 		_cache[text] = output
+		if output != text:
+			if _given.size() >= 4 * MAX_CACHE:
+				_given.clear()
+			_given[output] = true
 	_lock.unlock()
 	return output
 
@@ -1064,6 +1169,8 @@ func _look(text: String, depth: int) -> Array:
 		return [text, []]
 	if _exact.has(text):
 		return [_exact[text], []]
+	if _given.has(text):  # (a translation that a script took with tr() and now shows: it is done)
+		return [text, []]
 	var m := _edges.search(text)
 	if m == null:
 		return [text, [text]]
@@ -1074,6 +1181,8 @@ func _look(text: String, depth: int) -> Array:
 		return [text, []]
 	if _exact.has(body):
 		return [before + String(_exact[body]) + after, []]
+	if _given.has(body):
+		return [text, []]
 	if depth < 6:
 		var shape := _numbers.sub(body, "0", true)
 		for t in ([_shapes[shape]] if _shapes.has(shape) else []) + _templates:  # (first the one of the last time)

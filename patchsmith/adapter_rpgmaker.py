@@ -59,7 +59,7 @@ FILES = tuple(DATABASE) + ("commonevents.json", "troops.json", "system.json")
 _TYPES = ("elements", "skillTypes", "weaponTypes", "armorTypes", "equipTypes")
 MESSAGES = ("message", "face", "scroll")  # kinds made of several commands (one per line)
 # a plugin may look for them by name (code_names)
-GUARDED = ("name", "type", "choice", "speaker", "place", "actor", "nickname")
+GUARDED = ("name", "type", "choice", "speaker", "box", "place", "actor", "nickname")
 # commands whose text is code or data for the plugins: never translated, and searched for names, like the comments (111
 # also compares an actor's name; 45 is a script in the route an event always follows)
 _CODE_COMMANDS = (45, 111, 122, 205, 209, 355, 356, 357, 505, 509, 655, 657)  # 209, 509: movement routes of XP
@@ -95,6 +95,7 @@ _WRAP_TAG = re.compile(r"<wordwrap>", re.I)
 
 # \n<Eileen>, and \nc<Eileen>, \nr<Eileen>...: the box with the name, in the middle, on the right
 _NAME_CODE = re.compile(r"\s*(?:\\(?!n[clr]?<)[A-Za-z]+(?:\[[^\]]*\]|<[^>]*>)?)*\\n[clr]?<([^<>\n]+)>", re.I)
+_NAME_BOX = re.compile(r"(\\n[clr]?<)([^<>\n]+)(?=>)", re.I)  # the same, anywhere in the message
 
 Unit = collections.namedtuple("Unit", "pos kind text lines groups tail")
 Group = collections.namedtuple("Group", "text first hang")  # a sentence of a message, with its indentation
@@ -424,7 +425,8 @@ def default_settings(version="MV", system=None):
     size, widths = _defaults(version, system)
     return {"version": version, "font": "", "font_size": size, "window": widths, "widths": widths,
             "join": {k: int(2 * w) for k, w in widths.items()}, "message_rows": MESSAGE_ROWS, "help_rows": HELP_ROWS,
-            "word_wrap": "", "help_wrap": False, "keep": [], "names": [], "actors": {}, "currency": "G"}
+            "word_wrap": "", "help_wrap": False, "keep": [], "names": [], "actors": {}, "currency": "G",
+            "boxes": None}  # boxes: the names to translate inside \n<...> (None: not known yet, all)
 
 
 class RpgMakerFile:
@@ -493,7 +495,7 @@ class RpgMakerFile:
             return rpgmaker_plugins.hint(pos, kind)
         if kind in MESSAGES or kind == "choice":
             return None
-        if kind == "speaker" or "parameters" in pos:
+        if kind in ("speaker", "box") or "parameters" in pos:
             return {"nickname": "actors.nickname", "help": "actors.profile"}.get(kind, "actors.name")
         words = [k for k in pos if isinstance(k, str)]
         return ".".join([self.name.rsplit(".", 1)[0] if not _MAP.match(self.name) else "map"] + words[-2:])
@@ -607,6 +609,7 @@ class RpgMakerFile:
                         if speaker:
                             self._said[path + (start,)] = speaker
                         yield self._several(path + (start,), kind, rows.split("\n"))
+                    yield from self._name_boxes(path + (start,), rows)
             elif code == 102 and values and isinstance(values[0], list):
                 for n, choice in enumerate(values[0]):
                     yield from self._simple(here + (0, n), choice, "choice")
@@ -615,6 +618,15 @@ class RpgMakerFile:
                                         {320: "actor", 324: "nickname", 325: "help"}[code])
             elif code in (356, 357) and self.settings.get("plugins"):
                 yield from rpgmaker_plugins.command_units(self.settings["plugins"], here, code, values)
+
+    def _name_boxes(self, pos, rows):
+        """The units of the names inside the codes of a message (\\n<Old Man>), without the codes at their ends."""
+        wanted = self.settings.get("boxes", ())
+        for name in dict.fromkeys(m.group(2) for m in _NAME_BOX.finditer(rows)) if wanted is None or wanted else ():
+            for unit in self._simple(pos + ("box", name), name, "box"):
+                start, end = _without_edges(name)
+                if wanted is None or name[start:end] in wanted:
+                    yield unit._replace(text=name[start:end])
 
     def _count(self, pos):
         """How many commands (lines of the editor) a message is made of."""
@@ -632,6 +644,9 @@ class RpgMakerFile:
         unit = self.units[pos]
         if unit.kind in ("plugin", "command"):
             return rpgmaker_plugins.arrange(unit, translated, ruler)
+        if unit.kind == "box":  # (these characters would end the code before the name does)
+            start, end = _without_edges(pos[-1])
+            return None if re.search(r"[<>\n]", translated) else pos[-1][:start] + translated.strip() + pos[-1][end:]
         if unit.kind not in MESSAGES and unit.kind != "help":
             if unit.kind == "battle" and self.settings.get("version") != "MZ" and ideographic(unit.text) and \
                     not ideographic(translated):
@@ -677,6 +692,8 @@ class RpgMakerFile:
         """About how many characters fit in the rows of a description (to ask the translator for a shorter one)."""
         sample = "etaoinshrdlu" + "  "  # the commonest letters, with the spaces between the words
         unit = self.units[pos]
+        if unit.kind == "box":
+            return None
         return int(0.95 * self._limit(unit) * self._width(unit) * len(sample) / (ruler.plain(sample) or 1))
 
     @staticmethod
@@ -712,8 +729,11 @@ class RpgMakerFile:
     def _changes(self, replacements):
         """({path of a value: new text}, {position of a message: [lines]}) from {position: what arrange returned},
         with the labels of the branches of the translated choices."""
-        values, messages = {}, {}
+        values, messages, boxes = {}, {}, {}
         for pos, new in replacements.items():
+            if self.units[pos].kind == "box":
+                boxes.setdefault(pos[:-2], {})[pos[-1]] = new
+                continue
             if self.units[pos].kind in MESSAGES:
                 messages[pos] = new
                 continue
@@ -722,6 +742,11 @@ class RpgMakerFile:
                 label = self._branch(pos)
                 if label:
                     values[label] = new
+        for pos, names in boxes.items():  # in the new lines of the message, or in those it has
+            lines = messages.get(pos) or [_command(_at(self.data, pos[:-1] + (pos[-1] + i,)))[1][0]
+                                          for i in range(self._count(pos))]
+            messages[pos] = [_NAME_BOX.sub(lambda m: m.group(1) + names.get(m.group(2), m.group(2)), line)
+                             for line in lines]
         return rpgmaker_plugins.folded(self.data, values), messages
 
     def _branch(self, pos):
@@ -835,6 +860,12 @@ class RpgMakerFile:
         if isinstance(value, str) and key in [f for f, _ in self.database.get(self.name, ())]:
             return 0
         return value
+
+
+def _without_edges(name):
+    """(start, end) of a name without the codes and the spaces before and after it ("\\c[2]Old Man\\c[0]")."""
+    pieces = [m for m in _PIECE.finditer(name) if m.group(3)]
+    return (pieces[0].start(), pieces[-1].end()) if pieces else (0, len(name))
 
 
 def _command(value):
@@ -952,12 +983,13 @@ def learn(files, settings, widths, old, title, search):
     """Completes the settings with what the texts of the game say (the same for every version of the engine): actors,
     length of the lines, names that stay in the original (keep) or that are not to be translated (names). files:
     [(path, RpgMakerFile)]; search: the function that says which names the game looks up. Returns those names."""
-    actors, common, candidates = {}, set(), set()
+    actors, common, candidates, boxes = {}, set(), set(), set()
     for _full, f in files:
         if f.name == "actors.json":
             actors = {str(a["id"]): a["name"] for a in f.data if isinstance(a, dict) and _whole(a.get("name"))
                       and a["name"].strip() and "id" in a}
         for u in f.units.values():
+            boxes |= {u.text} if u.kind == "box" else set()
             if u.kind in GUARDED:
                 if u.kind != "choice" or u.text.strip().lower() not in _PLAIN_CHOICES:
                     candidates.add(u.text.strip())
@@ -975,6 +1007,7 @@ def learn(files, settings, widths, old, title, search):
     settings["names"] = list(dict.fromkeys(
         proper + ([title.strip()] if _whole(title) and _has_words(title) and not ideographic(title) else [])))
     settings["keep"] = sorted(kept | set(proper))
+    settings["boxes"] = sorted(n for n in boxes - kept - set(proper) if game_names.ordinary(visible(n), common))
     return sorted(kept - set(proper))
 
 

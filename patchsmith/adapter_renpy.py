@@ -34,7 +34,7 @@ import struct
 import warnings
 import zlib
 
-from . import language, legacy
+from . import language, legacy, names as game_names, renpy_code
 from .adapter_csv import column_language
 from .adapter_webjson import write_atomic
 from .characters import Filter, adapt_chars, undrawable
@@ -508,10 +508,6 @@ class Game:
 
 # --- strings and lines of a script -----------------------------------------------------------------------------------
 
-# a Python string, written so that a missing quote is found right away (no repeated attempts)
-_PYTHON_STRING = re.compile(
-    r"[uUbBrRfF]{0,2}(?:'''[^\\']*(?:(?:\\.|'(?!''))[^\\']*)*'''|\"\"\"[^\\\"]*(?:(?:\\.|\"(?!\"\"))[^\\\"]*)*\"\"\""
-    r"|'[^\\'\n]*(?:\\.[^\\'\n]*)*'|\"[^\\\"\n]*(?:\\.[^\\\"\n]*)*\")", re.S)
 _MARK = re.compile(r"(?<![\w.])_([_p]?)[ \t]*\(")
 _BLANK = re.compile(r"(?:\s|\\\n)*")
 
@@ -521,7 +517,7 @@ def _python_strings(source, pos=0):
     pieces = []
     while True:
         start = _BLANK.match(source, pos).end()
-        m = _PYTHON_STRING.match(source, start)
+        m = renpy_code.PYTHON_STRING.match(source, start)
         if not m:
             break
         prefix = m.group(0)[:3].split(m.group(0)[-1])[0].lower()
@@ -770,13 +766,15 @@ class Texts:
     {old: new})} of the translations inside the game (only of the wanted languages); 'fonts' {setting: [files]}; 'start'
     the translation of the game it starts in, if it says so; 'language_menu' True if the player can change it;
     'speakers' the expression of who says each "say" event (None: nobody), 'characters' {variable: name, None if it is
-    one without a name, a tuple if the name is elsewhere: see _character_name}, 'strings' {variable: its first text}."""
+    one without a name, a tuple if the name is elsewhere: see _character_name}, 'strings' {variable: its first text};
+    'unmarked' what the code shows without marking it (see renpy_code)."""
 
     def __init__(self, wanted=lambda name: False, styles=False):
         self.wanted, self.styles = wanted, styles  # styles: the fonts of the translations count too
         self.start, self.language_menu = None, False
         self.events, self.default, self.foreign, self.fonts, self.titles = [], {}, {}, {}, set()
         self.speakers, self.characters, self.strings = {}, {}, {}  # speakers: {place in 'events': expression}
+        self.unmarked = renpy_code.Collector()
 
     def say(self, who, what):
         if isinstance(what, str) and what:
@@ -790,10 +788,12 @@ class Texts:
         if text:
             self.events.append(("string", text))
 
-    def code(self, source):
-        """A piece of Python code: only the marked texts, the fonts and the game's title."""
+    def code(self, source, expression=False):
+        """A piece of Python code: the marked texts, the fonts and the game's title (for the others: 'unmarked').
+        expression: only a value of a statement."""
         for text in marked_strings(source):
             self.string(text)
+        self.unmarked.code(source, expression)
         for m in _CHARACTER.finditer(source) if "Character" in source else ():
             self.characters[m.group(1)] = _character_name(source, m)
         for m in _ASSIGNED.finditer(source) if "=" in source else ():
@@ -818,6 +818,8 @@ class Texts:
         text = literal(expression)
         if text:
             self.string(text)
+        else:
+            self.unmarked.screen(expression)
 
     def language(self, name):
         return self.foreign.setdefault(name, ([], {})) if self.wanted(name) else None
@@ -836,6 +838,14 @@ def _expression(value):
     if isinstance(value, _Stub):
         value = value.args[0] if value.args else None
     return value if isinstance(value, str) else None
+
+
+def _parameter_names(value):
+    """The names of the parameters of a screen or label: a Signature {name: Parameter}, before 8.2 a list of pairs."""
+    value = _fields(value).get("parameters") if isinstance(value, _Stub) else None
+    names = list(value) if isinstance(value, dict) else [
+        v[0] for v in value if isinstance(v, tuple) and v] if isinstance(value, (list, tuple)) else []
+    return [n for n in names if isinstance(n, str)]
 
 
 def _reachable(start):
@@ -917,7 +927,7 @@ def read_compiled(data, texts):
         if kind == "pyexpr":
             source = _expression(o)
             if source:
-                texts.code(source)
+                texts.code(source, expression=True)
         elif kind == "pycode":
             source = o.state[1] if isinstance(o.state, tuple) and len(o.state) > 1 else None
             if isinstance(source, str):  # (a PyExpr is already in the list on its own)
@@ -955,19 +965,39 @@ def read_compiled(data, texts):
             for k in keyword if isinstance(keyword, list) else ():
                 if isinstance(k, tuple) and len(k) == 2 and k[0] == "tooltip":
                     texts.screen("tooltip", _expression(k[1]) or "")
+        elif kind in ("slscreen", "label"):  # screen popup(title, text)
+            f = _fields(o)
+            parameters = _parameter_names(f.get("parameters"))
+            if parameters and isinstance(f.get("name"), str):
+                texts.unmarked.parameters[f["name"]] = parameters
+        elif kind == "slfor":  # for quest in journal: ... text quest.title
+            f = _fields(o)
+            if isinstance(f.get("variable"), str) and _expression(f.get("expression")):
+                texts.unmarked.loop(f["variable"], _expression(f["expression"]))
+        elif kind in ("show", "scene"):
+            image = _fields(o).get("imspec")
+            image = image[0] if isinstance(image, tuple) and image else None
+            if isinstance(image, tuple) and len(image) > 1 and image[0] == "text" and _expression(image[1]):
+                texts.screen("text", _expression(image[1]))  # show text "The next morning"
+        elif kind == "argumentinfo":  # call screen popup("You win!", button="Go on")
+            values = _fields(o).get("arguments")
+            values = [(v[0], _expression(v[1])) for v in values if isinstance(v, tuple) and len(v) == 2] \
+                if isinstance(values, list) else []
+            texts.unmarked.code("(%s)" % ", ".join("%s=%s" % v if isinstance(v[0], str) else v[1]
+                                                   for v in values if v[1]))
         elif kind == "userstatement":
             line = _fields(o).get("line")
             if isinstance(line, str):
                 texts.code(line)
         elif kind == "parameter":  # screen message(title=_("Warning")): since 8.2 each one is an object
-            value = _fields(o).get("default")
+            name, value = _fields(o).get("name"), _fields(o).get("default")
             if isinstance(value, str):
-                texts.code(value)
+                texts.code("%s = %s" % (name, value) if isinstance(name, str) else value)
         elif kind == "parameterinfo":  # ... and before a list of (name, default)
             values = _fields(o).get("parameters")
             for v in values if isinstance(values, list) else ():
                 if isinstance(v, tuple) and len(v) == 2 and isinstance(v[1], str):
-                    texts.code(v[1])
+                    texts.code("%s = %s" % v if isinstance(v[0], str) else v[1])
 
 
 # statements of a script that are never a dialogue (their texts count only if marked)
@@ -1005,11 +1035,13 @@ def _subtree(node):
 
 def _screen_lines(nodes, texts):
     for _, text, below in nodes:
-        m = re.match(r"(text|textbutton|label)\s+(?=[\"'uUrR])", text)
+        m = re.match(r"(text|textbutton|label)\s+(?=[^\s:])", text)
         if m:
             said, _ = _python_strings(text, m.end())
             if said:
                 texts.string(said)
+            else:
+                texts.unmarked.screen(renpy_code.simple_expression(text, m.end()))
         for m in re.finditer(r"(?<![\w.\"'])tooltip\s+(?=[\"'uUrR])", text):
             said, _ = _python_strings(text, m.end())
             if said:
@@ -1040,6 +1072,8 @@ def _script_lines(nodes, texts):
             texts.code(_subtree((0, text, below)))
         elif word == "translate":
             _translate_lines(text, below, texts)
+        elif word in ("show", "scene") and re.match(r"\w+\s+text\s+[^\s:]", text):
+            texts.screen("text", renpy_code.simple_expression(text, re.match(r"\w+\s+text\s+", text).end()))
         elif word == "screen":
             texts.code(text)
             _screen_lines(below, texts)
@@ -1067,6 +1101,9 @@ def _script_lines(nodes, texts):
                 for t in said[1]:
                     texts.say(said[0], t)
                 texts.code(text[said[2]:])
+            elif below and word and word not in _NOT_SAY and text.endswith(":"):
+                texts.code(text)  # a statement made by the developer, with others inside
+                _script_lines(below, texts)
             else:
                 texts.code(_subtree((0, text, below)))
 
@@ -1132,6 +1169,8 @@ def read_script(text, texts, python=False):
             if n in found.speakers:
                 texts.speakers[len(texts.events)] = found.speakers[n]
             texts.events.append(e)
+    found.unmarked.pieces = [p for p in found.unmarked.pieces if not private.search(p.text)]
+    texts.unmarked.extend(found.unmarked)
     texts.characters.update(found.characters)
     texts.strings.update((k, v) for k, v in found.strings.items() if k not in texts.strings)
     texts.default.update(found.default)
@@ -1231,6 +1270,7 @@ class Found:
         self.labels, self.story = set(), set()  # texts of the screens; of the dialogues and choices
         self.start, self.language_menu = None, False
         self.said = []  # [(source text, name of who says it)]
+        self.values, self.built = set(), 0  # the variables whose value is translated; texts put together while playing
 
     def sources(self):
         """The texts to translate, once each and in order."""
@@ -1409,6 +1449,7 @@ def read_texts(game, dest_lang, log=None, check=None):
     strings = {name: text for texts in reversed(own) for name, text in texts.strings.items()}
     for texts in own:
         _entries(texts, found, calendar=calendar, characters=characters, strings=strings)
+    _unmarked(own, found, characters)
     found.titles = {t for t in found.titles if t.strip()}
     for t in found.titles:  # the game's name stays as it is
         found.entries.pop(t, None)
@@ -1425,6 +1466,26 @@ def read_texts(game, dest_lang, log=None, check=None):
     _LAST.clear()
     _LAST[key] = found
     return found
+
+
+def _unmarked(own, found, characters):
+    """Adds the texts that the game shows without having marked them for translation (see renpy_code). own: the Texts of
+    its scripts."""
+    code, output = renpy_code.Collector(), Texts()
+    for texts in own:
+        code.extend(texts.unmarked)
+    speaking = {who for texts in own for who in texts.speakers.values() if who}
+    speaking = sorted(filter(None, map(literal, speaking)))
+    shown = [t for texts in own for e in texts.events for t in ([e[-1]] if e[0] != "menu" else e[1] + e[2])]
+    more, found.values, found.built = renpy_code.settle(code, characters, speaking, shown,
+                                                        game_names.common_words(found.dialogues))
+    for t in more:
+        output.string(t)
+    _entries(output, found)
+    # a text that is only a variable ("[quest.title]") has nothing to translate, but its value has
+    for t in shown + more:
+        if t not in found.entries and renpy_code.inside(t) & found.values:
+            found.entries[t] = [(t, LITERAL)]
 
 
 def _start_fonts(game, names, start, mark):
@@ -1591,7 +1652,7 @@ def usable(found, translations, allowed, dest_lang, same=None):
             else:
                 break
         else:
-            new = "".join(new)
+            new = renpy_code.with_values("".join(new), found.values)
             if any(0xD800 <= ord(c) <= 0xDFFF for c in old):
                 continue
             if new != found.default.get(old, old):

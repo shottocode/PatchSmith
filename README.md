@@ -1,4 +1,4 @@
-# PatchSmith (v0.15.0)
+# PatchSmith (v0.16.0)
 
 *In italiano: PatchSmith è un traduttore automatico di videogiochi per Windows, gratuito e open source, che traduce in italiano i giochi senza traduzione italiana, dentro il gioco stesso. **[Leggi tutto in italiano](LEGGIMI.md)**.*
 
@@ -6,7 +6,7 @@
 
 *A patch smith for video games: native translations today, resolutions and settings tomorrow.*
 
-**[Download PatchSmith 0.15.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.15.0/PatchSmith-0.15.0-windows.zip)** · [What's new](CHANGELOG.md)
+**[Download PatchSmith 0.16.0 for Windows](https://github.com/shottocode/PatchSmith/releases/download/v0.16.0/PatchSmith-0.16.0-windows.zip)** · [What's new](CHANGELOG.md)
 
 PatchSmith automatically translates a video game's text **inside the game itself**, like an official localization: no overlays, both the game's data and its menus. It is free, it works offline with a translator that runs on your PC, and it always keeps a backup of the original files: one click puts everything back.
 
@@ -24,7 +24,7 @@ Windows only. The interface is in English, Italian, Spanish, Brazilian Portugues
 
 ## Download and start
 
-1. Download [`PatchSmith-0.15.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.15.0/PatchSmith-0.15.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
+1. Download [`PatchSmith-0.16.0-windows.zip`](https://github.com/shottocode/PatchSmith/releases/download/v0.16.0/PatchSmith-0.16.0-windows.zip) and extract it anywhere (Python is included: nothing to install). The green **Code > Download ZIP** button of this page is not the program: it only has the source code, without `PatchSmith.exe`.
 2. Double-click **`PatchSmith.exe`**. The first time, Windows may show **"Windows protected your PC"**: PatchSmith is free and its executable is not signed with a paid certificate, so Windows does not know it yet. Click **More info**, then **Run anyway**. The code is all here on GitHub, and the release page shows the SHA-256 of the zip to check that it is the original one.
 3. **Browse…**: choose the game's folder (the one with its executable), or pick the game from the list of those installed by Steam, Epic Games, GOG and other stores with **Installed games…**. You can also drag the game's folder, or its shortcut, onto the window. To translate more games in a row, select them in that list with Ctrl, or drag their folders together.
 4. Leave **From** on "Detect automatically" and **To** on your language, then press **Analyze and translate**. To see first how the translator does, **Try 20 phrases** shows a few phrases of the game translated, and how long the whole game takes, without writing anything into it.
@@ -52,7 +52,7 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | GameMaker with external localization files | **Supported**: line files, per-language JSON dictionaries, CSV tables. Tested on Dokimon, Forager, Another Door, Megaloot |
 | GameMaker with the texts in its code (`data.win`) | **Supported** if the game is compiled for the virtual machine (VM): only the texts that surely appear on the screen are translated, with a backup of the file. If it is compiled with YYC, the texts are inside its program: PatchSmith changes it only if you agree, and only if it is 64-bit. The others stay in the original language, because the game may use them to work |
 | XNA / FNA / MonoGame with localized .NET resources | **Supported**: adds translated satellite assemblies. Tested on Rogue Legacy |
-| Godot 3 and 4 | **Supported** (4.0-4.8 and, **new**, 3.0-3.6), data pack in a `.pck` or inside the executable, without touching the game's files (`override.cfg` and a small script). With translation tables (**new**: also `.po` and `.mo` files) or without them: the texts are read from the game's scenes and scripts. Tested on You Know The Drill, Digseum (both Godot 4) |
+| Godot 3 and 4 | **Supported** (4.0-4.8 and, **new**, 3.0-3.6), data pack in a `.pck` or inside the executable, without touching the game's files (`override.cfg` and a small script). With translation tables (**new**: also `.po` and `.mo` files) or without them: the texts are read from the game's scenes and scripts, and from its dialogues (**new**: Dialogic 2, Dialogue Manager, tables, ink). Tested on You Know The Drill, Digseum (both Godot 4) |
 | Electron / NW.js / HTML5 | **Supported**: JSON data and menus, stories written in ink, Construct 2 and 3. Tested on Sudoku Mansion |
 | Web games packed in one archive (`app.asar`, `package.nw`, or inside the NW.js program) | **Supported (new)**: like the other web games and RPG Maker MV/MZ, without unpacking them. If the game checks its archive or its program is signed, PatchSmith says so and changes nothing |
 | Stories made with Twine | Not supported: the links between the passages are written inside the texts, and translating them would break them. PatchSmith says so and changes nothing |
@@ -60,7 +60,7 @@ From source: you need **Python 3.10+** with Tkinter (no other libraries). Run `P
 | RPG Maker MV and MZ | **Supported**: dialogues, choices, menus, items and skills, in the game's data files; **new**: also the texts shown by the plugins, including those written in their code |
 | RPG Maker XP, VX and VX Ace | **Supported (new)**: dialogues, choices, menus, items and skills, in the game's data files. Scripts, except the engine's own words for the menus, stay as they are. Games packed in an encrypted archive (`.rgssad`, `.rgss2a`, `.rgss3a`) are not opened |
 | TyranoScript / TyranoBuilder / TyranoStudio | **Supported (new)**: sentences, names, choices and buttons of the scenario files (`.ks`). Texts written in the game's scripts are translated when the game shows them whole |
-| Ren'Py 6.18 or newer | **Supported**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives). The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
+| Ren'Py 6.18 or newer | **Supported**: dialogues, menus and screens, read from the game's scripts (also inside `.rpa` archives); **new**: also the texts the developer did not mark for translation. The translation is added as new files, without touching the game's own. If the game's fonts lack the letters of the language (Japanese, Russian, Thai...), they are drawn with the engine's own font or one of Windows; no font is copied. Tested on The Question |
 | Games with gettext catalogues (`.mo`, `.po`) | **Supported (new)**: PatchSmith adds a catalogue for the new language and also puts it in the place of the original one, with a backup |
 | Unity IL2CPP with its own text tables (JSON files inside the game's data, at least two languages) | **Supported**: translates them inside the game's data, without mods, also in 32-bit games. Tested on ForgeTax |
 | Unity IL2CPP (64-bit) without text tables | **Supported**: installs BepInEx 6 + XUnity.AutoTranslator for IL2CPP. The first start of the game takes a few minutes longer (BepInEx prepares itself once, with the internet). **New**: also with Unity 6.5.1 and later |

@@ -1,6 +1,8 @@
 """Text heuristics: what counts as readable text, placeholder protection, line handling."""
 import re
 
+from . import plurals
+
 _LETTERS2 = re.compile(r"[^\W\d_]{2,}")
 _URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//|^www\.|^data:|^mailto:", re.I)
 _COLOR = re.compile(r"^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\(.*\))$", re.I)
@@ -41,6 +43,9 @@ _PLACEHOLDER = re.compile(
     r"|(?<![\w:]):(?=\w*[_.])[a-z_][\w.]*:(?!\w)"  # icons with a name between colons (:horse_ride:, :_input_key.jump:)
     r"|\[[A-Za-z_][\w.:]*\]"  # [x], [Input:12], [Button:LeftStick]
     r"|\[[A-Za-z_][\w.]*(?:\[[\w.'\"]{1,40}\][\w.]*)*(?::[\w.,+]+)?(?:![a-z]{1,4})?\]"  # Ren'Py: [name!t], [bag[0]]
+    # Ren'Py: a value chosen on the spot, ['him' if victim == 'butler' else 'her']
+    r"|\[(?:'[^'\[\]\n]{0,60}'|\"[^\"\[\]\n]{0,60}\"|[\w.]{1,40}) if [^\[\]\n]{1,80}"
+    r" else (?:'[^'\[\]\n]{0,60}'|\"[^\"\[\]\n]{0,60}\"|[\w.]{1,40})\]"
     r"|\[\[(?=[^\[\]\d])(?![^\[\]\n]*\]\])"  # Ren'Py: a bracket written as such ([[Enter]), not a link ([[Sword]])
     r"|\[[A-Za-z_]\w*(?:=[^\[\]\n]{1,60}| [\w.]+=[^\[\]\n]{1,80})\]"  # BBCode with values: [color=40ff40], [wave amp=5]
     r"|\[/[A-Za-z_]?[\w.:]*\]"  # closing color and font tags (GameMaker's Scribble: [/c], [/f], [/])
@@ -104,18 +109,23 @@ def is_readable_text(s):
 
 def protect(line, codes=()):
     """Replaces the placeholders with [[n]] tokens. Returns (text, placeholder_list). 'codes': game words not
-    to translate (e.g. Forager's 'EP' and 'H' icons), protected like the placeholders (exact case)."""
+    to translate (e.g. Forager's 'EP' and 'H' icons), protected like the placeholders (exact case). Of a text with more
+    forms ("{0:plural:an apple|{} apples}") the forms are left to translate, see plurals."""
     found = []
 
     def _sub(m):
         found.append(m.group(0))
         return "[[%d]]" % (len(found) - 1)
 
-    if not codes:
-        return _PLACEHOLDER.sub(_sub, line), found
-    pattern = re.compile(r"%s|(?<![^\W\d_])(?:%s)(?![^\W\d_])" % (
+    pattern = _PLACEHOLDER if not codes else re.compile(r"%s|(?<![^\W\d_])(?:%s)(?![^\W\d_])" % (
         _PLACEHOLDER.pattern, "|".join(re.escape(c) for c in sorted(codes, key=len, reverse=True))))
-    return pattern.sub(_sub, line), found
+    output, last = [], 0
+    for mark in plurals.syntax(line):
+        output.append(pattern.sub(_sub, line[last:mark.start]))
+        found.append(plurals.syntax_part(line, mark))
+        output.append("[[%d]]" % (len(found) - 1))
+        last = mark.end
+    return "".join(output) + pattern.sub(_sub, line[last:]), found
 
 
 _QUOTATION = re.compile(r"\"[^\"\n]{1,80}\"|“[^”\n]{1,80}”|«[^»\n]{1,80}»")
@@ -128,11 +138,18 @@ def words_only(text):
     return _QUOTATION.sub(" ", _TOKEN.sub(" ", protect(text)[0]))
 
 
-def restore_placeholders(text, placeholders):
-    """Puts the placeholders back in place of the tokens. None if some token was lost."""
+def restore_placeholders(text, placeholders, shielded=None):
+    """Puts the placeholders back in place of the tokens. None if some token was lost, or if the forms of a plural are
+    no longer those of the original (see plurals). shielded: the text that was given to the translator, to remove the
+    brackets that it added to a token ("[[[0]]")."""
     if not placeholders:
         return text
     seen = []
+    if shielded and not re.search(r"[\[\]]", _TOKEN.sub("", shielded)):
+        text = re.sub(r"\[+(?=\[\[\d+\]\])", "", text)
+        text = re.sub(r"(\[\[\d+\]\])\]+", r"\1", text)
+    if any(isinstance(p, plurals.Syntax) for p in placeholders):
+        text = plurals.put_back(text, placeholders)
 
     def _sub(m):
         i = int(m.group(1))
@@ -144,7 +161,7 @@ def restore_placeholders(text, placeholders):
     result = _TOKEN.sub(_sub, text)
     if sorted(seen) != list(range(len(placeholders))):
         return None
-    return result
+    return result if plurals.kept(placeholders, seen, result) else None
 
 
 def split_lines(text):

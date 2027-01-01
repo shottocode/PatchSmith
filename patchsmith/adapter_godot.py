@@ -315,6 +315,16 @@ def find_pck(folder, depth=2):
     return None
 
 
+def other_packages(folder, pck):
+    """The names of the other packages next to the one of the game (additions, updates): who loads them is the game."""
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".pck"))
+    except OSError:
+        return []
+    return [n for n in names if os.path.normcase(os.path.join(os.path.abspath(folder), n))
+            != os.path.normcase(os.path.abspath(pck.path)) and has_package(os.path.join(folder, n))]
+
+
 def accepts_override(pck):
     """False if the developers turned off override.cfg (setting of the project, from Godot 4.6): the translation next
     to the executable would never be read."""

@@ -332,6 +332,7 @@ var _labels = {}
 var _rich = {}
 var _typed = {}
 var _growing = {}
+var _given = {}
 var _composed = {}
 var _composed_list = []
 var _lock = Mutex.new()
@@ -540,6 +541,10 @@ func translated(text):
 		if _cache.size() >= MAX_CACHE:
 			_cache.clear()
 		_cache[text] = output
+		if output != text:
+			if _given.size() >= 4 * MAX_CACHE:
+				_given.clear()
+			_given[output] = true
 	_lock.unlock()
 	return output
 
@@ -564,6 +569,8 @@ func _look(text, depth):
 		return [text, []]
 	if _exact.has(text):
 		return [_exact[text], []]
+	if _given.has(text):  # (a translation that a script took with tr() and now shows: it is done)
+		return [text, []]
 	var m = _edges.search(text)
 	if m == null:
 		return [text, [text]]
@@ -574,6 +581,8 @@ func _look(text, depth):
 		return [text, []]
 	if _exact.has(body):
 		return [before + _exact[body] + after, []]
+	if _given.has(body):
+		return [text, []]
 	if depth < 6:
 		var shape = _numbers.sub(body, "0", true)
 		for list in [[_shapes[shape]] if _shapes.has(shape) else [], _templates]:  # (first the one of the last time)

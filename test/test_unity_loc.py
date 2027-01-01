@@ -20,6 +20,7 @@ read back, full flow with the test translator on a minimal copy of the game and 
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -30,7 +31,7 @@ sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_unity, adapter_unity_assets, adapter_unity_loc,  # noqa: E402
                         auto as automatic, checks, detection, official_language, project)
-from patchsmith import outcome as outcome_module, unityfs  # noqa: E402
+from patchsmith import backend as backend_module, outcome as outcome_module, unityfs  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
 OUTCOMES = []
@@ -634,6 +635,54 @@ def test_own_tables(base):
           uses == [True, False, False])
 
 
+class _Words(backend_module.Backend):
+    """A translator that changes every word, also those that it should have left alone."""
+    name = "fake"
+
+    def translate_lines(self, lines, orig, dest):
+        return [re.sub(r"[^\W\d_]+", lambda m: m.group() + "o", line) for line in lines]
+
+
+def test_plurals(base):
+    """Smart strings: the forms of a plural are translated, the words with which the game chooses them are not."""
+    texts = ["You found {count:plural:one golden coin|{} golden coins} in the chest.", "I have {0:plural:an apple|{}}",
+             "{0:choose(1|2):one sword|two swords} for {player}", "Good morning"]
+    folder = os.path.join(base, "game")
+    data = fake.table_bundles([("UI_en", "en", texts)])
+    name = "localization-string-tables-english(en)_assets_all.bundle"
+    fake.il2cpp_game(folder, {name: data})
+    path = next(os.path.join(r, name) for r, _, files in os.walk(folder) if name in files)
+    profile, _full, _outcome = automatic.analyze_and_translate(folder, "auto", "it", backend="fake", log=silent)
+    new = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
+    check("plurals: in the game's table with their words in place (%s)" % new, len(new) == 4 and all(
+        w in " ".join(new) for w in ("{count:plural:", "|{} golden coins}", "{0:choose(1|2):", "|two swords}")))
+    p = project.Project(profile, silent)
+    p.memory.clear()
+    p.translate_texts(texts, _Words(), "en", "it")
+    check("plurals: a translator that changes every word does not touch them (%s)" % p.memory.get(texts[0]),
+          [p.memory.get(t) for t in texts[:3]] == [
+              "Youo foundo {count:plural:oneo goldeno coino|{} goldeno coinso} ino theo chesto.",
+              "Io haveo {0:plural:ano appleo|{}}", "{0:choose(1|2):oneo swordo|twoo swordso} foro {player}"])
+    p.memory[texts[1]] = "Ho {0:plurale:una mela|{}}"  # (from a version before 0.16.0)
+    p.memory[texts[3]] = "Buongiorno"
+    p._save_memory()
+    lines = []
+    project.Project(profile, lines.append).apply()
+    new = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
+    check("plurals: one that the game could not read is not written (%s)" % new[1:2], "Buongiorno" in new
+          and "Ho {0:plurale:una mela|{}}" not in new and texts[1] in new)
+    p = project.Project(profile, silent)
+    p.recovery = True
+    p.memory.update({texts[0]: "Hai trovato {count:plurale:una moneta|{} monete}",
+                     texts[1]: "Ho {0:plurale:una mela|{}}",
+                     texts[2]: "{0:choose(1|2):una spada|due spade} per {player}"})
+    p._read_machine().clear()
+    p._read_machine().update({t: p.memory[t] for t in texts[1:3]})  # (the first one was written by hand)
+    redo = p._to_redo(texts[:3], "it")
+    check("plurals: the next translation redoes only the broken one of the translator (%s)" % redo,
+          list(redo) == [texts[1]])
+
+
 def main(base, bundle=None):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -652,6 +701,7 @@ def main(base, bundle=None):
     test_refusals(_folder(base, "refusals"))
     test_own_tables(_folder(base, "own-tables"))
     test_small_tables(_folder(base, "small-tables"))
+    test_plurals(_folder(base, "plurals"))
     if bundle:
         test_real_bundle(_folder(base, "real"), bundle)
     else:

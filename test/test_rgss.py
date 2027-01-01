@@ -302,6 +302,24 @@ def test_version(base, version):
     check("%s: Restore originals: every file identical" % version, fingerprints(folder) == fingerprints(original))
 
 
+def test_name_boxes(base):
+    """The names inside the codes of the plugins with the box of the name (\\n<Blacksmith>)."""
+    for version in ("VX Ace", "XP"):
+        folder = os.path.join(base, "boxes", version)
+        says = [["\\n<Blacksmith>I can repair your sword by tomorrow."], ["\\n<Eileen>Nobody was at home."],
+                ["\\nc<\\c[2]Blacksmith\\c[0]>...", "..."]]
+        game = files(version, says[0], says[1], ["Yes", "No"], message(version, *says[2]))
+        fake.game(folder, version, game)
+        before = fingerprints(folder)
+        _path, completed, e = analyze(folder)
+        rows = [" ".join(r) for r in messages(folder) + messages(folder, number=3)]
+        check("%s: the name in the box is translated if it is made of ordinary words (%s)" % (version, rows),
+              completed and e.code == "OK" and "\\n<[it] Blacksmith>" in rows[0] and "repair your sword" in rows[0]
+              and rows[1] == "\\nc<\\c[2][it] Blacksmith\\c[0]>... ..." and "\\n<Eileen>" in rows[2])
+        automatic.restore(folder, lambda _m: None, outcome={})
+        check("%s, names: Restore originals" % version, fingerprints(folder) == before)
+
+
 def script_words(folder, extension):
     return [s for _node, s in rgss.sections(ruby.load(read(folder, "Data/Scripts" + extension))[0])]
 
@@ -502,6 +520,7 @@ def main(base):
     test_pieces(os.path.join(base, "pieces"))
     for version in fake.EXTENSIONS:
         test_version(base, version)
+    test_name_boxes(base)
     test_vocab(base)
     test_script_sentences(base)
     test_fonts(os.path.join(base, "fonts"))

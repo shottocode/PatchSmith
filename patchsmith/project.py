@@ -27,7 +27,7 @@ from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
                glossary, interruption, language, legacy, main_character, names as game_names, progress,
-               rpgmaker_terms, same_names, speakers, trial, vulgar)
+               plurals, rpgmaker_terms, same_names, speakers, trial, vulgar)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -564,6 +564,8 @@ def entry_problems(original, translated, dest, pattern=None, references=()):
         problems.append("in another language")
     if lost_names(original, translated, pattern):
         problems.append("translated name")
+    if "placeholders" not in problems and not plurals.same(original, translated):  # (versions before 0.16.0)
+        problems.append("placeholders")
     # only for sentences: a word identical in the two languages is normal ('Oro' in Spanish and in Italian, 'Ferro' in
     # Portuguese), and the local translator accepts it if it says it again without the official translations in view
     if references and len(re.findall(r"[^\W\d_]+", translated)) >= 3 and not _unchanged(original, translated) and \
@@ -574,10 +576,10 @@ def entry_problems(original, translated, dest, pattern=None, references=()):
 
 def valid_shared_entry(text, translated, dest, origin=None, pattern=None):
     """True if an entry of the shared translation memory can be used for a game: with its origin (put there by this
-    version, or fixed by hand) it is enough that it does not translate a game name, and that the translator did not make
-    up a vulgar word (versions before 0.14.0 did not notice); without it, it must also pass the current checks
-    (entry_problems)."""
-    if not isinstance(translated, str) or not translated.strip():
+    version, or fixed by hand) it is enough that it does not translate a game name, that the forms of its plurals are
+    still there, and that the translator did not make up a vulgar word (older versions did not notice); without it, it
+    must also pass the current checks (entry_problems)."""
+    if not isinstance(translated, str) or not translated.strip() or not plurals.same(text, translated):
         return False
     if origin:
         return not lost_names(text, translated, pattern) and (
@@ -2138,7 +2140,7 @@ class Project:
                 break
             for t, response in zip(group, responses):
                 old_folder = self.memory[t]
-                new_value = restore_placeholders(response, protected[t][1]) if response else None
+                new_value = restore_placeholders(response, protected[t][1], protected[t][0]) if response else None
                 new_value = capitalize_like(t, new_value) if new_value else None
                 references = list((((contexts or {}).get(t) or {}).get("references") or {}).values())
                 if new_value and new_value.strip() and not _unchanged(t, new_value) \
@@ -2418,7 +2420,7 @@ class Project:
         """({core: valid translation}, [cores with damaged placeholders to re-translate in pieces])."""
         mapping, to_fall_back = {}, []
         for n, t in zip(cores, translated_items):
-            restored_text = restore_placeholders(t, protected[n][1]) if t else None
+            restored_text = restore_placeholders(t, protected[n][1], protected[n][0]) if t else None
             if restored_text is None and protected[n][1] and t:
                 to_fall_back.append(n)
             elif restored_text:
@@ -2435,7 +2437,11 @@ class Project:
         failed = []
         for text, parts in split_parts.items():
             if all(n in self._cores_ok or not _to_translate(n) for _, n, _ in parts):
-                self.memory[text] = reassemble_lines(parts, self._cores_ok)
+                translated = reassemble_lines(parts, self._cores_ok)
+                if not plurals.same(text, translated):  # (a plural written on more lines: each was translated alone)
+                    failed.append(text)
+                    continue
+                self.memory[text] = translated
                 if succeeded is not None:
                     succeeded.add(text)
             else:
@@ -2977,6 +2983,9 @@ class Project:
                 continue
             if not any(c.isalpha() for c in v):
                 self._refuse(t, "translation without letters: it can't be written in the text table", entry)
+                continue
+            if not plurals.same(t, v):
+                self._refuse(t, "the forms of a plural are not those of the original", entry)
                 continue
             is_ready, absent = _adapt_tmp(v, t, allowed, excluded, dest)
             if is_ready is None:

@@ -160,6 +160,47 @@ def common_words(texts):
     return words
 
 
+# English words for people who have no name of their own, for the games whose lines never say them
+_ROLE_WORDS = set(
+    "man woman boy girl guy lady kid child baby mom mum mommy mummy mother dad daddy father parent parents brother "
+    "sister son daughter uncle aunt auntie grandma grandpa grandmother grandfather cousin wife husband friend stranger "
+    "neighbor neighbour teacher professor student principal doctor nurse guard soldier captain officer policeman cop "
+    "detective king queen prince princess knight wizard witch hunter thief merchant shopkeeper bartender waiter "
+    "waitress cook chef driver pilot sailor priest monk nun monster ghost demon dragon robot computer voice voices "
+    "crowd everyone everybody all both someone somebody nobody unknown narrator announcer host boss manager clerk "
+    "receptionist secretary customer villager farmer blacksmith innkeeper old young little big mysterious hooded "
+    "masked strange shadow figure girls boys men women twins class phone radio television sign letter note".split())
+# people's names that are also ordinary words
+_GIVEN_WORDS = set(
+    "will mark rose grace hope faith joy may june april august art bill jack frank rob pat sue drew grant chase dawn "
+    "eve ivy lily daisy violet iris ruby pearl amber crystal jade olive ginger heather holly jasmine penny robin "
+    "summer autumn melody harmony charity ray rich dean miles mason cole wade reed cliff glen heath brook ash angel "
+    "christian victor max sandy candy cherry honey raven scarlet sienna destiny trinity felicity buddy peter john nick "
+    "dick harry tom tony don van guy jean gene carol bob jay kitty laurel myrtle hazel".split()) - {"guy"}
+
+_LINKING_WORDS = {"the", "and", "von", "van", "der", "den", "del", "della", "des", "dos", "los", "las", "bin", "ibn"}
+_WORD = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
+
+
+def foreign(text):
+    """True if it has letters that neither the code nor the European languages use (Japanese, Russian, Greek...)."""
+    return any(ord(c) > 0x2FF and c.isalpha() for c in text)
+
+
+def ordinary(name, common=()):
+    """True if the name of a character is to be translated: made of ordinary words ("Mom", "Old Man"), or in another
+    alphabet, that the player could not read. "Eileen" stays as it is. common: the words in lowercase of the dialogues
+    (see common_words)."""
+    if foreign(name):
+        return True
+    found = _WORD.findall(name)
+    words = [w.lower() for w in found]
+    if not words or words[0] in _GIVEN_WORDS:
+        return False
+    return any(w in _ROLE_WORDS or len(w) > 2 and w not in _GIVEN_WORDS and w not in _LINKING_WORDS and (
+        w in common or n and w == found[n]) for n, w in enumerate(words))  # ("Old rope": the second one is not a name)
+
+
 def to_protect(names, common):
     """The game profile's names that really need protecting: multi-word ones always, one-word ones only if they do
     not also appear in lowercase in the game's texts (see common_words)."""

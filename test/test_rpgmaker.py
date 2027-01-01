@@ -329,6 +329,24 @@ def test_file(base):
     check("MV: who speaks, in the codes of the plugins with the name (%r)" % said, sorted(said.values()) == [
         ["Eileen"], ["Old man"], ["Reid"]] and all(t.split(">")[-1] in ("I'm tired.", "Good night.", "I'm Reid.")
                                                    for t in said))
+    boxes = dict(rpg.default_settings(), boxes=["Old man", "Cook"])
+    says += ("\\n<Cook>...", "\\n<Cook>Soup, \\c[3]\\n<Cook>soup\\c[0]!")
+    f = one_file(base, "Map009.json", map_file("", [None, event(1, "E", [c for t in says for c in message(t)] + END)]),
+                 boxes)
+    names = {"Old man": "Vecchio", "Cook": "Cuoco"}
+    found = {pos: t for pos, t in f.texts() if f.units[pos].kind == "box"}
+    check("the names inside the codes, each once for each message (%s)" % sorted(found.values()),
+          sorted(found.values()) == ["Cook", "Cook", "Old man"] and {f.key_of(p) for p in found} == {"actors.name"})
+    new = {pos: f.arrange(pos, names[t], ruler) for pos, t in found.items()}
+    new.update({pos: f.arrange(pos, t.replace("Good night.", "Buona notte."), ruler) for pos, t in f.texts()
+                if "Good night." in t})
+    lines = [c["parameters"][0] for c in json.loads(f.serialize(new))["events"][1]["pages"][0]["list"]
+             if c["code"] == 401]
+    check("... translated inside their codes, with the colours, also where the message is not (%s)" % lines[-2:],
+          lines == [says[0], "\\C[2]\\nc<\\c[3]Vecchio\\c[0]>Buona notte.", *says[2:5], "\\n<Cuoco>...",
+                    "\\n<Cuoco>Soup, \\c[3]\\n<Cuoco>soup\\c[0]!"])
+    check("... and a name that would close its code is not written",
+          f.arrange(next(iter(found)), "Il <Vecchio>", ruler) is None and f.room(next(iter(found)), ruler) is None)
     f = one_file(base, "Map009.json", map_file("", []), {"actors": {"1": "Reid", "None": "Mary", "2.0": "Ann"}})
     check("the actors with a strange number are left out (%r)" % f.actors(), f.actors() == {1: "Reid"})
     f = one_file(base, "Items.json", records([None, item(1, "Potion", "Restores a little health to one ally.")]))

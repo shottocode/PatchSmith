@@ -669,15 +669,17 @@ def godot_engine(outcome):
 
 
 def _beside_tables(pck, all_items, source, dest_lang):
-    """The texts in the scenes and scripts of a Godot game whose tables have only a few of its texts, see
-    godot_texts.beside_tables (none if they can't be read: the tables do), and True if they are so few that a language
-    of the tables is not a translation of the game (unless its other files are in that language too)."""
+    """The texts of a Godot game that its tables do not have, see godot_texts.beside_tables (none if they can't be
+    read: the tables do), True if they are only those of its dialogues, how many sentences stay out, and True if the
+    tables have so few texts that one of their languages is not a translation of the game (unless its other files are
+    in that language too)."""
     names = all_items.get(language.best(all_items, source)) or max(all_items.values(), key=len, default=[])
     try:
-        beside = godot_texts.beside_tables(pck, names, all_items, source) if names else {}
+        beside, stories, outside = godot_texts.beside_tables(pck, names, all_items, source) if names else ({}, False, 0)
     except (adapter_godot.GodotError, OSError):
-        return {}, False
-    return beside, bool(beside) and len(beside) >= 3 * len(godot_texts.texts_of_tables(pck, names)) and \
+        return {}, False, 0, False
+    return beside, stories, outside, bool(beside) and \
+        len(beside) >= 3 * len(godot_texts.texts_of_tables(pck, names)) and \
         not godot_texts.translated_beside(pck, source, dest_lang)
 
 
@@ -712,14 +714,19 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
     log(DETAIL + "  Godot %s, package %s, translation tables: %s" % (
         pck.version(), os.path.relpath(pck.path, folder), ", ".join(sorted(all_items)) or "none"))
     source = origin if origin and origin != language.AUTO else "en"
-    beside, few = _beside_tables(pck, all_items, source, dest_lang)
+    others = adapter_godot.other_packages(folder, pck)
+    if others:
+        log("  Other packages of the game, which I don't read: %s. If it shows their texts, they are translated the "
+            "next time or stay in the original language" % ", ".join(others[:5]))
+    beside, stories, outside, few = _beside_tables(pck, all_items, source, dest_lang)
     if any(language.same_language(c, dest_lang) for c in all_items) and not translate_anyway and not few:
         log("The game already has a translation in %s: simply select it from the game's language menu."
             % language.known_label(language.best(all_items, dest_lang)))
         return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, all_items), engine="godot",
                             actions=["choose_language", "translate_anyway"])
     if beside:
-        log("  The game's tables have only a few of its texts: also translating the %d in its scenes and scripts"
+        log(("  The game's tables do not have its dialogues: also translating the %d in their files" if stories else
+             "  The game's tables have only a few of its texts: also translating the %d in its scenes and scripts")
             % len(beside))
         source = _source_of(beside, origin, log)
     code = language.best(all_items, source)
@@ -735,9 +742,13 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
         log("  " + REASON_GODOT_OVERRIDE)
         return None, _mark(outcome, "NOT_SUPPORTED", REASON_GODOT_OVERRIDE, engine="godot", actions=["create_report"])
     entry = {"pck": os.path.relpath(pck.path, folder).replace(os.sep, "/")}
+    if outside >= godot_texts.MANY_OUTSIDE:
+        entry["outside"] = outside
     try:
         if beside:
             texts = list(beside)
+            if stories:
+                entry["stories"] = True
             if code and godot_texts.texts_of_tables(pck, all_items[code]):
                 entry["tables"] = all_items[code]
             elif messages:
@@ -782,6 +793,16 @@ def _prepare_godot(folder, existing, origin, dest_lang, outcome, log, backend="g
     else:
         log("== 2/3 Godot: %d texts in the game's scenes and scripts; the game files are not modified" % len(texts))
     return path, outcome
+
+
+def _with_outside(reason, entry, log):
+    """The reason of the outcome, also with the sentences of the game that its tables do not have."""
+    if not entry.get("outside"):
+        return reason
+    more = ("%d sentences of the game are not in its translation tables: if it shows them, they stay in the original "
+            "language." % entry["outside"])
+    log("  ! " + more)
+    return reason + "\n" + more
 
 
 def _source_of(texts, origin, log):
@@ -836,7 +857,7 @@ def _godot_templates(pck_path, entry, add_seen, log):
     those seen while playing since the last time, which go into the profile (entry["seen"])."""
     try:
         pck = _godot_package(pck_path)
-        texts = godot_texts.texts_of(pck, log, entry.get("language"))
+        texts = godot_texts.texts_of(pck, log, entry.get("language"), stories=bool(entry.get("stories")))
     except adapter_godot.GodotError as e:
         raise adapter_godot.GodotError(_reason_godot(e)) from e
     if not adapter_godot.accepts_override(pck):
@@ -893,7 +914,7 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
                                        "the game yet.", engine="godot", actions=["close_game", "reapply"])
         return False
     if entry.get("texts"):
-        contents, lost = godot_texts.dictionary(found, translations, in_tables)
+        contents, lost = godot_texts.dictionary(found, translations, in_tables, godot_texts.line_ids(pck))
         script = godot_texts.SCRIPT_GD
         if pck.major == godot3.MAJOR:
             script, contents["fonts"] = godot3.script_texts(), godot3.fonts_for(a)
@@ -903,16 +924,16 @@ def godot_complete(profile_path, log=print, network=True, backend="google", outc
             contents["table_language"] = (language.best(present, src_lang) or src_lang).replace("-", "_")
         adapter_godot.install_texts(root, script, contents, [src_lang, a], len(translations) - len(lost), pck.path, log)
         log("  If other texts appear while playing, PatchSmith notes them and translates them the next time.")
-        _write_outcome(outcome, project, texts, True, "godot",
-                       reason="Start the game as usual: the texts appear in %s." % language.label(a))
+        _write_outcome(outcome, project, texts, True, "godot", reason=_with_outside(
+            "Start the game as usual: the texts appear in %s." % language.label(a), entry, log))
         if failed:
             _after_attempts(outcome, log)
         return not failed
     adapter_godot.install(root, src_lang, translations, a, log, present=present, pck=pck, names=names,
                           sources=bool(entry.get("sources")))
-    _write_outcome(outcome, project, texts, True, "godot",
-                     reason="In the game, keep the %s language selected: the texts appear in %s." % (
-                         language.label(src_lang), language.label(a)))
+    _write_outcome(outcome, project, texts, True, "godot", reason=_with_outside(
+        "In the game, keep the %s language selected: the texts appear in %s." % (
+            language.label(src_lang), language.label(a)), entry, log))
     if failed:
         _after_attempts(outcome, log)
     return not failed
@@ -1065,6 +1086,9 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     missing = _reason_renpy_missing(game, found)
     for r in missing:
         log("  ! " + r)
+    if 0 < found.built < MANY_BUILT:
+        log("  Texts that the game's code puts together while playing, which stay in the original language: %d"
+            % found.built)
     if outcome is not None:
         _write_outcome(outcome, project, texts, True, "renpy", reason=done)
         e = outcome["outcome"]
@@ -1083,6 +1107,9 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     if failed:
         _after_attempts(outcome, log)
     return not failed and not refused and not missing
+
+
+MANY_BUILT = 20  # texts put together by the code of a Ren'Py game: from here on the player is told
 
 
 def _reason_renpy_missing(game, found):
@@ -1105,6 +1132,9 @@ def _reason_renpy_missing(game, found):
     elif found.variable:
         output.append("%d dialogues contain values that are only known while playing: they stay in the original "
                       "language." % found.variable)
+    if found.built >= MANY_BUILT:  # (fewer are in the log: some may be for the developers)
+        output.append("%d texts are put together by the game while playing: they stay in the original language."
+                      % found.built)
     return output
 
 
