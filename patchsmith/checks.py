@@ -1316,34 +1316,39 @@ def _verify_godot(c):
             "UPDATED", "warning", 'The game has been updated (%s): press "Analyze and translate" to translate the '
                                     "new texts too." % changed,
             signal="package:%s" % changed, action="translate"))
-    new = godot_texts.new_seen(folder, entry) if entry.get("texts") else []
-    if new:
-        n, example = len(new), " ".join(new[0].split())[:60]
-        signal = "seen:" + _sha1("|".join(new).encode("utf-8"))[:12]
-        if c.retranslate:
-            problems.append(Problem(
-                "SENTENCES_TO_REDO", "info", 'While you were playing, %d new texts appeared (e.g. "%s"): translating '
-                                             "them now." % (n, example),
-                remedy=lambda: _add_seen_godot(c), safe=True, signal=signal, action="translate"))
-        else:  # (not while PatchSmith is opening: see _verify_journal)
-            problems.append(Problem(
-                "SENTENCES_TO_RETRANSLATE", "warning", 'While you were playing, %d new texts appeared (e.g. "%s"): '
-                                                       'press "Re-translate" to translate them now (the next "Analyze '
-                                                       'and translate" also does it).' % (n, example),
-                action="retranslate", signal=signal, extra={"sentences": n}))
-    return problems
+    return problems + _new_texts(c, godot_texts.new_seen(folder, entry) if entry.get("texts") else [])
 
 
-def _add_seen_godot(c):
+def _new_texts(c, new):
+    """The problem for the texts seen while playing that are not translated yet (Godot, Ren'Py), if there are any."""
+    if not new:
+        return []
+    n, example = len(new), " ".join(new[0].split())[:60]
+    signal = "seen:" + _sha1("|".join(new).encode("utf-8"))[:12]
+    if c.retranslate:
+        return [Problem(
+            "SENTENCES_TO_REDO", "info", 'While you were playing, %d new texts appeared (e.g. "%s"): translating '
+                                         "them now." % (n, example),
+            remedy=lambda: _add_seen(c), safe=True, signal=signal, action="translate")]
+    # (not while PatchSmith is opening: see _verify_journal)
+    return [Problem(
+        "SENTENCES_TO_RETRANSLATE", "warning", 'While you were playing, %d new texts appeared (e.g. "%s"): '
+                                               'press "Re-translate" to translate them now (the next "Analyze '
+                                               'and translate" also does it).' % (n, example),
+        action="retranslate", signal=signal, extra={"sentences": n})]
+
+
+def _add_seen(c):
     """Translates the texts seen while playing and adds them to the translation in the game."""
     from . import auto as automatic
     d = {}
-    done = automatic.godot_complete(c.path, c.log, network=True, backend=c.translator or _profile_translator(c.profile),
-                                    outcome=d)
+    complete = automatic.renpy_full if c.engine == "renpy" else automatic.godot_complete
+    done = complete(c.path, c.log, network=True, backend=c.translator or _profile_translator(c.profile), outcome=d)
     e = d.get("outcome")
     text = "translations in the game: %d%s" % (e.translated_items, ", left untranslated: %d" % e.remaining
                                                if e.remaining else "") if e is not None else ""
-    return bool(done), text
+    # (not done for the whole game, where something can't be read or translated: the new texts are there)
+    return bool(done or e is not None and e.written and not e.remaining), text
 
 
 def _verify_added(c, module):
@@ -1387,7 +1392,22 @@ def _verify_renpy(c):
              "originals\" to see whether it depends on the translation (the translations stay saved)." % name),
             remedy=lambda: _remove_file(c), safe=False, signal="%s:%d" % (name, int(t)), key="restore",
             action="restore"))
-    return problems
+    return problems + _new_texts(c, _seen_renpy(c))
+
+
+def _seen_renpy(c):
+    """The texts to translate among those that the script in the game noted, without those already asked for other
+    values of theirs."""
+    entry = c.profile.get("renpy") or {}
+    new = adapter_renpy.new_seen(c.folder, entry)
+    if not new or not adapter_renpy.manifest_present(c.folder):
+        return []
+    try:
+        found = adapter_renpy.read_texts(adapter_renpy.Game(c.folder), c.profile["target_language"])
+    except (adapter_renpy.RenpyError, OSError):  # (e.g. the game was uninstalled: only the added files are left)
+        return []
+    before = adapter_renpy.with_seen(found, entry.get("seen") or []).entries
+    return [t for t in adapter_renpy.with_seen(found, new).entries if t not in before]
 
 
 # --- crashes of the other engines (Windows Application log) -------------------------------------------------
@@ -1654,7 +1674,7 @@ def signals(profile_path, profile=None):
         for rel in manifest.get("file") or {}:
             date(rel, os.path.join(c.folder, *rel.split("/")))
         output["sources"] = _sha1("|".join(adapter_renpy.changed_sources(c.folder, manifest)).encode("utf-8"))
-        for name in RENPY_ERRORS:
+        for name in RENPY_ERRORS + (adapter_renpy.SEEN,):
             date(name, os.path.join(c.folder, name))
     elif c.engine == "godot":
         folder = _godot_folder(c)

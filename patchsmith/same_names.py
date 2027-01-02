@@ -21,7 +21,7 @@ Each question is asked once: what was asked, and what the user chose, is in <mem
 import collections
 import re
 
-from . import glossary, interruption, language, progress, shared_file
+from . import glossary, interruption, language, progress, series, shared_file
 from .terms import _SENTENCE, _STOP_WORDS
 from .text import _TOKEN, protect
 
@@ -275,18 +275,23 @@ def _tried(project, text, different):
     return all(names.get(n) == v for n, v in different.items())
 
 
-def leave(project, texts, origin):
-    """The user chose these translations: they are not asked for again because of the names, unless the names change."""
-    if not handles(origin):
-        return
-    names = Saved(project.memory, is_english(origin))
+def chosen(project, text):
+    """True if the user chose the saved translation of a text of a numbered series (see leave), or if a word alone was
+    already asked (see single_words)."""
+    return bool(_noted(project, text).get("heard"))
+
+
+def leave(project, texts, origin, chosen_=True):
+    """The user chose these translations: they are not asked for again because of the names, unless the names change.
+    chosen_: False for those that follow their series (see series.align): the series can still change them."""
+    names = Saved(project.memory, is_english(origin)) if handles(origin) else Saved({})
     for t in texts:
         v = project.memory.get(t)
         if isinstance(v, str):
             different = _different(found(visible(t, project._protected), names, names.english), v,
                                    project.profile["target_language"])
-            if different or t in names:
-                _note(project, t, different, heard=True)
+            if different or chosen_ and (t in names or " " not in t or series.split(t, project._protected)):
+                _note(project, t, different, heard=chosen_)
     _save_notes(project)
 
 
@@ -304,15 +309,17 @@ def _said(name, text, translation):
     return (text.strip(), translation.strip()) if len(text) <= LONGEST and translation.strip() else None
 
 
+def without_article(text, dest):
+    """A text without the article at the beginning, if it has one."""
+    articles = _ARTICLE_WORDS.get(language.comparison_key(dest).split("-")[0], "").split()
+    m = re.match(r"\w+(?:['\u2019]|(?= ))", text)
+    first = m.group().replace("\u2019", "'") if m else ""
+    return first.casefold() in articles and text[m.end():].lstrip() or text
+
+
 def _without_article(word, now, dest):
     """The word that a sentence uses for a name, without an article that the name alone ('now') does not have."""
-    articles = _ARTICLE_WORDS.get(language.comparison_key(dest).split("-")[0], "").split()
-
-    def split(text):
-        m = re.match(r"\w+(?:['\u2019]|(?= ))", text)
-        first = m.group().replace("\u2019", "'") if m else ""
-        return text[m.end():].lstrip() if first.casefold() in articles else ""
-    return split(word) if split(word) and not split(now) else word
+    return without_article(word, dest) if without_article(now, dest) == now else word
 
 
 def _less_translated(name, word, now):
@@ -328,7 +335,7 @@ def _questions(project, where, names, dest):
     """[(name, (a sentence, its translation))]: the names that several sentences say differently, to ask how."""
     codes, output = project._protected, []
     for n, texts in where.items():
-        if _noted(project, n).get("heard"):
+        if _noted(project, n).get("heard") or series.split(n, codes):  # ("Act II" is said as "Act I" is)
             continue
         others = [t for t in texts if _speaks(n, visible(t, codes)) and
                   not respected(names[n], project.memory[t], dest)]

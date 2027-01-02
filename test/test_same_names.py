@@ -10,7 +10,10 @@ Usage: python -I test/test_same_names.py <empty_temp_folder>
   stays;
 - what the user chose, or was asked in vain, stays so after the translations are written into the game;
 - "Stop" or an error halfway: what was translated stays; the live translator gives the names from the start;
-- the memory of all the games: what comes from it is checked too, what is redone for this game does not go there.
+- the memory of all the games: what comes from it is checked too, what is redone for this game does not go there;
+- numbered series ("Preset 1", "Act II": series.py): one translation for all of them, those saved follow it, and a fix
+  made by hand too; where the number changes the words around it, each text keeps its own;
+- words alone ("Bucket": single_words.py): they take the word of the game's sentences, if enough of them agree.
 No network, no Ollama, no real game.
 """
 import json
@@ -22,7 +25,7 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from patchsmith import (adapter_webjson, auto as automatic, backend, corrections, glossary, gui,  # noqa: E402
-                        interruption, project, same_names)
+                        interruption, project, same_names, series)
 from patchsmith.project import Project  # noqa: E402
 
 OUTCOMES = []
@@ -193,6 +196,228 @@ def translated(path, texts, translator=None, **kw):
 KNIGHT = {"Dark Knight": "Guerriero oscuro", "The Dark Knight is here!": "Il Guerriero oscuro è qui!",
           "Only the Dark Knight can win.": "Solo il Guerriero oscuro può vincere.",
           "We all fear the Dark Knight.": "Temiamo tutti il Guerriero oscuro."}
+
+
+MOON = "When the moon is full you must come back to the old tower, door %d"
+LONG = {MOON % 1: "Con la luna piena devi tornare alla torre, porta 1",
+        MOON % 2: "Con la luna piena devi tornare alla torre, porta 2",
+        MOON % 3: "Quando la luna è piena torna alla torre, porta 3"}
+
+
+class Echo(Table):
+    """A local translator that says a numbered text in another way every time, as the small models do."""
+
+    def __init__(self, words, **kw):
+        super().__init__({}, **kw)
+        self.words = words
+
+    def translate_lines(self, lines, origin, dest_lang, contexts=None):
+        output = []
+        for line in lines:
+            self.asked.append(line)
+            key, number, _ = series.split(line) or (line, "", "")
+            ways = self.words[key.replace("\0", "#")]
+            output.append(ways[min(sum(1 for a in self.asked if (series.split(a) or (a,))[0] == key),
+                                   len(ways)) - 1].replace("#", number))
+        return output
+
+
+def numbered_rules():
+    """Which texts are a series, and when a translation holds for another number."""
+    yes = {"Preset 1": "Preset \0", "Level 5!": "Level \0!", "Act II": "Act \0", "Slot B": "Slot \0",
+           "Speed +5%": "Speed +\0%", "Save (3)": "Save (\0)", "{0} of 7": "{0} of \0"}
+    no = ["F1", "MP3 player", "H2O", "1st place", "Version 1.2", "12/05/2026", "10:30 train", "Wave 1 of 10", "Level",
+          "5-star hotel", "{0} days", "Vitamin", "42", "x5 arrows", "Slot_5"]
+    check("what a numbered series is", {t: (series.split(t) or ("",))[0] for t in yes} == yes)
+    check("codes, ordinals, versions, dates and two numbers are not: %s" % [t for t in no if series.split(t)],
+          not any(series.split(t) for t in no))
+    cases = [("Level 5", "Livello 5", "Level 12", "it", "Livello 12"),
+             ("Act II", "Atto II", "Act III", "it", "Atto III"),
+             ("Act I", "Primo atto", "Act II", "it", None),  # the number is not there
+             ("Level 5", "Livello 5 (o 6)", "Level 7", "it", None),
+             ("May 5", "5 maggio", "May 1", "it", None),  # a word after the number, which the original has before it
+             ("Deal 5 damage", "Infliggi 5 danni", "Deal 9 damage", "it", "Infliggi 9 danni"),
+             ("Deal 5 damage", "Infliggi 5 danni", "Deal 1 damage", "it", None),
+             ("Up by 5%", "Aumenta del 5%", "Up by 8%", "it", None),  # dell'8%
+             ("Up by 5%", "Aumenta del 5%", "Up by 7%", "it", "Aumenta del 7%"),
+             ("Kill the 5 bandits", "Uccidi i 5 banditi", "Kill the 8 bandits", "it", None),  # gli 8
+             ("Kill the 5 bandits", "Uccidi i 5 banditi", "Kill the 7 bandits", "it", "Uccidi i 7 banditi"),
+             ("Need 5 more", "Ne servono altri 5", "Need 1 more", "it", None),
+             ("Deal 2 hits", "Наносит 2 удара", "Deal 5 hits", "ru", None),  # 5 ударов
+             ("Wait 2", "Подождите 2", "Wait 5", "ru", "Подождите 5"),
+             ("Level 5", "5-й уровень", "Level 3", "ru", None),
+             ("Level 5", "5级", "Level 12", "zh", "12级"),
+             ("Use 2 keys", "열쇠 2를 사용", "Use 3 keys", "ko", None),  # 3을
+             ("Deal {0} at level 5", "Infliggi {0} al livello 5", "Deal {0} at level 9", "it",
+              "Infliggi {0} al livello 9")]
+    wrong = [(a, c, d, series.renumbered(b, a, c, d)) for a, b, c, d, v in cases if series.renumbered(b, a, c, d) != v]
+    check("a translation holds for another number only if nothing else changes: %s" % wrong, not wrong)
+
+
+def numbered(base):
+    numbered_rules()
+    presets = ["Preset %d" % i for i in range(1, 7)]
+    ways = {"Preset #": ["Profilo #", "Preset #", "Impostazione #"], "Deal # damage": ["Infliggi # danni"] * 2 + ["-"],
+            "Slot # Field": ["Campo # aperto", "Campo # chiuso"], "Act #": ["Atto #", "Parte #"],
+            "Open": ["Apri"], "You are in Act #": ["Sei nella parte #", "Sei nell'Atto #"]}
+    path, _ = game_of(base, "series", presets + ["Deal 1 damage", "Deal 5 damage", "Deal 7 damage", "Open"])
+    t = Echo(ways)
+    p = Project(path, silent)
+    p.translate(t)
+    check("one request for a series, and one for the 1 before a noun (%s)" % t.asked, sorted(t.asked) ==
+          ["Deal 1 damage", "Deal 5 damage", "Open", "Preset 2"])
+    check("the same words for all of them, which are machine translations", [p.memory[x] for x in presets] ==
+          ["Profilo %d" % i for i in range(1, 7)] and p.memory["Deal 7 damage"] == "Infliggi 7 danni" and
+          all(Project(path, silent).is_machine(x) for x in presets))
+    p, t = Project(path, silent), Echo(ways)
+    p.translate_texts([*presets, "Preset 7", "Deal 1 damage"], t, "en", "it")
+    check("a new text of a series already translated is not asked", p.memory["Preset 7"] == "Profilo 7" and not t.asked)
+
+    t = Echo({"Gate #": ["Cancello", "Cancello #"]})  # the number lost: that translation is not good for the others
+    p = Project(profile_of(base, "series-alone"), silent)
+    p.translate_texts(["Gate 1", "Gate 2", "Gate 3"], t, "en", "it")
+    check("without a translation good for all of them, each one is asked (%s)" % p.memory,
+          t.asked == ["Gate 2", "Gate 1", "Gate 3"] and p.memory["Gate 3"] == "Cancello 3")
+
+    # translations saved before
+    saved = {"Preset 1": "Preimpostazione 1", "Preset 2": "Preset 2", "Preset 3": "Preset 3", "Preset 4": "Preset: 4",
+             "Act I": "Atto I", "Act II": "Parte II", "Act III": "Atto III", "You are in Act II": "Sei nell'Atto II",
+             "Room 1": "Camera 1", "Room 2": "Stanza 2", "Room 3": "Stanza 3"}
+    path, file = game_of(base, "series-saved", saved)
+    already(path, saved)
+    p = Project(path, silent)
+    p.fix({"Room 1": "Sala 1"})
+    memory, t = analyze(path, {})
+    check("those saved before follow the words that most of them use, without any request (%s)" % t.asked,
+          [memory[x] for x in presets[:4]] == ["Preset %d" % i for i in range(1, 5)] and memory["Act II"] == "Atto II"
+          and not t.asked)
+    check("a fix made by hand stays, and the others follow it", [memory["Room %d" % i] for i in (1, 2, 3)] ==
+          ["Sala 1", "Sala 2", "Sala 3"] and not Project(path, silent).is_machine("Room 1"))
+    with open(file, encoding="utf-8") as f:
+        check("they are in the game too", "Sala 3" in f.read())
+    again, t = analyze(path, {})
+    check("the second time nothing changes", again == memory and not t.asked)
+    corrections.save(path, {"Preset 3": "Assetto 3"}, log=silent)
+    p = Project(path, silent)
+    check("a fix in the window holds at once for the whole series", [p.memory[x] for x in presets[:4]] ==
+          ["Assetto %d" % i for i in range(1, 5)] and p.is_machine("Preset 1") and not p.is_machine("Preset 3"))
+    check("and the previous translations can be put back", corrections.previous(p.profile)["Preset 1"]["value"] ==
+          "Preset 1")
+    corrections.save(path, {"Preset 2": "Schema 2"}, log=silent)
+    p = Project(path, silent)
+    check("with two fixes, the others follow the last one", [p.memory[x] for x in presets[:4]] ==
+          ["Schema 1", "Schema 2", "Assetto 3", "Schema 4"])
+    corrections.save(path, {"Preset 2": "Assetto 2"}, log=silent)
+    path_, _ = game_of(base, "series-words", LONG)
+    already(path_, LONG)
+    log, door = [], next(iter(LONG))
+    corrections.save(path_, {door: "Con la luna piena torna alla torre, prima porta"}, log=log.append)
+    check("a fix without the number: the others stay as they are (%s)" % log, len(log) == 1 and
+          {**Project(path_, silent).memory, door: LONG[door]} == LONG)
+    Project(path, silent).put_back({"Preset 1": {"value": "Preset 1", "machine": True, "model": None}})
+    memory, _ = analyze(path, {})
+    check("what the user put back stays, alone", [memory[x] for x in presets[:3]] ==
+          ["Preset 1", "Assetto 2", "Assetto 3"])
+
+    # re-translated by choice: a new answer for that text only
+    path, _ = game_of(base, "series-again", presets)
+    already(path, {x: x.replace("Preset", "Profilo") for x in presets})
+    t = Echo({"Preset #": ["Modello #"]})
+    corrections.retranslate(path, ["Preset 2"], t, silent)
+    memory, _ = analyze(path, {})
+    check("a text re-translated by choice is asked, and keeps its new translation", t.asked == ["Preset 2"] and
+          memory["Preset 2"] == "Modello 2" and memory["Preset 3"] == "Profilo 3")
+    t = Echo({"Preset #": ["Modello #", "Assetto #"]})
+    corrections.retranslate(path, None, t, silent)
+    memory = Project(path, silent).memory
+    check("everything re-translated: one request, and not from the saved ones", t.asked == ["Preset 2"] and
+          all(memory[x] == x.replace("Preset", "Modello") for x in presets))
+
+    # labels too long for a button: the shorter one is asked once
+    def shorter(context):
+        return "Config. 2" if context.get("width") else "Configurazione predefinita 2"
+    t = Table({"Preset 2": shorter, "Preset 1": lambda context: shorter(context).replace("2", "1")})
+    p = Project(profile_of(base, "series-long"), silent)
+    p.translate_texts(presets, t, "en", "it")
+    check("a label too long is asked shorter once for the series (%d)" % len(t.asked), len(t.asked) == 2 and
+          [p.memory[x] for x in presets] == ["Config. %d" % i for i in range(1, 7)] and not p.problems())
+
+    # the longer translation fits only where the number has two digits
+    def level(context, n):
+        return ("Liv. %d" if context.get("width") else "Livello pien %d") % n
+    levels = ["Level %d" % i for i in range(1, 30)]
+    path = profile_of(base, "series-room")
+    asked, saved = [], []
+    for _ in range(2):
+        t = Table({x: lambda context, n=i: level(context, n) for i, x in enumerate(levels, 1)})
+        p = Project(path, silent)
+        p.translate_texts(levels, t, "en", "it")
+        asked.append([x for x, _ in t.asked])
+        saved.append([p.memory[x] for x in levels])
+    check("the shorter one is not lost again, and is not asked at every translation (%s)" % asked, asked == [
+        ["Level 2", "Level 1"], []] and saved == [["Liv. %d" % i for i in range(1, 30)]] * 2)
+
+    # many texts of one series: the best translation is not looked for from the beginning at every group
+    real, looked_at = series._best, []
+    series._best = lambda project_, members, *rest: looked_at.append(len(members)) or real(project_, members, *rest)
+    try:
+        t, many = Echo({"Gate #": ["Cancello #"]}), ["Gate %d" % i for i in range(1, 4001)]
+        p = Project(profile_of(base, "series-many"), silent)
+        p.translate_texts(many, t, "en", "it")
+    finally:
+        series._best = real
+    check("4000 texts of one series: %d looked at" % sum(looked_at), t.asked == ["Gate 2"] and
+          p.memory["Gate 4000"] == "Cancello 4000" and sum(looked_at) < 20000)
+
+    t = Echo({"Слот #": ["Slot #"], "Осталось # хода": ["Restano # mosse"]})
+    p = Project(profile_of(base, "series-online"), silent)
+    t.name, t.uses_context, t.asks_shorter = "online", False, False
+    p.translate_texts(["Слот 1", "Слот 2", "Слот 3"], t, "ru", "it")
+    check("also with a translator that takes no instructions", t.asked == ["Слот 2"] and p.memory["Слот 3"] == "Slot 3")
+
+
+def words_alone(base):
+    texts = {"Bucket": "Cesto", "Fill the bucket with water.": "Riempi il secchio d'acqua.",
+             "You need a bucket for this.": "Ti serve un secchio per farlo.",
+             "He is carrying two buckets to the well.": "Porta due secchi al pozzo.",
+             "Oak": "Quercia", "An oak grows here now.": "Ora qui cresce una quercia.",
+             "Exit": "Esci", "You can see the exit from here.": "Da qui vedi l'uscita.",
+             "Look for the exit of the cave.": "Cerca l'uscita della grotta.",
+             "I think the exit is closed.": "Credo che l'uscita sia chiusa.",
+             "Guard": "Proteggi", "Ask the guard about it.": "Chiedilo alla sentinella.",
+             "You must guard the door.": "Devi proteggere la porta.",
+             "Will you guard it for me?": "Lo proteggi per me?",
+             "The guard is asleep at last.": "La sentinella finalmente dorme.",
+             "I have seen a guard there.": "Ho visto una sentinella lì.",
+             "Lantern": "Lampada", "Take the lantern with you.": "Porta con te la lanterna.",
+             "I lost my lantern in the cave.": "Ho perso la lanterna nella grotta.",
+             "Gem": "Gioiello", "This gem is very old.": "Questa gemma è molto antica.",
+             "I want a gem of this color.": "Voglio una gemma di questo colore.",
+             "Where is the gem that you found?": "Dov'è la pietra che hai trovato?",
+             "Nobody wants that gem.": "Nessuno vuole quella pietra."}
+    path, _ = game_of(base, "words", texts)
+    already(path, texts)
+    answers = {"the bucket": "Il secchio.", "the gem": "la gemma"}
+    memory, t = analyze(path, answers)
+    check("a word alone takes the word of the sentences", memory["Bucket"] == "Secchio" and
+          Project(path, silent).is_machine("Bucket") and "Bucket" in Project(path, silent).fast_texts())
+    check("only the words that three sentences or more say differently are asked, not menus and verbs (%s)" % t.asked,
+          [line for line, _ in t.asked] == ["the bucket", "the gem"])
+    check("the sentences do not agree: the word stays", {**texts, "Bucket": "Secchio"} == dict(memory))
+    again, t = analyze(path, {})
+    check("the second time nothing is asked and nothing changes", again == memory and not t.asked)
+    path, _ = game_of(base, "words-people", texts)
+    already(path, texts)
+    Project(path, silent).note_speakers([("Nobody wants that gem.", "Bucket")])
+    memory, t = analyze(path, answers)
+    check("not the name of who speaks", memory["Bucket"] == "Cesto" and [line for line, _ in t.asked] == ["the gem"])
+    path, _ = game_of(base, "words-chosen", texts)
+    already(path, texts)
+    Project(path, silent).fix({"Bucket": "Catino"})
+    Project(path, silent).put_back({"Gem": {"value": "Gioia", "machine": True, "model": "1.8b"}})
+    memory, t = analyze(path, {})
+    check("nor what the user fixed or put back", memory["Bucket"] == "Catino" and memory["Gem"] == "Gioia" and
+          not t.asked)
 
 
 def choices_kept(base):
@@ -573,6 +798,8 @@ def main(base):
           "Hai la Chiave maestra!")
 
     choices_kept(base)
+    numbered(base)
+    words_alone(base)
     little_to_do(base)
     what_is_a_name(base)
 

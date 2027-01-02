@@ -2,6 +2,24 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.19.0
+
+**Ren'Py: the sentences put together while you play**
+- "You gave the camera to Ben", "3 days left": many games build these sentences while you play, and they stayed in the original language. Now the game notes those it shows, and PatchSmith translates them when you come back, for every name and number. In Death by Midnight 34 such texts stayed in English: after playing once, none did.
+
+**Who speaks: women and men**
+- PatchSmith now understands by itself which characters are women, from their names and from what the others say about them, in Ren'Py, RPG Maker and TyranoScript games: "I'm tired" said by her becomes "Sono stanca". In a test on the official texts of three games it recognized 59 characters out of 100, and none was wrong.
+- You can see and change them in **Glossary…**, tab **Characters**. Your choice always wins.
+
+**The same words for texts that differ only by a number**
+- "Preset 1" and "Preset 2" could be translated with different words. Now the whole series uses the same ones, and it takes fewer requests: in the tests, out of 170 series of real games about 48 used different words before, and 4 now.
+- When you correct one of them in **Fix translations**, the others follow.
+
+**Words alone**
+- "Bucket" alone could be "Cesto" in the inventory and "secchio" in the sentences. In games in English, with the local translator, a word alone now takes the translation that the game's sentences give it.
+
+In the games already translated, press **Analyze and translate** again: only what changes is redone, and your corrections stay. The sentences of the women found take about half a second each with the local translator; with an AI service that costs money they are not asked again.
+
 ## 0.18.0
 
 **Numbers: fewer lines left in the original language**

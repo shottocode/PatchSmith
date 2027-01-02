@@ -21,6 +21,7 @@ How the files are read:
 """
 import ast
 import collections
+import copy
 import datetime
 import glob
 import hashlib
@@ -36,6 +37,7 @@ import zlib
 
 from . import language, legacy, names as game_names, renpy_code, typed_words
 from .adapter_csv import column_language
+from .adapter_godot import SEEN
 from .adapter_webjson import write_atomic
 from .characters import Filter, adapt_chars, undrawable
 from .font_unity import ttf_chars, unpack_woff
@@ -55,6 +57,7 @@ MAX_COPIED = 64 * 1024 * 1024  # elements copied while the containers of a pickl
 MAX_NAMES = 20_000  # different class names in a single pickle
 MAX_LINE = 60_000  # Ren'Py refuses logical lines over 65536 characters
 PAIRS_PER_FILE = 1500
+MAX_SEEN = 3000  # texts noted while playing (in SEEN, see START_SEEN_WORDS)
 OFFICIAL_SHARE = 0.25  # a language is an official translation from this share of the dialogues on
 
 
@@ -1306,7 +1309,9 @@ class Found:
     language), 'default' (what the original language shows in place of a text), 'foreign' (translations inside the
     game), 'fonts', 'unread' [(file, reason)], 'variable' dialogues with the old %(name)s, whose text is known only
     while playing; 'start' and 'language_menu' as in Texts (the menu also when some script could not be read); 'typed'
-    the words that the player has to type (typed_words.profile_entry)."""
+    the words that the player has to type (typed_words.profile_entry). For the texts noted while playing (with_seen):
+    'together' those that the code puts together, as they are written there, 'names' the characters' names, 'typed_in'
+    the variables with what the player typed."""
 
     def __init__(self):
         self.entries, self.dialogues, self.foreign, self.fonts, self.default = {}, [], {}, {}, {}
@@ -1317,6 +1322,7 @@ class Found:
         self.said = []  # [(source text, name of who says it)]
         self.values, self.built = set(), 0  # the variables whose value is translated; texts put together while playing
         self.typed = None
+        self.together, self.names, self.typed_in = [], set(), []
 
     def sources(self):
         """The texts to translate, once each and in order."""
@@ -1525,6 +1531,10 @@ def _unmarked(own, found, characters):
     shown = [t for texts in own for e in texts.events for t in ([e[-1]] if e[0] != "menu" else e[1] + e[2])]
     more, found.values, found.built = renpy_code.settle(
         code, characters, speaking, shown, game_names.common_words(found.dialogues) | game_names.roles(found.dialogues))
+    found.together = [p.text for p in code.pieces if p.level == renpy_code.BUILT]
+    found.names = {t for t in [*characters.values(), *speaking] if isinstance(t, str)}
+    # (with the whole name too: "player.name", whose value is not in a variable called "name")
+    found.typed_in = sorted(code.typed | {name for name, value in code.given if value[0] == "input"})
     for t in more:
         output.string(t)
     _entries(output, found)
@@ -1536,6 +1546,120 @@ def _unmarked(own, found, characters):
     for t in shown + more:
         if t not in found.entries and renpy_code.inside(t) & found.values:
             found.entries[t] = [(t, LITERAL)]
+
+
+# a code of the engine ({b}, [name], "[[" written as such) and a number, in a text seen while playing
+_SEEN_CODE = r"\{[^{}]*\}|\[\[?[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]"
+_SEEN_NUMBER = r"\d+(?:[.,:]\d+)*"
+_ENGINE_WORDS = re.compile(r"Image '.*' not found\.$", re.S)  # a message of the engine, for who makes the game
+_TOGETHER_LETTERS = 8  # that the code must write in a text it puts together: fewer would recognize any other one
+
+
+def read_seen(folder):
+    """The texts that the game showed and that were not known (see START_SEEN_WORDS)."""
+    try:
+        with open(os.path.join(folder, SEEN), encoding="utf-8") as f:
+            texts = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return []
+    # (half of an emoji, in a text cut by the game, can't be written in any file)
+    return [t for t in dict.fromkeys(t for t in texts[:MAX_SEEN + 1] if isinstance(t, str))
+            if t.strip() and len(t) <= 2000 and not re.search("[\ud800-\udfff]", t)] if isinstance(texts, list) else []
+
+
+def new_seen(folder, entry):
+    """The texts of read_seen that did not go through with_seen yet (entry: profile["renpy"])."""
+    already = set(entry.get("seen") or [])
+    return [t for t in read_seen(folder) if t not in already]
+
+
+def _numbered(text):
+    """A text with [0], [1]... in place of its numbers, as the script in the game notes it."""
+    parts, n = re.split("(%s|%s)" % (_SEEN_CODE, _SEEN_NUMBER), text), 0
+    for i in range(1, len(parts), 2):
+        if parts[i][0] not in "{[":
+            parts[i], n = "[%d]" % n, n + 1
+    return "".join(parts)
+
+
+def _pieces(text):
+    """The pieces written in the code that puts a text together: "You gave the {item.name} to {name}" ->
+    ["You gave the ", " to ", ""]."""
+    percent = any(f != "%%" for f in _FORMAT.findall(text))
+    fixed = re.split(r"%(?:\([^)]*\))?[-+0#]*\d*(?:\.\d+)?[sdifxXcr]" if percent else r"(?<!\{)\{[^{}]+\}|\{\}",
+                     text)
+    return [p.replace("%%", "%") if percent else p.replace("{{", "{").replace("}}", "}") for p in fixed]
+
+
+def _recognizable(pieces):
+    """False if these pieces are too few to recognize the text."""
+    return len(pieces) > 1 and all(pieces[1:-1]) and _letters(pieces) >= _TOGETHER_LETTERS
+
+
+def _letters(pieces):
+    return sum(c.isalpha() for p in pieces for c in p)
+
+
+def _values(pieces, text):
+    """The values that a text has between these pieces, None if it is another text. (An expression with many of them
+    could take forever. The start script has the same function.)"""
+    if not (text.startswith(pieces[0]) and text.endswith(pieces[-1])):
+        return None
+    values, start, end = (), len(pieces[0]), len(text) - len(pieces[-1])
+    for piece in pieces[1:-1]:
+        i = text.find(piece, start + 1, end)
+        if i < 0:
+            return None
+        values, start = values + (text[start:i],), i + len(piece)
+    return values + (text[start:end],) if end > start else None
+
+
+def with_seen(found, seen):
+    """A copy of the Found with also the texts noted while playing: not those that are in the scripts (translated only
+    in part, or identical in the two languages), nor the names. Where the code puts a text together from its values,
+    one with [t0], [t1]... in place of them is for all of them; with it also those that it would be mistaken for in the
+    game ("You got {item} from {name}" for "You got {item}")."""
+    output = copy.copy(found)
+    output.entries = dict(found.entries)
+    if not seen:
+        return output
+    known = {_numbered(t) for t in found.entries} | {_numbered(t) for t in found.titles | found.names}
+    common, used, general = game_names.common_words(found.dialogues), set(), set()
+    made = [_pieces(t) for t in dict.fromkeys(found.together)]
+    counted = {_numbered("0".join(pieces)) for pieces in made if len(pieces) > 1}  # ("Day %d": "Day [0]")
+    made = sorted(filter(_recognizable, made), key=_letters, reverse=True)
+    whole = [p[0] + "".join("[t%d]%s" % i for i in enumerate(p[1:])) for p in made]  # as they are for all the values
+    for text in seen:
+        shown = re.sub(r"\[\d+\]", "3", text)
+        words = renpy_code.plain(shown)
+        if text in found.entries or text in known and text not in counted:
+            continue
+        if not _worth(shown) or _ENGINE_WORDS.match(words) or not (
+                renpy_code.sentence(shown) or renpy_code.label(shown)):
+            continue
+        if not re.search(r"[^\W\d_]{3}", words) and not game_names.foreign(words):  # ("3 PM", "HP: 10")
+            continue
+        if all(w[0].isupper() for w in words.split()) and not game_names.ordinary(words, common):
+            continue  # ("Madelyn Crane")
+        for n, pieces in enumerate(made):
+            values = _values(pieces, text)
+            if values:
+                if not all(re.fullmatch(r"\[\d+\]", v) for v in values):  # (only numbers: it is for all of them)
+                    for i in range(n if n not in general else 0):  # (those before it have more letters, or as many)
+                        if _values(pieces, whole[i]):
+                            used.add(tuple(made[i]))
+                            output.entries.setdefault(whole[i], [(whole[i], TRANSLATE)])
+                    general.add(n)
+                    text, counts = pieces[0], [0, 0]
+                    for value, piece in zip(values, pieces[1:]):
+                        number = bool(re.fullmatch(r"\[\d+\]", value))
+                        text += ("[%d]" if number else "[t%d]") % counts[number] + piece
+                        counts[number] += 1
+                used.add(tuple(pieces))
+                break
+        output.entries.setdefault(text, [(text, TRANSLATE)])
+    output.built = max(0, found.built - len(used))
+    return output
 
 
 def _start_fonts(game, names, start, mark):
@@ -1989,10 +2113,11 @@ init 1999 python hide:
                     shown[changed] = ours[changed] = new
     except Exception:
         pass
-
+%(seen)s
     # The language the game starts in: its strings and dialogues give way too
     def give_way(language, ours=ours, slots=slots):
         try:
+            same = not slots[language].translations  # it shows the texts of the original
             slots[language].translations.update(ours)
             engine = renpy.game.script.translator
             for key in [k for k in engine.language_translates if k[1] == language]:
@@ -2002,6 +2127,8 @@ init 1999 python hide:
                 # without the dialogue of that language the original one is shown, and it is looked for among ours
                 if said and all(t in ours or t.replace("%%%%", "%%") in ours for t in said):
                     del engine.language_translates[key]
+            if same:  # also those of listen
+                slots[language].translate = slots[None].translate
         except Exception:
             pass
 
@@ -2095,6 +2222,239 @@ START_FONT_WORDS = '''
 '''
 
 
+# The part of the start script for the texts that the game's code puts together while playing ("3 days left"), which are
+# in none of its scripts. What is drawn goes through StringTranslator.translate just before its [variables] are
+# replaced: the texts that are not there are noted in SEEN as they are at that point, so that they are found again there
+# once translated (see with_seen), with [0], [1]... in place of the numbers and of what the player typed, whose name
+# must not end up in a file. What the player typed can come back another day, from a saved game (a diary): SEEN also has
+# a number (CRC-32) for every four words of it, never the words, and a text with them is not noted. Only what Ren'Py
+# 6.18 and Python 2 have too; whatever goes wrong, the game must not notice.
+START_SEEN_WORDS = r'''
+    # The texts that the game puts together while playing ("3 days left") are looked for without their numbers. Those
+    # not known yet go into @SEEN@, next to the game: PatchSmith translates them the next time.
+    def listen(slots, ours, typed_in):
+        import atexit
+        import collections
+        import io
+        import json
+        import os
+        import re
+        import sys
+        import threading
+        import zlib
+        store, path, words = globals(), os.path.join(renpy.config.basedir, "@SEEN@"), type(u"")
+        table, lookup = slots[None].translations, slots[None].translate
+        engine, kind = sys.modules["renpy.substitutions"], sys.modules["renpy.display.behavior"].Input
+        substitute = vars(engine).get("patchsmith_before") or engine.substitute
+        update = vars(kind).get("patchsmith_before") or vars(kind)["update_text"]
+        # (the containers written with {} would go back in time with the player)
+        cache, seen, given, typed, left, private, public, state = [collections.OrderedDict() for _ in range(8)]
+        codes = r"@CODE@"
+        letters = re.compile(r"[^\W\d_]{2}", re.U)
+        word = re.compile(u"[\u3040-\u30ff\u3400-\u9fff]|[^\\W\\d_\u3040-\u30ff\u3400-\u9fff]+", re.U)
+        parts = [max(re.split(codes, ours[old]), key=len).strip() for old in ours if ours[old] != old]
+        done = tuple(p for p in parts if len(p) > 3)
+
+        rules = collections.deque()
+        # (first those with more words of their own: "You got [t0] from [t1]", then "You got [t0]")
+        for old in sorted((t for t in ours if "[t0]" in t), key=lambda t: -len(re.sub(codes, "", t))):
+            rules.append((re.findall(r"\[t?\d+\]", old), re.split(r"\[t?\d+\]", old), ours[old]))
+
+        def between(pieces, text):
+            # the values that a text has between these pieces, None if it is another text
+            if not (text.startswith(pieces[0]) and text.endswith(pieces[-1])):
+                return None
+            values, start, end = (), len(pieces[0]), len(text) - len(pieces[-1])
+            for piece in pieces[1:-1]:
+                i = text.find(piece, start + 1, end)
+                if i < 0:
+                    return None
+                values, start = values + (text[start:i],), i + len(piece)
+            return values + (text[start:end],) if end > start else None
+
+        def value(name):
+            # (of a variable of the game, also "player.name")
+            parts = name.split(".")
+            found = store.get(parts[0])
+            for part in parts[1:]:
+                found = getattr(found, part, None)
+            return found
+
+        def shape(text):
+            # (the text with [0], [1]... in place of its numbers and of what the player typed, {"[0]": the first one})
+            if re.search(r"\w\[\d", text):  # "[items[0]]" is of the game
+                return text, {}
+            own = [w for w in list(typed.values()) + [value(n) for n in typed_in] if isinstance(w, words)]
+            own = sorted(set(w.strip() for w in own if len(w.strip()) > 1), key=len, reverse=True)
+            pieces = re.split("(%s)" % "|".join([codes] + [r"(?<!\w)%s(?!\w)" % re.escape(w) for w in own] + [
+                r"@NUMBER@"]), text, flags=re.U)
+            values = [p for p in pieces[1::2] if p[0] not in "{["]
+            number = iter(range(len(values)))
+            text = "".join("[%d]" % next(number) if i % 2 and p[0] not in "{[" else p for i, p in enumerate(pieces))
+            return text, dict(("[%d]" % i, v) for i, v in enumerate(values))
+
+        def filled(text, values):
+            return re.sub(r"\[t?\d+\]", lambda m: values.get(m.group(), m.group()), text)
+
+        def known(key, values):
+            # the translation of a text with values, or None
+            if values and key in table:
+                return filled(table[key], values)
+            for marks, pieces, new in rules:
+                found = between(pieces, key)
+                if found and all("t" in m or re.match(r"\[\d+\]$", v) for m, v in zip(marks, found)):
+                    found = [filled(v, values) for v in found]
+                    return filled(new, dict(zip(marks, [table.get(v, v) for v in found])))
+
+        def groups(text, least):
+            # every 'least' words of a text, up to four, or all of them if they are fewer
+            found = word.findall(text.lower())
+            return [" ".join(found[i:i + n]) for n in range(max(min(least, len(found)), 1), 5)
+                    for i in range(len(found) - n + 1)]
+
+        def mark(group):
+            return zlib.crc32(group.encode("utf-8", "replace")) & 0xffffffff
+
+        def remember(text):
+            # something that the player typed
+            for group in groups(text, 4):
+                private[mark(group)] = True
+                if len(private) > 5000:
+                    private.popitem(last=False)
+
+        def personal(text):
+            # True for a text with something that the player typed, also another day, and the game's texts do not have
+            for group in groups(text, 1):
+                if mark(group) in private:
+                    if group not in public:
+                        plain = group.replace(" ", "") if group > u"\u3000" else group
+                        public[group] = any(plain in old.lower() for old in ours)
+                    if not public[group]:
+                        return True
+            return False
+
+        def worth(text, key):
+            # False for what is already translated: also in the dialogues of a saved game, and with something beside
+            old = [(getattr(h, "what", None), getattr(h, "who", None)) for h in store.get("_history_list") or ()]
+            return letters.search(re.sub(codes, " ", key)) and len(key) < 2000 and "\\" not in key and \
+                "://" not in key and "{fast}" not in key and text not in given and \
+                not any(p in text for p in done) and not any(text in h for h in old) and \
+                not (private and personal(re.sub(codes, " ", key)))
+
+        def save():
+            try:
+                state["waiting"] = False
+                if state["changed"]:
+                    state["changed"] = False
+                    for text in list(typed.values()):
+                        remember(text)
+                    data = json.dumps(([list(private)] if private else []) + list(seen)).encode("ascii")
+                    with io.open(path, "wb") as f:
+                        f.write(data)
+            except Exception:
+                pass
+
+        def save_later():
+            # written by another thread, with what comes in the next seconds
+            state["changed"] = True
+            if not state["waiting"]:
+                state["waiting"] = True
+                timer = threading.Timer(5, save)
+                timer.daemon = True
+                timer.start()
+
+        def unknown(text):
+            # what to show in place of a text that is not in the table
+            new = cache.get(text)
+            if new is None:
+                new = text
+                if letters.search(text):
+                    key, values = shape(text)
+                    new = known(key, values) or text
+                    if new == text and key not in seen and key not in left and len(seen) < @MAX_SEEN@:
+                        if not worth(text, key):  # (remembered: with a timer beside, it is another text at every frame)
+                            if len(left) > 2000:
+                                left.clear()
+                            left[key] = True
+                        else:
+                            seen[key] = True
+                            save_later()
+                if len(cache) > 2000:
+                    cache.clear()
+                cache[text] = new
+            return new
+
+        def translate(text, *args, **kwargs):
+            new = lookup(text, *args, **kwargs)
+            try:
+                # (only what is about to be drawn: with __("...") the code may look for anything)
+                if state["drawn"] and new == text and text not in table:
+                    new = unknown(text)
+            except Exception:
+                pass
+            return new
+
+        def substituted(s, *args, **kwargs):
+            before = state["drawn"]
+            try:
+                try:  # (the game may have a variable called "len", or "id" below: the functions are looked for there)
+                    state["drawn"] = kwargs.get("translate", args[2] if len(args) > 2 else True)
+                except Exception:
+                    state["drawn"] = False
+                output = substitute(s, *args, **kwargs)
+                try:
+                    text = output[0]
+                    if state["drawn"] and text != s and "[" in s and \
+                            vars(slots[_preferences.language]).get("translate") is translate:
+                        if " " in text and not letters.search(re.sub(codes, " ", s)):  # "[message]": it is in its value
+                            output = (translate(text),) + tuple(output[1:])
+                        elif text not in given:  # the engine looks for a dialogue again, with its variables replaced
+                            if len(given) > 2000:
+                                given.clear()
+                            given[text] = True
+                except Exception:
+                    pass
+            finally:
+                state["drawn"] = before
+            return output
+
+        def update_text(self, content, *args, **kwargs):
+            try:
+                before = typed.get(id(self))
+                if before and not content.startswith(before):  # (the field is emptied, or used for something else)
+                    remember(before)
+                typed[id(self)] = content
+                if len(typed) > 50:
+                    remember(typed.popitem(last=False)[1])
+                if content:
+                    save_later()
+            except Exception:
+                pass
+            return update(self, content, *args, **kwargs)
+
+        try:
+            with io.open(path, "rb") as f:
+                for text in json.loads(f.read().decode("utf-8"))[:@MAX_SEEN@ + 1]:
+                    if not isinstance(text, words):
+                        private.update((n, True) for n in text)
+                    elif text not in table:
+                        seen[text] = True
+        except Exception:
+            pass
+        state["changed"], state["waiting"], state["drawn"] = False, False, False
+        engine.patchsmith_before, kind.patchsmith_before = substitute, update
+        engine.substitute, kind.update_text, slots[None].translate = substituted, update_text, translate
+        atexit.register(save)
+
+    try:
+        if ours:
+            listen(slots, ours, [@TYPED@])
+    except Exception:
+        pass
+'''.replace("@SEEN@", SEEN).replace("@MAX_SEEN@", str(MAX_SEEN)).replace("@CODE@", _SEEN_CODE).replace(
+    "@NUMBER@", _SEEN_NUMBER)
+
+
 def _font_part(other):
     lines = []
     for ranges, fonts in other.lacking.items():
@@ -2109,9 +2469,10 @@ def _font_part(other):
 RIGHT_TO_LEFT_WORDS = "\n        if ours:\n            renpy.config.rtl = True"
 
 
-def start_script(dest_lang, other=None, every=False):
+def start_script(dest_lang, other=None, every=False, typed_in=()):
     script = START_SCRIPT_WORDS % {"header": HEADER, "name": language_name(dest_lang), "every": bool(every),
                              "font": _font_part(other) if other else "",
+                             "seen": START_SEEN_WORDS.replace("@TYPED@", ", ".join(map(quote, typed_in))),
                              "condition": " if ready else {}" if other else "",
                              # (already so in Ren'Py 8.6)
                              "rtl": RIGHT_TO_LEFT_WORDS if language.comparison_key(dest_lang) in ("ar", "he") else ""}
@@ -2227,15 +2588,15 @@ def _remove(folder, rel, fingerprint, log):
     return True
 
 
-def install(game, pairs, dest_lang, log=print, other=None, every=False):
+def install(game, pairs, dest_lang, log=print, other=None, every=False, typed_in=()):
     """Writes (or updates) the scripts with the translations inside the scripts' folder, with the manifest. other: the
     font for the letters that the game's fonts lack (see other_font). every: the translations inside the game give way
-    to this one, whichever the game starts in (it has no language menu)."""
+    to this one, whichever the game starts in (it has no language menu). typed_in: see Found."""
     pairs = {k: v for k, v in pairs.items() if max(len(quote(k)), len(quote(v))) <= MAX_LINE}
     scripts = text_scripts(pairs, dest_lang)
     check_scripts(scripts, pairs, dest_lang)
     base = os.path.basename(game.scripts) + "/" + FOLDER + "/"
-    contents = {base + START_FILE: start_script(dest_lang, other, every)}
+    contents = {base + START_FILE: start_script(dest_lang, other, every, typed_in)}
     contents.update({base + TEXTS_FILE % (n + 1): text for n, text in enumerate(scripts)})
     manifest = read_manifest(game.root) or {"patchsmith": True, "version": 1, "file": {}}
     manifest.pop("in_progress", None)
@@ -2278,8 +2639,9 @@ def uninstall(folder, log=print):
     for d in folders:
         if os.path.isdir(d) and not os.listdir(d):
             os.rmdir(d)
-    if os.path.exists(os.path.join(folder, MANIFEST)):
-        os.remove(os.path.join(folder, MANIFEST))
+    for name in (SEEN, MANIFEST):
+        if os.path.exists(os.path.join(folder, name)):
+            os.remove(os.path.join(folder, name))
     log("  Translation for Ren'Py removed from the game folder")
     return True
 

@@ -1016,6 +1016,9 @@ def _prepare_renpy(folder, existing, origin, dest_lang, outcome, log, backend="g
     if existing:
         profile = _read_profile(existing)
         _put_back_excluded(folder, [v["path"] for v in profile.get("file", []) if v.get("path")], log)
+        seen = (profile.get("renpy") or {}).get("seen")
+        if seen:  # the texts noted while playing: they are not in the game's scripts
+            data["renpy"]["seen"] = seen
         profile.update(data)
         path = existing
     else:
@@ -1044,6 +1047,15 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         return False
     game = adapter_renpy.Game(folder)
     found = adapter_renpy.read_texts(game, a, log, interruption.check)
+    entry = profile.setdefault("renpy", {})
+    new, before = adapter_renpy.new_seen(folder, entry) if network else [], entry.get("seen") or []
+    if new:
+        log("  Texts seen while playing, to be added: %d" % (
+            len(adapter_renpy.with_seen(found, before + new).entries) -
+            len(adapter_renpy.with_seen(found, before).entries)))
+        entry["seen"] = before + new
+        scan.save_json(profile_path, profile)
+    found = adapter_renpy.with_seen(found, before + new)
     texts = found.sources()
     detected, reason = language.detect(found.dialogues or texts)
     src_lang = asked = profile.get("source_language") or language.AUTO
@@ -1070,7 +1082,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         if not test and backend not in ("none", profile.get("backend")):
             profile["backend"] = backend
             scan.save_json(profile_path, profile)
-        project.note_speakers(found.said)
+        project.note_speakers(found.said, texts=texts)
         failed = project.translate_texts(texts, translator, src_lang, a, found.hints())
     interruption.check()
     if system.game_open(folder):
@@ -1102,7 +1114,8 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
         _write_outcome(outcome, project, texts, False, "renpy")
         return False
     others = game.languages()
-    adapter_renpy.install(game, dict(same, **pairs) if others else pairs, a, log, other, every=not found.language_menu)
+    adapter_renpy.install(game, dict(same, **pairs) if others else pairs, a, log, other, every=not found.language_menu,
+                          typed_in=found.typed_in)
     if len(refused) == 1:
         log("  One translation was left out because the game could not show it (%r: %s)" % (
             next(iter(refused))[:50], next(iter(refused.values()))[0]))
@@ -1119,6 +1132,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     for r in missing:
         log("  ! " + r)
     _log_typed(project, log)
+    log("  If other texts appear while playing, PatchSmith notes them and translates them the next time.")
     if 0 < found.built < MANY_BUILT:
         log("  Texts that the game's code puts together while playing, which stay in the original language: %d"
             % found.built)

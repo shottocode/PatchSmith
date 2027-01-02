@@ -131,8 +131,13 @@ def new_project(base, name, log=silent):
     return project.Project(path, log)
 
 
+def word(n):
+    """A different word for every number: texts that differ only by a number are asked once (see test_same_names)."""
+    return "".join("bdfgklmnrs"[int(c)] + "a" for c in str(n))
+
+
 def test_project(base):
-    texts = ["Dragon sword, shield, armor, helmet %02d" % i for i in range(40)]
+    texts = ["Dragon sword, shield, armor, helmet %s" % word(i + 10) for i in range(40)]
     b, lines = Watched(), []
     p = new_project(base, "groups", lines.append)
     failed = p.translate_texts(texts, b, "en", "it")

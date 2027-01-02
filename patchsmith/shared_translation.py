@@ -240,9 +240,10 @@ def export(profile_path, path, log=print, test=False):
         entries.update((t, v) for t, v in _game_cache(p.profile).items() if t not in entries and v.strip())
     checks, names, salt = Checks(p, list(entries)), _user_names(), secrets.token_bytes(16)
     playing = p.profile.get("engine") in WHILE_PLAYING
+    noted = set((p.profile.get("renpy") or {}).get("seen") or ())  # (the other texts are in the game's files)
     texts, counts = {}, dict.fromkeys(("same", "left_out", "personal"), 0)
     for t, v in entries.items():
-        if _personal(t, v, names, playing):
+        if _personal(t, v, names, playing or t in noted):
             counts["personal"] += 1
             continue
         v = t if _same(t, v) else _clean_translation(v)

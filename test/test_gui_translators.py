@@ -330,12 +330,12 @@ def main(base):
         p.memory.update(said)
         p._save_memory()
         p._update_machine(list(said))
-        p.note_speakers([("I am tired", "Eileen"), ("I am ready", "Eileen"), ("I am here", "Tom")])
+        p.note_speakers([("I am tired", "Robin"), ("I am ready", "Robin"), ("I am here", "Alex")])
         window = app._glossary()
         root.update()
         rows = [window.people.item(i, "values") for i in window.people.get_children()]
         check("the characters, who speaks most first, not chosen by the program (%r)" % rows, [
-            (r[0], int(r[1]), r[2]) for r in rows] == [("Eileen", 2, ""), ("Tom", 1, "")]
+            (r[0], int(r[1]), r[2]) for r in rows] == [("Robin", 2, ""), ("Alex", 1, "")]
             and window.tabs.tab(2, "text") == "Characters")
         check("nobody selected: the buttons are off", all("disabled" in b.state() for b in window.who_buttons.values()))
         window.tabs.select(2)
@@ -345,7 +345,7 @@ def main(base):
         window.people.selection_set("0")
         root.update()
         window.who_buttons["woman"].invoke()
-        check("a click says who they are", window.who == {"Eileen": "woman"}
+        check("a click says who they are", window.who == {"Robin": "woman"}
               and window.people.item("0", "values")[2] == "A woman" and window.people.selection() == ("0",))
         window.who_buttons[None].invoke()
         check("'Not specified' takes it back", window.who == {} and window.close())
@@ -364,8 +364,30 @@ def main(base):
         sent = sorted(t for c in asked for t in c["texts"].values())
         notes = [n for c in asked for n in (c.get("notes") or {}).values()]
         check("saved, and only her sentences are redone (%r, %r)" % (sent, notes), speakers.read(
-            speakers.path(profile))[0] == {"Eileen": "woman"} and sent == ["I am ready", "I am tired"]
+            speakers.path(profile))[0] == {"Robin": "woman"} and sent == ["I am ready", "I am tired"]
             and all("said by a woman" in n for n in notes))
+        # ...and those that the game's texts say: they are there already
+        p = project.Project(path, print)
+        p.note_speakers([("I am tired", "Robin"), ("I am ready", "Mother"), ("I am here", "Mark")])
+        window = app._glossary()
+        root.update()
+        rows = {window.people.item(i, "values")[0]: (i, window.people.item(i, "values")[2])
+                for i in window.people.get_children()}
+        check("recognized from the texts: shown as chosen, without a question (%r)" % rows, {
+            name: who for name, (_, who) in rows.items()} == {"Robin": "A woman", "Mother": "A woman", "Mark": "A man"}
+            and window.close())
+        window = app._glossary()
+        window.people.selection_set(rows["Mother"][0])
+        root.update()
+        window.who_buttons[None].invoke()
+        check("'Not specified' for one of them stays", window.people.item(rows["Mother"][0], "values")[2] == "")
+        ANSWERS[:] = ["later", True]
+        window.save()
+        until(root, lambda: not app._busy(), 60)
+        p.note_speakers([("I am tired", "Robin"), ("I am ready", "Mother"), ("I am here", "Mark")])
+        check("...also at the next translation", speakers.read(speakers.path(profile))[0] == {
+            "Robin": "woman", "Mother": speakers.UNKNOWN} and speakers.in_use(speakers.path(profile))[0] == {
+            "Robin": "woman"})
         leaks = []
         for folder, _dirs, files in os.walk(base):
             for name in files:

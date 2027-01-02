@@ -4,18 +4,25 @@ Usage: python -I test/test_renpy_unmarked.py <test_folder_that_does_not_exist>
 - one by one: the texts given to the engine, those in the data, the names of the characters; and what is not a text;
 - a whole game, from the sources and from the compiled scripts: the same texts, all of them translated, also where a
   variable shows them ("I feel [mood].");
-- texts put together by the code while playing: counted in the log, and from 20 on said to the player.
+- texts put together by the code while playing: counted in the log, and from 20 on said to the player; those that the
+  game shows are noted by the added script, which runs here on an imitation of the engine, and translated the next time.
 """
+import ast
+import atexit
+import json
 import os
+import re
 import sys
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(1, os.path.dirname(os.path.abspath(__file__)))
 
 import test_renpy as T  # noqa: E402
 
-from patchsmith import adapter_renpy as renpy, auto as automatic, names, project, renpy_code  # noqa: E402
+from patchsmith import (adapter_renpy as renpy, auto as automatic, backend, checks, names, project,  # noqa: E402
+                        renpy_code, shared_translation)
 
 OUTCOMES = []
 
@@ -200,6 +207,336 @@ def speakers(base):
           and left("few", ["Lena"], half + rest[:2], "en")[1].code == "NOTHING_TO_DO")
 
 
+class Engine:
+    """A game being played: the pairs and the start script, as in test_renpy.Playing, on what the engine does with a
+    text (StringTranslator.translate, substitute, the field where the player types). show() is what gets drawn."""
+    NAMES = ("renpy.substitutions", "renpy.display.behavior")
+
+    def __init__(self, folder, store=None, default=None, missing=()):
+        class Table:
+            def __init__(self):
+                self.translations = {}
+
+            def translate(self, text):
+                return self.translations.get(text, text)
+
+        class Input:
+            def update_text(self, content, editable=True):
+                self.content = content
+
+        slots = {name: Table() for name in (None, "patchsmith_it", "french", "english")}
+        slots["french"].translations["Yes"] = "Oui"
+        self.slots, self.input, self.exit = slots, Input(), []
+        preferences = types.SimpleNamespace(language=default)
+        self.store = dict(store or {}, _preferences=preferences, renpy=types.SimpleNamespace(
+            game=types.SimpleNamespace(script=types.SimpleNamespace(translator=types.SimpleNamespace(
+                strings=slots, languages={"patchsmith_it"}, language_translates={}, default_translates={}))),
+            config=types.SimpleNamespace(basedir=folder, default_language=default, say_menu_text_filter=None)))
+
+        def substitute(s, scope=None, force=False, translate=True):
+            def value(m):
+                found = str(eval(m.group(1), {}, self.store))
+                return slots[preferences.language].translate(found) if m.group(2) else found
+            s = slots[preferences.language].translate(s) if translate else s
+            new = re.sub(r"(?<!\[)\[([\w.]+)(!t)?\]", value, s)
+            return new, new != s
+
+        modules = {"renpy.substitutions": types.SimpleNamespace(substitute=substitute),
+                   "renpy.display.behavior": types.SimpleNamespace(Input=Input)}
+        self.substitutions = modules["renpy.substitutions"]
+        sys.modules.update({n: m for n, m in modules.items() if n not in missing})
+        register, atexit.register = atexit.register, self.exit.append
+        try:
+            added = os.path.join(folder, "game", "patchsmith")
+            for name in sorted(os.listdir(added)):
+                with open(os.path.join(added, name), encoding="utf-8") as f:
+                    text = f.read()
+                if name.startswith("patchsmith_texts_"):
+                    lines = [ast.literal_eval(r[8:]) for r in text.split("\n")
+                             if r.startswith(("    old ", "    new "))]
+                    slots["patchsmith_it"].translations.update(zip(lines[::2], lines[1::2]))
+            with open(os.path.join(added, "patchsmith_start.rpy"), encoding="utf-8") as f:
+                code = "if True:\n" + f.read().split("init 1999 python hide:\n")[1]
+            exec(compile(code, "start", "exec"), self.store, {})
+        finally:
+            atexit.register = register
+            for name in self.NAMES:
+                sys.modules.pop(name, None)
+
+    def show(self, text, **options):
+        return self.substitutions.substitute(text, **options)[0]
+
+    def say(self, text):  # the engine looks for a dialogue, replaces its variables and draws it: once more the same
+        said = self.show(text)
+        self.store.setdefault("_history_list", []).append(types.SimpleNamespace(who=None, what=said))
+        return self.show(said)
+
+    def close(self):
+        for f in self.exit:
+            f()
+
+
+PLAYED = '''define s = Character("Shopkeeper")
+default player_name = "Alex"
+default mood = "Very tired"
+init python:
+    class Item(object):
+        def __init__(self, name):
+            self.name = name
+    items = [Item(_("Old lamp")), Item(_("Silver key"))]
+    def given(item, who):
+        renpy.notify(f"You gave the {item.name} to {who}")
+label start:
+    $ player_name = renpy.input("How should we call you?")
+    s "We are closed, [player_name]: come back tomorrow."
+    s "I feel [mood]."
+    $ renpy.notify("%d days left" % days)
+    $ renpy.notify("The lamp " + state)
+'''
+
+
+def seen_in(folder):
+    path = os.path.join(folder, renpy.SEEN)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return [t for t in json.load(f) if isinstance(t, str)]
+
+
+def test_typed_before(base):
+    """What the player typed another day and the game kept in a list, where nobody can find it."""
+    folder = game(os.path.join(base, "Diary"), {"script.rpy": PLAYED})
+    T.translate(folder)
+    first = Engine(folder)
+    for text in ("Dear", "Dear diary, today I kissed John behind the school", ""):  # (then the field is emptied)
+        first.input.update_text(text)
+    first.input.update_text("Madelyn")
+    first.show("3 days left")
+    first.close()
+    with open(os.path.join(folder, renpy.SEEN), encoding="utf-8") as f:
+        written = f.read()
+    later = Engine(folder)
+    for text in ("Page 1: \u201cdear diary, today I kissed John...\u201d", "John behind the school", "Madelyn is tired",
+                 "I kissed nobody", "The lamp is broken"):
+        later.show(text)
+    later.input.update_text("lamp")  # (a word of the game's own texts)
+    later.close()
+    again = Engine(folder)
+    again.show("The lamp is heavy")
+    again.show("She loves John behind the school")
+    again.close()
+    check("what the player typed another day is neither noted nor in the file (%r)" % seen_in(folder),
+          not re.search("dear|diary|kissed|john|madelyn", written, re.I) and seen_in(folder) == [
+              "[0] days left", "I kissed nobody", "The lamp is broken", "The lamp is heavy"])
+    folder = game(os.path.join(base, "Diary in Japanese"), {"script.rpy": PLAYED})
+    T.translate(folder)
+    first = Engine(folder)
+    first.input.update_text("\u79c1\u306f\u5f7c\u304c\u597d\u304d")
+    first.close()
+    later = Engine(folder)
+    for text in ("\u65e5\u8a18\uff1a\u79c1\u306f\u5f7c\u304c\u597d\u304d\u3067\u3059",
+                 "\u79c1\u306f\u5b66\u751f\u3067\u3059"):
+        later.show(text)
+    later.close()
+    check("... nor in a language without spaces (%r)" % seen_in(folder),
+          seen_in(folder) == ["\u79c1\u306f\u5b66\u751f\u3067\u3059"])
+
+
+def test_seen(base):
+    """The texts that the code puts together: noted while playing, translated the next time."""
+    folder = game(os.path.join(base, "Played"), {"script.rpy": PLAYED})
+    before, lines = T.fingerprints(folder), []
+    path, done, _, log = T.translate(folder)
+    playing = Engine(folder, {"player_name": "Alex", "message": "You gave the Old lamp to Shopkeeper"})
+    playing.input.update_text("Dan")
+    playing.input.update_text("Danny")
+    playing.store["player_name"] = "Danny"
+    first = [playing.show(t) for t in ("3 days left", "4 days left", "[message]", "Danny, you have 12 coins",
+                                       "{b}7{/b}", "Danny", "C:\\Users\\Danny\\file is missing", "HP 30",
+                                       "The lamp is broken")]
+    playing.say("We are closed, [player_name]: come back tomorrow.")
+    playing.say("Something new, [player_name].")
+    playing.show("The big door of the cellar", translate=False)
+    playing.slots[None].translate("The code of the game looks for this.")
+    playing.show("What was said before{fast} and what comes now.")
+    playing.store["_preferences"].language = "french"
+    playing.show("Il reste trois jours")
+    playing.close()
+    noted = seen_in(folder)
+    check("the game shows the texts it puts together as they are, and notes them once, without numbers, what the "
+          "player typed and what is translated (%r)" % noted,
+          first[:3] == ["3 days left", "4 days left", "You gave the Old lamp to Shopkeeper"] and noted == [
+              "[0] days left", "You gave the Old lamp to Shopkeeper", "[0], you have [1] coins", "HP [0]",
+              "The lamp is broken", "Something new, [player_name]."])
+    check("...and the log says so", any("PatchSmith notes them" in r for r in log))
+
+    past = "A translation that was changed, Danny"
+    old = Engine(folder, {"_history_list": [types.SimpleNamespace(who="Shopkeeper", what=past)]})
+    for text in (past, "(it) We are closed, Danny: come back tomorrow."):
+        old.show(text)
+    old.close()
+    check("a saved game: its past dialogues, already translated, are not new texts", seen_in(folder) == noted)
+
+    asked = checks.check(path, log=lines.append, translator="fake", events=[], retranslate=False)
+    check("check while PatchSmith opens: the new texts are only announced (%s)" % [p.message for p in asked],
+          [p.code for p in asked] == ["SENTENCES_TO_RETRANSLATE"] and asked[0].extra["sentences"] == 5)
+    redone = checks.check(path, log=lines.append, translator="fake", events=[])
+    check("check after playing: they are translated (%s)" % [(p.code, p.state, p.detail) for p in redone],
+          [(p.code, p.state) for p in redone] == [("SENTENCES_TO_REDO", "fixed")]
+          and checks.check(path, log=lines.append, translator="fake", events=[]) == [])
+    playing = Engine(folder, {"player_name": "Zoe", "message": "You gave the Silver key to Bob", "coins": 3})
+    shown = [playing.show(t) for t in (
+        "5 days left", "1,200 days left", "[message]", "Zoe, you have 9 coins", "The lamp is broken",
+        "Something new, [player_name].", "HP 30", "You gave 3 coins")]
+    check("the next time they are translated, also with other values (%r)" % shown, shown == [
+        "(it) 5 days left", "(it) 1,200 days left", "(it) You gave the (it) Silver key to Bob",
+        "(it) Zoe, you have 9 coins", "(it) The lamp is broken", "(it) Something new, Zoe.", "HP 30",
+        "You gave 3 coins"])
+    playing.close()
+    automatic.reapply(folder, lines.append, test=True, outcome={})
+    check("Reapply and a new analysis keep them", Engine(folder).show("5 days left") == "(it) 5 days left"
+          and T.translate(folder)[1] and Engine(folder).show("5 days left") == "(it) 5 days left")
+    asleep = Engine(folder, default="french"), Engine(folder, default="english")
+    check("a game that starts in its own language called by name too; not in another translation of it", [
+        e.show("5 days left") for e in asleep] == ["5 days left", "(it) 5 days left"])
+    saved = project.Project(path, lines.append, test=True)
+    saved.memory.update({"The old lamp is here.": "La vecchia lamp \u00e8 qui.", "We are closed.": "Siamo chiusi."})
+    saved._save_memory()
+    user_names, shared_translation._user_names = shared_translation._user_names, lambda: re.compile("lamp")
+    try:
+        left = shared_translation.export(path, os.path.join(base, "shared"), lines.append, test=True)["personal"]
+    finally:
+        shared_translation._user_names = user_names
+    check("a shared translation leaves out the noted texts with a name of the user, not those of the scripts (%d)"
+          % left, left == 1)
+
+    with open(os.path.join(folder, renpy.SEEN), "w", encoding="utf-8") as f:
+        f.write('{"damaged": [')
+    playing = Engine(folder)
+    check("a damaged list: the game goes on, and starts another one", renpy.read_seen(folder) == []
+          and playing.show("A box with 3 cats") == "A box with 3 cats" and playing.close() is None
+          and seen_in(folder) == ["A box with [0] cats"])
+    read = []
+    for damaged in ("[" * 200_000, '["Half of an emoji: \\ud83d", "A whole one: \\ud83d\\ude00", 3, ["x"]]'):
+        with open(os.path.join(folder, renpy.SEEN), "w", encoding="utf-8") as f:
+            f.write(damaged)
+        read.append(renpy.read_seen(folder))
+        T.translate(folder)
+    check("...and the analysis does not stop: a list without end, texts that no file can have (%a)" % read,
+          read == [[], ["A whole one: \U0001f600"]])
+    os.remove(os.path.join(folder, renpy.SEEN))
+    os.makedirs(os.path.join(folder, renpy.SEEN))  # (it can't be written)
+    playing = Engine(folder)
+    check("a folder that can't be written: nothing happens", playing.show("A box with 3 cats") == "A box with 3 cats"
+          and playing.close() is None and playing.show("5 days left") == "(it) 5 days left")
+    os.rmdir(os.path.join(folder, renpy.SEEN))
+    for name in Engine.NAMES:
+        playing = Engine(folder, missing=[name])
+        check("an engine without %s: the translation is there, and nothing is noted" % name, (
+            playing.show("How should we call you?") == "(it) How should we call you?"
+            and playing.show("5 days left") == "5 days left" and not playing.exit))
+    playing = Engine(folder, {"id": 3})
+    playing.input.update_text("Dan")
+    playing.store["len"] = 5
+    check("a game with variables called like the functions of Python: it goes on, translated",
+          playing.input.content == "Dan" and playing.show("How should we call you?") == "(it) How should we call you?")
+    searches = []
+    playing = Engine(folder, {"any": lambda found: searches.append(1) or any(found)})
+    for n in range(50):
+        playing.show("(it) How should we call you? %d" % n)
+    check("a timer beside a translated text: the translations are searched only once (%d)" % len(searches),
+          len(searches) == 1)
+    playing = Engine(folder)
+    for n in range(renpy.MAX_SEEN + 50):
+        playing.show("A new kind of thing: " + "".join(chr(97 + int(c)) for c in "%05d" % n))
+    start = time.time()
+    for n in range(20_000):
+        playing.show("How should we call you?")
+        playing.show("A new kind of thing: aaaaa")
+    spent = time.time() - start
+    playing.close()
+    check("the list has a limit, and the texts already met cost nothing (%.3f s for 40,000)" % spent,
+          len(seen_in(folder)) == renpy.MAX_SEEN and spent < 2)
+    automatic.restore(folder, lines.append)
+    check("Restore originals: the folder is as before, without the list", T.fingerprints(folder) == before)
+
+    found = renpy.Found()
+    found.entries, found.names = {"Chapter 2": [("Chapter 2", renpy.TRANSLATE)]}, {"Eileen"}
+    found.dialogues = ["The box is in the cellar."]
+    found.together = ["You gave {} to {}", "You gave {a} to {b} and smiled", "%s: %s"]
+    added = [t for t in renpy.with_seen(found, [
+        "Chapter [0]", "Eileen", "Madelyn Crane", "[0] PM", "New Box", "item_name", "http://example.com", "left.png",
+        "show eileen happy",
+        "Image 'side eileen' not found.", "You gave it to her and smiled", "You gave [0] coins to him, [1] times",
+        "Very tired", "Weather: rainy"]).entries if t not in found.entries]
+    check("what goes to the translator: not the names, the code and what is already in the scripts (%r)" % added,
+          added == ["New Box", "You gave [t0] to [t1] and smiled", "You gave [t0] to [t1]", "Very tired",
+                    "Weather: rainy"])
+    found.entries = {"Day 2": [("Day 2", renpy.TRANSLATE)]}
+    found.together = ["Day %d", "You received {a}", "You received {a} from {b}"]
+    added = [t for t in renpy.with_seen(found, ["Day [0]", "You received the rope"]).entries if t not in found.entries]
+    check("a text put together by the code is not one of the scripts with another number; with a pattern also those "
+          "that the game would mistake for it (%r)" % added,
+          added == ["Day [0]", "You received [t0] from [t1]", "You received [t0]"])
+    start = time.time()
+    found.together = ["The " + "{x} " * 40 + "is the end"]
+    renpy.with_seen(found, ["The " + "word " * 400 + "is not the end", "The " + "word " * 380 + "is the end"] * 50)
+    check("a text put together from many values: no time is lost (%.2f s)" % (time.time() - start),
+          time.time() - start < 1)
+
+
+def test_seen_games(base):
+    """Noted texts of games with names in objects, patterns alike, and something that stays in the original language."""
+    lines, script = [], PLAYED + '''    $ player.name = renpy.input("What is your name?").strip() or "Alex"
+    s "Hello %(player_name)s, how are you?"
+    $ renpy.notify(f"You received {item}")
+    $ renpy.notify(f"You received {item} from {who}")
+'''
+    folder = game(os.path.join(base, "Patterns"), {"script.rpy": script})
+    path, _, outcome, _ = T.translate(folder)
+    playing = Engine(folder, {"player": types.SimpleNamespace(name="Danny")})  # (a saved game: nothing typed today)
+    for text in ("Danny, you have 12 coins", "You received the rope"):
+        playing.show(text)
+    playing.close()
+    check("the player's name is not noted either when it is in an object (%r)" % seen_in(folder),
+          seen_in(folder) == ["[0], you have [1] coins", "You received the rope"])
+    redone = [(p.code, p.state) for p in checks.check(path, log=lines.append, translator="fake", events=[])]
+    check("a game where something stays in the original language (%s): the new texts are translated, and the check "
+          "says so (%s)" % (outcome.code, redone),
+          outcome.code == "PARTIAL" and redone == [("SENTENCES_TO_REDO", "fixed")])
+    playing = Engine(folder)
+    table = playing.slots["patchsmith_it"].translations
+    shown = {t: table[t] for t in table if t.startswith("You received")}
+    for name in (list(shown), list(shown)[::-1]):  # (whichever comes first in the file)
+        with open(os.path.join(folder, "game", "patchsmith", "patchsmith_texts_1.rpy"), "w", encoding="utf-8") as f:
+            f.write(renpy.text_scripts({t: "%d: %s" % (len(t), t) for t in name}, "it")[0])
+        shown[name[0]] = Engine(folder).show("You received the lamp from Zoe")
+    check("of two patterns, the one with more words of its own (%r)" % shown,
+          list(shown.values()) == ["%d: You received the lamp from Zoe" % len("You received [t0] from [t1]")] * 2)
+
+    translate = backend.Fake.translate_lines
+    backend.Fake.translate_lines = lambda self, asked, *k: [
+        t if "You gave" in t else new for t, new in zip(asked, translate(self, asked, *k))]
+    try:
+        folder, said = game(os.path.join(base, "Left"), {"script.rpy": PLAYED}), []
+        path = T.translate(folder)[0]
+        for thing in ("lamp", "rope", "bell"):
+            playing = Engine(folder)
+            playing.show("You gave the %s to Bob" % thing)
+            playing.close()
+            said.append([p.state for p in checks.check(path, log=lines.append, translator="fake", events=[])])
+    finally:
+        backend.Fake.translate_lines = translate
+    check("a pattern that could not be translated is not a new text again with every other value (%s)" % said,
+          said == [["fixed"], [], []])
+    playing = Engine(folder)
+    playing.show("The cellar is empty")
+    playing.close()
+    os.remove(os.path.join(folder, "game", "script.rpy"))
+    redone = [p.code for p in checks.check(path, log=lines.append, translator="fake", events=[])]
+    check("a game uninstalled, with only the added files left: the check goes on (%s)" % redone, redone == ["UPDATED"])
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -309,6 +646,10 @@ def main(base):
     _, done, outcome, lines = T.translate(game(os.path.join(base, "Many"), {"script.rpy": STORY + many}))
     check("many of them: the outcome says that they stay in the original language (%s, %r)" % (
         outcome.code, outcome.reason), outcome.code == "PARTIAL" and outcome.reason.startswith("26 texts are put"))
+
+    test_seen(base)
+    test_typed_before(base)
+    test_seen_games(base)
 
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

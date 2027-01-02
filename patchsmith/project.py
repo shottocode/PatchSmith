@@ -27,8 +27,9 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
-               glossary, interruption, language, legacy, main_character, names as game_names, progress,
-               plurals, rpgmaker_terms, same_names, speakers, trial, typed_words, vulgar, web_texts)
+               glossary, interruption, language, legacy, main_character, names as game_names, people, progress,
+               plurals, rpgmaker_terms, same_names, series, single_words, speakers, trial, typed_words, vulgar,
+               web_texts)
 from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
@@ -64,6 +65,9 @@ MAX_FINGERPRINTS = 50
 # that is suspect or unfit for the game stays as it is (it is not re-translated at every run)
 MAX_ATTEMPTS = 6
 FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_texts
+FOUND = ("Characters recognized from the game's texts: women %s; men %s. You can change them in \"Glossary\", tab "
+         "\"Characters\".")
+MAX_FOUND = 12  # names of each kind in that line
 OTHER_NAME = "it says a name differently from your correction"  # why a translation is redone: see Glossary.names
 # a game translated only in part by someone else
 IN_PART = "Part of the game is already in %s: I only translate the %d texts that are still in %s."
@@ -663,9 +667,15 @@ class Project:
         self._same = {}  # the names of the game that the next lines must say as elsewhere (see same_names.settle)
         self.same_names = set()  # the texts redone for them, and those that came from the memory of all the games
         self._from_shared, self._names_notes, self._live_names, self._user_chose = set(), None, None, False
+        # the texts with a translation by numbered series, and the best of each series (see series.ready)
+        self._series, self._series_best = None, {}
+        self._succeeded, self._min_round, self._cores_ok = set(), {}, {}  # (of each translation: see translate_texts)
+        self._from_fixes = set()  # the texts that came from a fix made by hand in another game
         self._who = None  # the main character is a woman or a man, if the user said it (_prepare_names reads it too)
         self._characters, self._lines_of = {}, {}  # the same for who speaks: {name: who they are}, {text: [names]}
+        self._chosen = {}  # those of _characters that the user chose: the others are recognized from the game's texts
         self._said_to = {}  # {text: "woman" or "man"}: the translations made for them (see main_character)
+        self._for_someone = set()  # the texts translated now for them, not yet in _said_to
         self._common_words = None
         self._migrate_old_state()
         # invisible characters inserted by Google in translations of previous versions: remove them
@@ -1068,14 +1078,18 @@ class Project:
         self._read_character()
 
     def _read_character(self):
-        """The main character of the game and the others, if the user said who they are, and the translations made for
-        them."""
+        """The main character of the game and the others, if the user said who they are (for the others also if the game
+        does: see speakers.in_use), and the translations made for them."""
         self._said_to = main_character.read(main_character.path(self.profile, self.test))
         self._said_file = shared_file.MergingFile(main_character.path(self.profile, self.test), self._said_to)
         who = self._said_to.get(main_character.CHOICE)
         effect = main_character.has_effect(self.profile.get("target_language"))
         self._who = who if effect else None
-        self._characters, self._lines_of = speakers.read(speakers.path(self.profile, self.test)) if effect else ({}, {})
+        self._characters, self._lines_of, self._chosen = {}, {}, {}
+        if effect:
+            file = speakers.path(self.profile, self.test)
+            self._characters, self._lines_of = speakers.in_use(file)
+            self._chosen = {n: kind for n, kind in speakers.read(file)[0].items() if n in self._characters}
 
     def _protected(self, text=None):
         """The game's codes and names to protect in the texts to translate (text.protect). text: the one (or its line)
@@ -1130,14 +1144,15 @@ class Project:
         """True if the user said who the main character, or another one, is."""
         return bool(getattr(self, "_who", None) or getattr(self, "_characters", None))
 
-    def _persons(self, text, orig):
+    def _persons(self, text, orig, characters=None):
         """For whom a text is translated (main_character.persons), if the user said who they are: the main character, if
-        the text can be said to them, and who says it. None if nobody."""
+        the text can be said to them, and who says it. None if nobody. characters: instead of self._characters."""
+        characters = self._characters if characters is None else characters
         if not self._someone_known():
             return None
         speaker = None
-        if self._characters:  # (said by more than one: only if they are all the same)
-            kinds = {self._characters.get(n) for n in self._lines_of.get(text) or ()}
+        if characters:  # (said by more than one: only if they are all the same)
+            kinds = {characters.get(n) for n in self._lines_of.get(text) or ()}
             speaker = kinds.pop() if len(kinds) == 1 else None
         listener = None
         if self._who and speaker != speakers.MAIN and main_character.addressed(text, orig):
@@ -1147,18 +1162,27 @@ class Project:
             speaker = None
         return main_character.persons(listener, speaker)
 
-    def note_speakers(self, said, actors=None):
-        """Saves who says each sentence of the game, if the words change with it in this language. said: the
-        (text, name) of the readers (see speakers.py)."""
+    def note_speakers(self, said, actors=None, texts=()):
+        """Saves who says each sentence of the game, if the words change with it in this language, and who of them is a
+        woman or a man, if the game says it. said: the (text, name) of the readers (see speakers.py); texts: all those
+        of the game."""
         if not main_character.has_effect(self.profile.get("target_language")):
             return
         lines = self._lines_of = speakers.collect(said, actors)
         if trial.running():  # (nothing is written)
             return
+        texts, file = list(texts) or list(lines), speakers.path(self.profile, self.test)
+        found = people.recognize(texts, lines, self.origin or self.source_language(texts), actors)
         try:
-            speakers.save(speakers.path(self.profile, self.test), lines=lines)
+            speakers.save(file, lines=lines, found=found)
         except OSError as e:
             self.log("  ! Characters of the game not recorded (%s)" % e)
+            return
+        chosen = speakers.read(file)[0]
+        names = [[n for n, kind in found.items() if kind == k and n not in chosen] for k in main_character.CHOICES]
+        if any(names):
+            self.log("  " + FOUND % tuple(", ".join(some[:MAX_FOUND] + ["\u2026"] * (len(some) > MAX_FOUND)) or "-"
+                                          for some in names))
 
     def says_who(self):
         """True if the game's engine writes who speaks next to the sentences."""
@@ -1169,17 +1193,19 @@ class Project:
         """Reads the game only to know who speaks (for the "Glossary" window, if it is not known yet)."""
         if self.profile.get("engine") == "renpy":
             from . import adapter_renpy
-            self.note_speakers(adapter_renpy.read_texts(adapter_renpy.Game(self.profile["game_folder"]),
-                                                        self.profile["target_language"]).said)
+            read = adapter_renpy.read_texts(adapter_renpy.Game(self.profile["game_folder"]),
+                                            self.profile["target_language"])
+            self.note_speakers(read.said, texts=read.sources())
             return
-        said, actors = [], {}
+        said, actors, texts = [], {}, []
         for entry in self.profile["file"]:
             f, units = self._load(entry, update=False)
             if units and entry.get("format") in SAY_WHO:
                 said += f.said()
                 actors.update(f.actors())
+                texts += [t for _, t in units]
         if said:
-            self.note_speakers(said, actors)
+            self.note_speakers(said, actors, texts)
 
     def _ready_for_character(self, split_parts, protected, orig):
         """{line: {"plain": its saved translation}} of the texts already translated where only the words for who speaks
@@ -1212,6 +1238,11 @@ class Project:
         """True if the saved translation is a machine one, made for a main character that is not the one chosen now."""
         return (self._someone_known() or text in self._said_to) and self.is_machine(text) and \
             self._persons(text, orig) != self._said_to.get(text)
+
+    def _only_recognized(self, text, orig):
+        """True if a saved translation is in _outside_character only because PatchSmith recognized who speaks: the user
+        chose nothing else for it, and a service with charges does not do it again for this."""
+        return self._said_to.get(text) == self._persons(text, orig, self._chosen)
 
     def _note_character(self, texts, orig, ready=()):
         """After a translation: for whom the texts said to the main character were translated. Those tried in vain are
@@ -1256,14 +1287,16 @@ class Project:
 
     def character_texts(self):
         """The texts of the translation memory translated for another main character than the one chosen now (see
-        glossary_texts), for a translator that accepts instructions."""
+        glossary_texts), for a translator that accepts instructions. Not those of the characters that PatchSmith
+        recognized: they are not a choice of the user."""
         from . import shared_translation
         self._prepare_names()
         if not self._someone_known() and not self._made_for_someone():
             return []
         received = shared_translation.still_there(self.profile, self.memory, self.test)
         orig = self.source_language()
-        return [t for t in self.memory if t not in received and self._outside_character(t, orig)]
+        return [t for t in self.memory if t not in received and self._outside_character(t, orig)
+                and not self._only_recognized(t, orig)]
 
     def _note_glossary(self, texts):
         """After a translation: the machine translations without a term of the glossary (the translator was asked twice)
@@ -1316,13 +1349,15 @@ class Project:
         pattern = protected_pattern(self._protected())
         names_pattern = protected_pattern(self._names)
         instructions = getattr(getattr(self, "_current_backend", None), "uses_context", False)
+        charges = not getattr(getattr(self, "_current_backend", None), "free", True)
         redo = {}
         for t in texts:
             v = self.memory.get(t)
             if instructions and isinstance(v, str) and self._outside_glossary(t):
                 redo[t] = self._why_outside(self._outside_glossary(t))
                 continue
-            if instructions and isinstance(v, str) and self._outside_character(t, orig):
+            if instructions and isinstance(v, str) and self._outside_character(t, orig) and not (
+                    charges and self._only_recognized(t, orig)):
                 self._for_character.add(t)
                 continue
             if not isinstance(v, str) or (self._problems.get(t) or {}).get("attempts", 0) >= MAX_ATTEMPTS:
@@ -1486,7 +1521,7 @@ class Project:
             interruption.check()
             return False if trial.running() else self.apply()
         if said:
-            self.note_speakers(said, actors)
+            self.note_speakers(said, actors, texts)
         present = set(texts)
         old_files = [t for t in self._problems if t not in present]  # texts the game no longer has
         for t in old_files:
@@ -1809,8 +1844,8 @@ class Project:
                     continue
                 self.memory[t] = self._machine[t] = v
                 ready.add(t)
-                if not (self._shared_origin.get(t) or {}).get("by_hand"):
-                    self._from_shared.add(t)
+                by_hand = (self._shared_origin.get(t) or {}).get("by_hand")
+                (self._from_fixes if by_hand else self._from_shared).add(t)
                 if t in redo:
                     del redo[t]
                     self.redone += 1
@@ -2191,8 +2226,9 @@ class Project:
         self.log("  %d short labels are longer than the space they usually have: asking for shorter ones"
                  % len(long_labels))
         pattern = protected_pattern(self._protected())
-        shortened = []
-        for group in _groups(list(long_labels), getattr(backend, "max_texts", TEXTS_PER_GROUP)):
+        shortened, followers = [], series.asked_once(self, long_labels)
+        for group in _groups([t for t in long_labels if t not in followers],
+                             getattr(backend, "max_texts", TEXTS_PER_GROUP)):
             interruption.check()
             protected = {t: protect(t, self._protected(t)) for t in group}
             requests = []
@@ -2210,10 +2246,15 @@ class Project:
             except Exception as e:  # noqa: BLE001 - it is an extra: the previous translations stay
                 self.log("  ! shorter labels failed (%s: %s)" % (type(e).__name__, e))
                 break
-            for t, response in zip(group, responses):
+            answers = dict(zip(group, responses))
+            for t in [*group, *(n for n in followers if followers[n] in answers)]:
                 old_folder = self.memory[t]
-                new_value = restore_placeholders(response, protected[t][1], protected[t][0]) if response else None
-                new_value = capitalize_like(t, new_value, dest, protected[t][1]) if new_value else None
+                if t in followers:
+                    new_value = series.like(self, followers[t], self.memory[followers[t]], t, dest)
+                else:
+                    new_value = restore_placeholders(answers[t], protected[t][1], protected[t][0]) \
+                        if answers[t] else None
+                    new_value = capitalize_like(t, new_value, dest, protected[t][1]) if new_value else None
                 references = list((((contexts or {}).get(t) or {}).get("references") or {}).values())
                 if new_value and new_value.strip() and not _unchanged(t, new_value) \
                         and _weight(new_value) < _weight(old_folder) \
@@ -2279,11 +2320,14 @@ class Project:
         self._person, self._cores_of, self._only_words = None, {}, set()
         if not missing:
             # (only the saved translations: the translator is started if needed)
+            self._align_series(orig, dest, contexts)
             used = bool(self._long_labels(contexts, backend))
             try:
                 if used:
                     self._shorten(backend, orig, dest, contexts)
                 used = self._same_everywhere(backend, orig, dest, contexts) or used
+                if used:
+                    self._align_series(orig, dest, contexts, names_checked=True)
             except BaseException:
                 used = True
                 raise
@@ -2346,8 +2390,10 @@ class Project:
             if failed and self.recovery:
                 self._seen_rejects.update(getattr(backend, "rejects", None) or {})
                 self._failure_reasons = self._reasons(failed, orig)
+            self._align_series(orig, dest, contexts)
             self._shorten(backend, orig, dest, contexts)  # before closing the local translator
             self._same_everywhere(backend, orig, dest, contexts)
+            self._align_series(orig, dest, contexts, names_checked=True)
         finally:
             if hasattr(backend, "close"):  # local translator: frees the graphics card and closes the server
                 backend.close()
@@ -2361,12 +2407,22 @@ class Project:
         return total
 
     def _same_everywhere(self, backend, orig, dest, contexts=None):
-        """The names of the game said in the same way in all the texts (see same_names.settle)."""
+        """The names of the game said in the same way in all the texts (see same_names.settle); then the words alone
+        said as the sentences do, which by now do not change any more (see single_words.settle)."""
         try:
-            return same_names.settle(self, backend, orig, dest, contexts)
+            asked = same_names.settle(self, backend, orig, dest, contexts)
+            return single_words.settle(self, backend, orig, dest, contexts) or asked
         except Exception as e:  # noqa: BLE001 - it is an extra: the translations just made stay valid
             self.log("  ! names of the game not checked (%s: %s)" % (type(e).__name__, e))
             return True
+
+    def _align_series(self, orig, dest, contexts=None, names_checked=False):
+        """The numbered series said with the same words (see series.align): before the labels too long are asked
+        shorter and the names of the game are checked, and after, because those redo some texts."""
+        try:
+            series.align(self, orig, dest, names_checked, contexts)
+        except Exception as e:  # noqa: BLE001 - as in _same_everywhere
+            self.log("  ! names of the game not checked (%s: %s)" % (type(e).__name__, e))
 
     def _translate_groups(self, backend, groups, missing, orig, dest, contexts=None):
         """([texts attempted and left without a valid translation], how many were not attempted because the translator
@@ -2421,10 +2477,11 @@ class Project:
                         rounds[n] = max(rounds.get(n, 0), g)
         return rounds
 
-    def _translate_group(self, backend, group, orig, dest, contexts=None, step=0):
+    def _translate_group(self, backend, group, orig, dest, contexts=None, step=0, alone=False):
         """Translates a group of texts line by line, with the game's codes and names protected, and saves in the
         translation memory those with all lines translated; returns the others. step: the rounds already made in this
-        translation (0 = the first; after that only the missing lines are asked, with new seeds: see _recover)."""
+        translation (0 = the first; after that only the missing lines are asked, with new seeds: see _recover). alone:
+        each line is asked, also those of a numbered series (see series.ready)."""
         split_parts = {t: split_lines(t) for t in group}
         cores_ok = getattr(self, "_cores_ok", {})
         cores = list(dict.fromkeys(n for parts in split_parts.values() for _, n, _ in parts
@@ -2439,7 +2496,11 @@ class Project:
             same = same_names.while_playing(self, orig)
         unchanged.update({n: same[n] for n in cores if n in same})
         unchanged.update({n: v for n, v in ((n, terms.exact(n)) for n in cores if terms) if v is not None})
-        to_ask = [n for n in cores if n not in unchanged]
+        again = {n for t, parts in split_parts.items() if t in getattr(self, "_min_round", {}) for _, n, _ in parts}
+        done, waiting = ({}, {}) if alone else series.ready(
+            self, [n for n in cores if n not in unchanged and n not in again], dest, contexts)
+        unchanged.update(done)
+        to_ask = [n for n in cores if n not in unchanged and n not in waiting]
         extra = {}
         if (contexts or terms or same or self._someone_known()) and getattr(backend, "uses_context", False):
             extra["contexts"] = _core_contexts(split_parts, to_ask, contexts or {})
@@ -2485,7 +2546,13 @@ class Project:
                     mapping[n] = capitalize_like(n, restored_text, dest, protected[n][1])
         self.last_group = {"split": split_parts, "protected": protected, "mapping": mapping,
                            "fallen_back": to_fall_back}
-        return self._in_memory(split_parts, mapping)
+        mapping.update(series.follow(self, waiting, mapping, dest))
+        failed = self._in_memory(split_parts, mapping)
+        asked = {t for t in failed if any(n in waiting and n not in mapping for _, n, _ in split_parts[t])}
+        if not asked:
+            return failed
+        return [t for t in failed if t not in asked] + self._translate_group(
+            backend, [t for t in failed if t in asked], orig, dest, contexts, step, alone=True)
 
     @staticmethod
     def _mapping(cores, protected, translated_items, dest):
@@ -2505,6 +2572,7 @@ class Project:
         if not hasattr(self, "_cores_ok"):
             self._cores_ok = {}
         self._cores_ok.update(mapping)
+        series.note(self, mapping)
         succeeded = getattr(self, "_succeeded", None)
         failed = []
         for text, parts in split_parts.items():
@@ -2514,6 +2582,7 @@ class Project:
                     failed.append(text)
                     continue
                 self.memory[text] = translated
+                (self._for_someone.add if getattr(self, "_person", None) else self._for_someone.discard)(text)
                 if succeeded is not None:
                     succeeded.add(text)
             else:

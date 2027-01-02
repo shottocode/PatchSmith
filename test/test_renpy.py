@@ -32,7 +32,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from patchsmith import (adapter_renpy as renpy, auto as automatic, checks, cli, corrections,  # noqa: E402
-                        language, outcome as outcomes, project, report, typed_words)
+                        language, outcome as outcomes, project, report, speakers, typed_words)
 from patchsmith.backend import Fake  # noqa: E402
 from patchsmith.text import DETAIL  # noqa: E402
 
@@ -950,6 +950,8 @@ def main(base):
             "patchsmith-renpy.json"]))
     check("the game's title and names stay as they are (%s)" % ", ".join(profile.get("do_not_translate", [])),
           "Night Train" in profile.get("do_not_translate", []))
+    check("who is a woman, from the name; the log says it", speakers.recognized(speakers.path(profile, True)) == {
+        "Eileen": "woman"} and any("women Eileen; men -." in r for r in lines))
     say = {t: playing.show(t, spoken=True) for t in DIALOGUES}
     check("dialogues: looked up like Ren'Py does, all translated, with variables, tags, quotes and line breaks", (
         say[NIGHT] == it(NIGHT) and say[HELLO] == it(HELLO) and say[DIALOGUES[8]] == it(DIALOGUES[8])

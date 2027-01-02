@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_unity  # noqa: E402
 from patchsmith import (adapter_rpgmaker as rpg, auto as automatic, checks, corrections,  # noqa: E402
-                        outcome as outcomes, project, scan, speakers, system as computer)
+                        outcome as outcomes, people, project, scan, speakers, system as computer)
 from patchsmith.backend import Fake, Local, create_backend  # noqa: E402
 from patchsmith.text import DETAIL  # noqa: E402
 
@@ -729,8 +729,15 @@ def test_mz(base):
         "Our village needs a hero like you, my friend. Will you help us?": ["Village Elder"],
         "\\FS[20]I am ready.": ["Reid"], "Reid is here.": ["Reid"]})
     os.remove(file)
-    project.Project(path, log.append, test=True).read_speakers()
+    real, given = people.recognize, []
+    people.recognize = lambda texts, *rest: given.append((texts, rest)) or {"Reid": "man"}
+    try:
+        project.Project(path, log.append, test=True).read_speakers()
+    finally:
+        people.recognize = real
     check("...also read again without translating", speakers.read(file)[1] == said)
+    check("...and the characters are looked for in all the texts", "Caf\u00e9 Latte" in given[0][0] and given[0][1] == (
+        said, "en", {1: "Reid"}) and speakers.recognized(file) == {"Reid": "man"})
     automatic.restore(folder, log.append, outcome={})
     check("MZ: Restore originals identical", fingerprints(folder) == before)
 

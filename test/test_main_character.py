@@ -7,6 +7,7 @@ Usage: python -I test/test_main_character.py <empty_temp_folder>
 - in a game: only the sentences said to someone, with the translators that accept instructions; when the choice changes
   only their machine translations are redone, once; those fixed by hand never; without a choice nothing changes;
 - the same for who speaks, in the games that write their name (speakers.py): who they are is chosen for each name;
+- the women and the men recognized from the game's texts (people.py), which the user's choices always beat;
 - these translations stay out of the memory shared by the games; the choice follows the game copied elsewhere.
 No network, no Ollama, no real game.
 """
@@ -18,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_local import FakeServer  # noqa: E402
-from patchsmith import (auto as automatic, backend, corrections, glossary, main_character, project,  # noqa: E402
-                        shared_file, speakers)
+from patchsmith import (auto as automatic, backend, corrections, glossary, main_character, people,  # noqa: E402
+                        project, shared_file, speakers)
 from patchsmith.main_character import MAN, WOMAN, addressed, can_be_called, swap, swap_called  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
 from patchsmith.text import protect  # noqa: E402
@@ -413,7 +414,7 @@ def test_speakers(base):
     SENTENCES.update(SAID)
     texts = list(SAID) + ["You look tired"]
     path, data = profile_of(base, "speakers")
-    said = [(t, "Eileen") for t in SAID] + [("You look tired", "Tom"), ("I am ready", "Tom")]
+    said = [(t, "Robin") for t in SAID] + [("You look tired", "Alex"), ("I am ready", "Alex")]
 
     def translate():
         t = Translator()
@@ -426,19 +427,19 @@ def test_speakers(base):
     check("noted who speaks; without a choice nothing changes (%r)" % first, os.path.basename(file) ==
           "speakers.it.speakers.json" and len(speakers.read(file)[1]) == 5 and not any(first.values())
           and not p.to_adapt() and not os.path.exists(main_character.path(data)))
-    speakers.save(file, who={"Eileen": WOMAN, "Nobody": "?"})
+    speakers.save(file, who={"Robin": WOMAN, "Nobody": "?"})
     asked, p = translate()
     check("only her sentences that speak of her, not the one said by two (%r)" % asked, asked == {
         "I'm tired": (None, WOMAN), "I saw you, you look tired": (None, WOMAN)}
-        and p.memory["I'm tired"] == "Sono stanca" and speakers.read(file)[0] == {"Eileen": WOMAN})
+        and p.memory["I'm tired"] == "Sono stanca" and speakers.read(file)[0] == {"Robin": WOMAN})
     check("the time after: nothing to redo", not translate()[0])
-    speakers.save(file, who={"Eileen": WOMAN, "Tom": WOMAN})
+    speakers.save(file, who={"Robin": WOMAN, "Alex": WOMAN})
     check("said by two who are both women", translate()[0] == {"I am ready": (None, WOMAN)})
     main_character.choose(data, MAN)
     asked = translate()[0]
     check("with the main character too: who is spoken to, and who speaks (%r)" % asked, asked == {
         "I saw you, you look tired": (MAN, WOMAN), "You look tired": MAN})
-    speakers.save(file, who={"Eileen": speakers.MAIN})
+    speakers.save(file, who={"Robin": speakers.MAIN})
     asked, p = translate()
     check("'The main character' speaks of themself, not to themself (%r)" % asked, asked == {
         "I'm tired": (None, MAN), "I saw you, you look tired": (None, MAN)} and p.memory["I'm tired"] == "Sono stanco")
@@ -446,7 +447,7 @@ def test_speakers(base):
     check("the file of the translations made for someone (%r)" % noted, noted["I'm tired"] == "/man"
           and noted["You look tired"] == MAN)
     p = Project(path, silent)
-    p.note_speakers(said + [("I am new here", "Eileen")])
+    p.note_speakers(said + [("I am new here", "Robin")])
     SENTENCES["I am new here"] = ("Sono nuovo qui", "Sono nuova qui", "Sono nuovo qui")
     new = Translator()
     p.translate_texts(["I am new here"], new, "en", "it")
@@ -454,7 +455,7 @@ def test_speakers(base):
         ("I am new here", (None, MAN))])
     Project(path, silent).note_speakers(said[:1])
     check("the sentences follow the game, the choices stay", speakers.read(file) == (
-        {"Eileen": speakers.MAIN}, {"I'm tired": ["Eileen"]}))
+        {"Robin": speakers.MAIN}, {"I'm tired": ["Robin"]}))
     speakers.save(file, who={})
     main_character.choose(data, None)
     texts = texts + ["I am new here"]
@@ -462,14 +463,14 @@ def test_speakers(base):
     check("choices removed: back to the usual translation", not Project(path, silent).to_adapt()
           and not main_character.read(main_character.path(data)))
     with open(file, "w", encoding="utf-8") as f:
-        f.write('{"who": [1], "lines": {"I am ready": "Tom"}}')
+        f.write('{"who": [1], "lines": {"I am ready": "Alex"}}')
     check("damaged file: as without it", speakers.read(file) == ({}, {}) and not translate()[0])
     data["target_language"] = "de"
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
     Project(path, silent).note_speakers(said)
     noted = os.path.exists(speakers.path(data))
-    speakers.save(speakers.path(data), who={"Eileen": WOMAN}, lines={"I'm tired": ["Eileen"]})
+    speakers.save(speakers.path(data), who={"Robin": WOMAN}, lines={"I'm tired": ["Robin"]})
     check("not in the languages where the words do not change", not noted and not Project(
         path, silent)._someone_known())
 
@@ -501,21 +502,21 @@ def test_same_sentence(base):
     """A sentence for more than one person, or for one who changes."""
     SENTENCES.update(SAID, **{"The night is long": ("La notte è lunga",) * 3})
     wrong = []
-    for n, who in enumerate((("Anna", "Bob"), ("Bob", "Anna"), ("Anna", None), (None, "Anna"))):
+    for n, who in enumerate((("Kim", "Lee"), ("Lee", "Kim"), ("Kim", None), (None, "Kim"))):
         path, data = profile_of(base, "shared%d" % n)
         texts = ["I'm tired\nI am ready", "I'm tired\nThe night is long", "I'm tired"]
         said = list(zip(texts, who + who[:1]))
         Project(path, silent).note_speakers([(t, name) for t, name in said if name])
-        speakers.save(speakers.path(data), who={"Anna": WOMAN, "Bob": MAN})
+        speakers.save(speakers.path(data), who={"Kim": WOMAN, "Lee": MAN})
         p = Project(path, silent)
         p.translate_texts(texts, Translator(), "en", "it")
         wrong += [(name, t, p.memory[t]) for t, name in said
-                  if ("stanca" in p.memory[t]) != (name == "Anna")] + p.to_adapt()
+                  if ("stanca" in p.memory[t]) != (name == "Kim")] + p.to_adapt()
     check("a line said by two characters: for each of them (wrong: %r)" % wrong, not wrong)
 
     path, data = profile_of(base, "rejected")
-    Project(path, silent).note_speakers([("I'm tired", "Anna")])
-    speakers.save(speakers.path(data), who={"Anna": WOMAN})
+    Project(path, silent).note_speakers([("I'm tired", "Kim")])
+    speakers.save(speakers.path(data), who={"Kim": WOMAN})
     main_character.choose(data, WOMAN)
     p, model = Project(path, silent), Model(rejected=["I'm tired", "You look tired"])
     p.translate_texts(["I'm tired", "You look tired", "The night is long", "Options"], model, "en", "it")
@@ -527,11 +528,11 @@ def test_same_sentence(base):
     # made for a woman who listens, then for who says it only
     path, data = profile_of(base, "no longer")
     text = "I saw you, you look tired"
-    Project(path, silent).note_speakers([(text, "Eileen")])
+    Project(path, silent).note_speakers([(text, "Robin")])
     main_character.choose(data, WOMAN)
     Project(path, silent).translate_texts([text], Model(), "en", "it")
     before = Project(path, silent).memory[text]
-    speakers.save(speakers.path(data), who={"Eileen": speakers.MAIN})
+    speakers.save(speakers.path(data), who={"Robin": speakers.MAIN})
     main_character.choose(data, MAN)
     p = Project(path, silent)
     p.translate_texts([text], Model(), "en", "it")
@@ -548,8 +549,8 @@ def test_other_model(base):
     def ready(name):
         path, data = profile_of(base, name)
         Project(path, silent).translate_texts([TIRED], Model(), "en", "it")
-        Project(path, silent).note_speakers([(TIRED, "Anna")])
-        speakers.save(speakers.path(data), who={"Anna": WOMAN})
+        Project(path, silent).note_speakers([(TIRED, "Kim")])
+        speakers.save(speakers.path(data), who={"Kim": WOMAN})
         return path
     path = ready("words")
     p = Project(path, silent)
@@ -574,6 +575,140 @@ def test_other_model(base):
     check("redone for the choice: only the words", Project(path, silent).memory[TIRED] == "Io sono stanca")
 
 
+SAID_OF = {  # {sentence: who it says that Anna, Mark and Reese are; None if nobody can be sure}
+    WOMAN: ("Where is Anna? She should be here.", "I like Anna. She's funny.", "Anna hurt herself.",
+            "When I saw Anna, she was crying.", "Anna opened the door and she screamed.",
+            "Anna lives in her own world.", "This is my sister Anna.", "His wife Anna is ill.",
+            "Long live Queen Anna!", "Aunt Anna baked a cake.",
+            "Anna is a nice girl.", "Anna was the daughter of a smith.", "Tell Anna to behave herself."),
+    MAN: ("Where is Mark? He should be here.", "Her brother Mark is late.", "Mark cut himself.",
+          "If Mark comes, he will be angry.", "Uncle Mark is rich.", "Mark is the king of this land."),
+    None: ("Anna told him that he was wrong.", "Tell Mark she is here.", "Mary's husband said he knew Anna's.",
+           "Anna's brother said he was late.", "Anna thinks he is cute.", "Anna says that he lied.",
+           "I know what Anna said he did.", "Anna, he is here!", "Hey Anna, he is looking for you.",
+           "Thanks, Anna. He will be happy.", "Anna? He is not here.", "Anna! He is behind you!",
+           "Anna has his hair.", "Anna loves his smile.", "Anna saw him.", "Anna gave her the key.",
+           "My brother saw Anna. He was angry.", "The king called Anna and he laughed.", "Anna met Peter. He smiled.",
+           "Peter called Anna when he woke up.", "He said that Anna was there.", "Is Anna your brother?",
+           "If Anna were a boy, I would know.", "Anna is not a man.", "I wish Anna was a boy.",
+           "Anna is like a brother to me.", "Anna and Mark were late. He was tired.",
+           "The Anna sank. She was a good ship.",
+           "We sailed on the Anna until she sank.", "I told my brother Anna was ill.", "Mrs. Reese is here.",
+           "Anna asked Mark if he was ready.", "For Anna he would do anything.", "She and Anna saw his car.",
+           "Anna is my brother's friend.", "Anna is a man-eater.")}
+NAMES = {WOMAN: ("Mother", "Old Woman", "Queen Zara", "Anna", "Maid Madelyn", "Nurse Nora", "Captain Anna",
+                 "Anna's Mother", "Mrs. Oliver", "Miss Martin", "Mother of John", "Girl 2", "Woman A", "Anne-Marie",
+                 "Catwoman", "ANNA", "Elizabeth Thomas", "Anna (thinking)", "Mark's Sister"),
+         MAN: ("Father", "Old Man", "King Harold", "Mark", "Butler Ben", "Uncle Zed", "Mr. Brown", "Thomas",
+               "Man in Black", "Young Man", "Anna's Brother"),
+         None: ("Alex", "Sam", "Robin", "Andrea", "Jean", "Guard", "Doctor", "Professor Oliver", "Captain Martin",
+                "???", "Anna & Mark", "Anna and Mary", "Girls", "King's Guard", "Queen Anna's Servant", "Voice of Anna",
+                "Human", "Nurse", "Me", "[name]", "Everyone", "Witch Hunter", "Reese", "\\N[1]")}
+NAMES_IN = {"ja": {"母": WOMAN, "少女A": WOMAN, "お姉さん": WOMAN, "国王": MAN, "少年１": MAN, "姉妹": None, "兄妹": None,
+                   "ゆきちゃん": None, "兵士": None, "魔王": None},
+            "zh": {"女王": WOMAN, "哥哥": MAN, "士兵": None},
+            "ko": {"엄마": WOMAN, "소년": MAN, "인형": None},
+            "es": {"Madre": WOMAN, "Rey Felipe": MAN, "Mujer misteriosa": WOMAN, "Guardia de la reina": None},
+            "it": {"Vecchia signora": WOMAN, "Andrea": None, "Simone": None}}
+
+
+def test_people(base):
+    """The women and the men recognized from the game's texts."""
+    wrong = []
+    for expected, sentences in SAID_OF.items():
+        for sentence in sentences:
+            found = people.by_texts([sentence], {"": ["Anna", "Mark", "Reese"]})
+            kinds = {kind for said in found.values() for kind, _points, _sentence in said}
+            wrong += [] if kinds == {expected} - {None} else [(sentence, found)]
+    check("%d sentences: of whom they say something (wrong: %r)" % (
+        sum(map(len, SAID_OF.values())), wrong), not wrong)
+    wrong = [(name, people.by_name(name)) for kind, names in NAMES.items() for name in names
+             if people.by_name(name) != kind]
+    wrong += [(name, people.by_name(name, code)) for code, names in NAMES_IN.items() for name, kind in names.items()
+              if people.by_name(name, code) != kind]
+    check("the names that say it, and those that do not (wrong: %r)" % wrong, not wrong)
+
+    def of(texts, *names, origin="en"):
+        return people.recognize(texts, {"": list(names)}, origin)
+    she = ["Where is Reese? She is late.", "When Reese came, she smiled.", "My sister Reese is ill."]
+    check("without a telling name: at least two sentences that agree", of(she[:1], "Reese") == {} and of(
+        she, "Reese") == {"Reese": WOMAN} and of(she + ["Reese hurt himself."], "Reese") == {}
+        and of(she, "Reese", origin="de") == {})
+    check("the texts say the opposite of the name: nobody", of([x.replace("Reese", "Mark") for x in she], "Mark") == {}
+          and of(["If Anna comes, he will be angry."], "Anna") == {"Anna": WOMAN})
+    lines = {t: ["Reese"] for t in she}
+    check("what they say themselves does not count", people.recognize(she, lines, "en") == {})
+    coded = [r"Where is \C[2]\N[1]\C[0]? She is late.", "Where is {b}Reese{/b}?{w=.3} She went\nhome.", she[1]]
+    check("the codes of the engines are not words", people.recognize(coded, {"": ["Reese"]}, "en", {1: "Reese"}) == {
+        "Reese": WOMAN})
+    check("a name that is also a word of the game: nothing", of(she + ["a reese for you"], "Reese") == {})
+
+    # in a game
+    SENTENCES.update(SAID)
+    path, data = profile_of(base, "people")
+    said = [("I'm tired", "Mother"), ("I saw you, you look tired", "Tom"), ("I am ready", "Reese")]
+    texts, file = [t for t, _ in said], speakers.path(data)
+
+    def translate(free=True):
+        log, t = [], Translator()
+        t.free = free
+        p = Project(path, log.append)
+        p.note_speakers(said, texts=texts + she)
+        p.translate_texts(texts, t, "en", "it")
+        return dict(t.asked), Project(path, silent).memory, "\n".join(log)
+    Project(path, silent).translate_texts(texts, Translator(), "en", "it")
+    p = Project(path, silent)
+    p.memory["I am ready"] = "Eccomi, sono pronto"  # fixed by hand
+    p._save_memory()
+    asked = translate(free=False)[0]
+    check("already translated, and a service with charges: nothing is asked again, nor proposed (%r)" % asked,
+          not asked and Project(path, silent).character_texts() == [])
+    asked, memory, log = translate()
+    check("already translated: only the sentences of the women found are redone (%r)" % asked, asked == {
+        "I'm tired": (None, WOMAN)} and memory["I'm tired"] == "Sono stanca" and memory["I am ready"] ==
+        "Eccomi, sono pronto")
+    check("the log says who they are (%s)" % log, "women Mother, Reese; men Tom." in log)
+    check("the user's choices are kept apart (%r)" % speakers.read(file)[0], speakers.read(file)[0] == {}
+          and speakers.recognized(file) == {"Mother": WOMAN, "Tom": MAN, "Reese": WOMAN})
+    check("the time after: nothing to redo", not translate()[0])
+    speakers.save(file, who={"Mother": speakers.UNKNOWN, "Tom": WOMAN})
+    proposed = Project(path, silent).character_texts()
+    asked, memory, log = translate(free=False)
+    check("the user's choice wins, also 'not specified' (%r)" % asked, asked == {
+        "I saw you, you look tired": (None, WOMAN)} and memory["I'm tired"] == "Sono stanco"
+        and sorted(proposed) == ["I saw you, you look tired", "I'm tired"]
+        and speakers.read(file)[0] == {"Mother": speakers.UNKNOWN, "Tom": WOMAN} and "women Reese; men -." in log)
+    check("...and the time after: nothing to redo", not translate()[0])
+
+    # the main character was already chosen: a service with charges does not redo it for who was recognized later
+    path, data = profile_of(base, "people-main")
+    main_character.choose(data, WOMAN)
+    Project(path, silent).translate_texts(texts, Translator(), "en", "it")
+    file = speakers.path(data)
+    asked = translate(free=False)[0]
+    check("with the main character chosen before: a service with charges asks nothing (%r)" % asked,
+          not asked and Project(path, silent).character_texts() == [])
+    check("...the local translator does", "I'm tired" in translate()[0] and not translate()[0])
+
+
+def test_series(base):
+    """Sentences that differ only by a number, said by different people: each one with its own words."""
+    ages = ["I was born %d years ago" % n for n in (200, 30, 45, 60)]
+    for n, t in zip((200, 30, 45, 60), ages):
+        SENTENCES[t] = tuple("Sono nat%s %d anni fa" % (x, n) for x in "oao")
+    wrong = []
+    for i, who in enumerate((("Kim", "Lee", "Lee", "Kim"), ("Lee", "Kim", "Lee", "Lee"), ("Lee", "Kim", "Kim", "Kim"))):
+        path, data = profile_of(base, "series%d" % i)
+        speakers.save(speakers.path(data), who={"Kim": WOMAN})
+        for turn in range(2):
+            p, t = Project(path, silent), Translator()
+            p.note_speakers(list(zip(ages, who)))
+            p.translate_texts(ages, t, "en", "it")
+            wrong += [(name, p.memory[x]) for x, name in zip(ages, who) if ("nata" in p.memory[x]) != (name == "Kim")]
+            wrong += t.asked if turn else []
+    check("a numbered series said by different people (wrong: %r)" % wrong, not wrong)
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -588,6 +723,8 @@ def main(base):
     test_speakers(base)
     test_same_sentence(base)
     test_other_model(base)
+    test_people(base)
+    test_series(base)
     passed = sum(e for _, e in OUTCOMES)
     print("\nRESULT: %d/%d checks passed" % (passed, len(OUTCOMES)))
     return 0 if passed == len(OUTCOMES) else 1

@@ -937,11 +937,13 @@ def read_seen(folder):
     try:
         with open(os.path.join(folder, SEEN), encoding="utf-8") as f:
             texts = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(texts, list):
         return []
-    return [t for t in dict.fromkeys(texts[:MAX_SEEN]) if isinstance(t, str) and shown(t, sure=True)]
+    # (half of an emoji, in a text cut by the game, can't be written in any file)
+    return [t for t in dict.fromkeys(t for t in texts[:MAX_SEEN] if isinstance(t, str))
+            if not re.search("[\ud800-\udfff]", t) and shown(t, sure=True)]
 
 
 def new_seen(folder, entry):

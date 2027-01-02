@@ -25,7 +25,7 @@ import os
 import random
 import re
 
-from . import adapter_gamemaker, adapter_unity, same_names, shared_file, shared_translation, language, legacy
+from . import adapter_gamemaker, adapter_unity, same_names, series, shared_file, shared_translation, language, legacy
 from .backend import _unchanged, numbers_difference, same_numbers
 from .characters import adapt_without
 from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
@@ -491,6 +491,13 @@ def save(profile_path, changes, seen=None, test=False, log=print):
     back = {t: notes[t] for t, v in changes.items() if t in notes and notes[t].get("machine") is not False and
             notes[t]["value"] == v != p.memory.get(t)}
     changed = p.fix({t: v for t, v in changes.items() if t not in back})
+    # the other texts of a numbered series follow the fix ("Preset 1" and "Preset 2")
+    followers = series.different(p, p.profile["target_language"], set(changed)) if changed else {}
+    followers = {t: v for t, v in followers.items() if t not in changes}  # (not those put back now)
+    if followers:
+        cache = _game_cache(p.profile) if p.profile.get("engine") == "unity" and not test else {}
+        replaced.update(_now_in(p, followers, cache))
+        series.change(p, followers)
     if back:
         p.put_back(back)
         changed += list(back)
@@ -499,11 +506,14 @@ def save(profile_path, changes, seen=None, test=False, log=print):
     if p.profile.get("engine") == "unity" and not test:
         seen = seen or {}
         lines = {t: (seen.get(t), v) for t, v in changes.items() if seen.get(t) != v}
+        lines.update({t: (cache.get(t), v) for t, v in followers.items()} if followers else {})
         mark_to_write(p.profile, lines)
     if changed or lines:
         log("Fix translations: %d corrections saved%s" % (
             len(set(changed) | set(lines)), " (The XUnity cache lines are written when the game is closed)"
             if lines else ""))
+    if followers:
+        log("  Texts that differ only by a number: %d now use the same words as your correction" % len(followers))
     return changed, lines
 
 

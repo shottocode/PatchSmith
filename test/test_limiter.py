@@ -29,6 +29,11 @@ def silent(_):
     pass
 
 
+def word(n):
+    """A different word for every number: texts that differ only by a number are asked once (see test_same_names)."""
+    return "".join("bdfgklmnrs"[int(c)] + "a" for c in str(n))
+
+
 class Clock:
     def __init__(self, t=1_800_000_000.0):
         self.t = t
@@ -408,7 +413,7 @@ def main(base):
               and not opener.requests)
     lim, clock = fake_limiter(base, name="project2.json")
     opener = Opener(google_echo, clock)
-    texts = ["A sentence that is quite long, number %d, to fill the groups." % i for i in range(1690)]
+    texts = ["A sentence that is quite long, word %s, to fill the groups." % word(i) for i in range(1690)]
     lines = []
     p.log = lines.append
     p.translate_texts(texts, backend.GoogleFree(log=silent, opener=opener, limiter=lim), "en", "it")
@@ -428,7 +433,7 @@ def main(base):
             self.calls += 1
             return [r.replace("[[0]]", "[0]") + " it" for r in lines]  # damages the placeholders
     damager = Damager()
-    p.translate_texts(["Hello {name}, welcome %d" % i for i in range(20)], damager, "en", "it")
+    p.translate_texts(["Hello {name}, welcome %s" % word(i) for i in range(20)], damager, "en", "it")
     check("damaged placeholders: the fallbacks of the whole group in a single request (not one per text)",
               damager.calls <= 2)
 
@@ -498,16 +503,16 @@ def main(base):
         return mymemory(req)
     p.log = silent
     p.memory = {}
-    p.translate_texts(["frase %d" % i for i in range(8)],
+    p.translate_texts(["frase %s" % word(i) for i in range(8)],
                     backend.MyMemory(None, log=silent, opener=Opener(quota_after_3, clock), limiter=lim), "en", "it")
     check("MyMemory: quota used up halfway through a group -> the 3 sentences already translated stay saved",
-              sorted(p.memory) == ["frase 0", "frase 1", "frase 2"])
+              sorted(p.memory) == ["frase %s" % word(i) for i in range(3)])
     check("MyMemory: quota used up without email -> with the email you can continue at once",
               backend.MyMemory("me@example.com", log=silent, limiter=lim).pause() is None)
     lines = []
     p.log = lines.append
     lim, clock = fake_limiter(base, "mymemory", name="mm-estimate.json")
-    p.translate_texts(["frase lunga numero %d con parecchie parole dentro" % i for i in range(150)],
+    p.translate_texts(["frase lunga con %s e parecchie parole dentro" % word(i) for i in range(150)],
                     backend.MyMemory(None, log=silent, opener=Opener(mymemory, clock), limiter=lim), "en", "it")
     check("MyMemory: expected requests = one per line, warning if the daily quota is exceeded",
               any("Expected requests: about 150" in r for r in lines)

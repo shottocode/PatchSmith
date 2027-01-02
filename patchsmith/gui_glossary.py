@@ -49,6 +49,7 @@ class Window:
         self.who_file = speakers.path(profile, test)
         self.who_before, self.lines_of = speakers.read(self.who_file)
         self.who = dict(self.who_before)
+        self.recognized = speakers.recognized(self.who_file)
         self.is_closed = False
         top = self.top = tk.Toplevel(app.root, bg=self.c["background"])
         top.withdraw()
@@ -188,7 +189,8 @@ class Window:
         self._people_chosen()
 
     def _show_people(self):
-        """The characters, who speaks most first; those chosen before are there also if they no longer speak."""
+        """The characters, who speaks most first, with the user's choice or what the game's texts say of them; those
+        chosen before are there also if they no longer speak."""
         if not main_character.has_effect(self.profile.get("target_language")):
             return
         found = speakers.names(self.lines_of)
@@ -198,8 +200,9 @@ class Window:
         chosen = self.people.selection()
         self.people.delete(*self.people.get_children())
         for i, (name, count) in enumerate(found):
-            who = self.who.get(name)
-            self.people.insert("", "end", iid=str(i), values=(name, count, ui.translate(WHO[who]) if who else ""))
+            who = self.who.get(name) or self.recognized.get(name)
+            self.people.insert("", "end", iid=str(i), values=(
+                name, count, "" if who in (None, speakers.UNKNOWN) else ui.translate(WHO[who])))
         self.people.selection_set([iid for iid in chosen if iid in self._people])
         if found and len(self.tabs.tabs()) < 3:
             self.tabs.add(self.people_tab, text=ui.translate("Characters"))
@@ -213,8 +216,8 @@ class Window:
         """A button: who the chosen characters are."""
         for iid in self.people.selection():
             name = self._people[iid]
-            if kind:
-                self.who[name] = kind
+            if kind or name in self.recognized:
+                self.who[name] = kind or speakers.UNKNOWN
             else:
                 self.who.pop(name, None)
         self._show_people()
@@ -320,6 +323,7 @@ class Window:
         if self._read_who and self._read_who[0]:
             self.lines_of = self._read_who[0]
             self._read_who[0] = None
+            self.recognized = speakers.recognized(self.who_file)
             self._show_people()
         if self.found is None or not self._read_who:
             self._waiting = self.top.after(100, self._wait)
