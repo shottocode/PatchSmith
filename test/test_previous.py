@@ -114,15 +114,15 @@ def test_unity(base):
     check("... and a fix made by hand comes back whole, as a fix (%s)" % (g.now(text),),
           between == ("Urbe vecchia", False) and g.now(text)[:2] == ("Citt\u00e0 antica", True))
 
-    text = "New game"
-    g = Game(base, "pending", {text: "Nuova partita"}, {text: "Nuova partita"}, {text: "Nuova partita"})
-    g.retranslate({text: "Partita nuova"}, written=False)
+    text = "Old mill"
+    g = Game(base, "pending", {text: "Vecchio mulino"}, {text: "Vecchio mulino"}, {text: "Vecchio mulino"})
+    g.retranslate({text: "Mulino vecchio"}, written=False)
     offered = text in corrections.load(g.path).previous  # (the game still shows that one)
     g.retranslate({text: "Gioco nuovo"})
     g.put_back(text)
     check("Unity, re-translated again before the line was written: a machine translation comes back (%s)"
-          % (g.now(text),), not offered and g.now(text)[:2] == ("Partita nuova", False)
-          and g.entry(text).cache == "Partita nuova")
+          % (g.now(text),), not offered and g.now(text)[:2] == ("Mulino vecchio", False)
+          and g.entry(text).cache == "Mulino vecchio")
     text = "Load game"
     g = Game(base, "pending-fix", {text: "Carica gioco"}, {text: "Carica gioco"}, {text: "Carica gioco"})
     g.fix(text, "Riprendi partita", written=False)

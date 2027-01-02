@@ -8,7 +8,8 @@ Usage: python -I test/test_main_character.py <empty_temp_folder>
   only their machine translations are redone, once; those fixed by hand never; without a choice nothing changes;
 - the same for who speaks, in the games that write their name (speakers.py): who they are is chosen for each name;
 - the women and the men recognized from the game's texts (people.py), which the user's choices always beat;
-- these translations stay out of the memory shared by the games; the choice follows the game copied elsewhere.
+- these translations stay out of the memory shared by the games; the choice follows the game copied elsewhere;
+- the characters who say "tu" and not "vous" (familiar.py): which sentences are asked again, once, and which stay.
 No network, no Ollama, no real game.
 """
 import json
@@ -19,8 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_local import FakeServer  # noqa: E402
-from patchsmith import (auto as automatic, backend, corrections, glossary, interruption,  # noqa: E402
-                        main_character, people, project, shared_file, speakers)
+from patchsmith import (auto as automatic, backend, corrections, familiar, glossary, interruption,  # noqa: E402
+                        language, main_character, people, project, shared_file, speakers)
 from patchsmith.main_character import MAN, WOMAN, addressed, can_be_called, swap, swap_called  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
 from patchsmith.text import protect  # noqa: E402
@@ -54,7 +55,7 @@ SENTENCES = {
     "Welcome back!": ("Bentornato!", "Bentornata!", "Bentornato!"),
     "The king is tired": ("Il re è stanco", "La regina è stanca", "Il re è stanco"),
     "You have a key": ("Hai una chiave", "Hai una chiave", "Hai una chiave"),
-    "Options": ("Opzioni", "Opzioni", "Opzioni"),
+    "Shelves": ("Scaffali", "Scaffali", "Scaffali"),
 }
 SAID = {  # said by someone of the game
     "I'm tired": ("Sono stanco", "Sono stanca", "Sono stanco"),
@@ -98,7 +99,7 @@ def test_words():
                    "You're here"),
             "es": ("¿Estás cansado?", "Bienvenido"), "fr": ("Tu es prêt ?", "Je t'attendais"), "de": ("Bist du müde?",),
             "ru": ("Ты готов?",), "ja": ("お前は疲れている",), "zh-CN": ("你累了",), "ko": ("너는 피곤해 보여",)}
-    others = {"en": ("The king is tired", "I'll be back", "youth", "Your backpack is full", "Options"),
+    others = {"en": ("The king is tired", "I'll be back", "youth", "Your backpack is full", "Shelves"),
               "es": ("El rey duerme",), "fr": ("Le roi dort",), "de": ("Der König schläft",), "ru": ("Король спит",),
               "ja": ("王は疲れている",), "zh-CN": ("国王累了",), "ko": ("왕은 피곤하다",)}
     wrong = [t for c, texts in said.items() for t in texts if not addressed(t, c)] + \
@@ -352,13 +353,13 @@ def test_game(base):
     shared = {}
     if os.path.exists(project.shared_path("en", "it")):
         shared = shared_file.read_json(project.shared_path("en", "it"))
-    check("the memory of all the games keeps the normal one (%r)" % shared, shared.get("Options") == "Opzioni"
+    check("the memory of all the games keeps the normal one (%r)" % shared, shared.get("Shelves") == "Scaffali"
           and shared.get("Welcome back!") != "Bentornata!")
     other, other_data = profile_of(base, "other")
     main_character.choose(other_data, WOMAN)
     asked = Translator()
     check("and is not used for a text said to a woman", translate(asked, other).memory["Welcome back!"] ==
-          "Bentornata!" and ("Options", None) not in asked.asked)
+          "Bentornata!" and ("Shelves", None) not in asked.asked)
     copy, copied = profile_of(base, "copy")
     automatic._copy_translations(path, copy, silent)
     asked = Translator()
@@ -519,7 +520,7 @@ def test_same_sentence(base):
     speakers.save(speakers.path(data), who={"Kim": WOMAN})
     main_character.choose(data, WOMAN)
     p, model = Project(path, silent), Model(rejected=["I'm tired", "You look tired"])
-    p.translate_texts(["I'm tired", "You look tired", "The night is long", "Options"], model, "en", "it")
+    p.translate_texts(["I'm tired", "You look tired", "The night is long", "Shelves"], model, "en", "it")
     check("an answer that is rejected: asked again for the same person (%r)" % model.asked, [
         w for t, w in model.asked if t == "I'm tired"] == [(None, WOMAN)] * 2 and [
         w for t, w in model.asked if t == "You look tired"] == [WOMAN] * 2 and p.memory["You look tired"] ==
@@ -733,6 +734,208 @@ def test_stop(base):
         sum(ready), len(ready), ready.index(False)), 300 <= ready.index(False) and sum(ready) < 600)
 
 
+# {text: (who says it, the usual translation, the one asked with "you" = "tu")}
+FAMILIAR = {
+    "Did you see my brother today?": ("Kim", "Avez-vous vu mon frère ?", "Tu as vu mon frère ?"),
+    "Wait for me here, please!": ("Kim", "Attendez-moi ici !", "Attends-moi ici !"),
+    "You are late.\nWe ate without you.": ("Kim", "Tu es en retard.|Nous avons dîné sans vous.",
+                                           "?|Nous avons dîné sans toi."),
+    "You forgot {coins} coins on the table": ("Kim", "Vous avez oublié [[0]] pièces", "Tu as oublié des pièces"),
+    "Do you remember the old castle?": ("Kim", "Vous vous souvenez du château ?", "Vous souvenez-vous du château ?"),
+    "I like you, I really do like you": ("Kim", "Je t'aime bien", "?"),
+    "Are you two ready to go now?": ("Kim", "Êtes-vous prêts ?", "?"),
+    "Do you need anything else, sir?": ("Kim", "Avez-vous besoin d'autre chose ?", "?"),
+    "Have you read all of these books?": ("Kim", "Avez-vous lu tous ces livres ?", "?"),
+    "Good evening, my lady, come in": ("Butler", "Bonsoir, entrez", "?"),
+    "The dinner is ready, sir, as always": ("Butler", "Le dîner est prêt", "?"),
+    "Did you sleep well in this room?": ("Butler", "Avez-vous bien dormi ?", "?"),
+    "You can open this door with a key": (None, "Vous pouvez ouvrir cette porte", "?"),
+}
+MINE = "Have you read all of these books?"  # fixed by hand
+
+
+class Friend(FakeServer):
+    """The local translator's server: with "you" among the terms, the other translation."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.lines = {}
+        for text, (_, usual, friend) in FAMILIAR.items():
+            for line, *both in zip(text.split("\n"), usual.split("|"), friend.split("|")):
+                self.lines[protect(line)[0]] = both
+
+    def call(self, path, data=None, timeout=180):
+        self.again = "you translates to tu" in ((data or {}).get("prompt") or "")
+        self.translate = lambda text, _options: self.lines[text][self.again]
+        return super().call(path, data, timeout)
+
+
+def test_familiar(base):
+    """The characters who say "tu" and not "vous"."""
+    yes = [("fr", "Vous êtes là"), ("fr", "Attendez !"), ("fr", "C'est le vôtre"), ("ru", "Это ваша вина"),
+           ("ru", "Подождите!"), ("tr", "Siz kimsiniz?"), ("tr", "Eviniz güzel"), ("tr", "Görmediyseniz")]
+    no = [("fr", "Tu as assez mangé chez toi"), ("fr", "J'ai un rendez-vous"), ("fr", "Allez, viens !"),
+          ("ru", "Ты в кабинете, под защитой"), ("ru", "Ты был в защите"), ("tr", "Deniz yalnız sen"),
+          ("it", "Voi siete qui"), ("de", "Haben Sie Zeit?")]
+    wrong = [x for x in yes if not familiar.formal(x[1], x[0])] + [x for x in no if familiar.formal(x[1], x[0])]
+    check("what says 'vous' (wrong: %r)" % wrong, not wrong and not familiar.formal("Salut Gomez", "fr", "Hi, Gomez"))
+    french = ["Je te dis que tu es là", "Tu y es, mais on y va", "Nous avons dîné sans toi, tu as vu"]
+    check("a sentence with 'tu' is in French", not any(language.obvious_language(t, "fr") for t in french)
+          and language.obvious_language("No puedes ir por ese lugar, pero más tarde sí", "fr") == "es")
+    stay = ["You two are late", "All of you, run!", "Hello, everyone!", "{i}Ladies{/i}, this way", "Your Majesty?",
+            "How may I help you?", "I saw it, Captain.", "Thank you, sir", "Listen, Lord Ares, you are wrong"]
+    go = ["Everyone knows you", "You saw the captain?", "Lord Ares is mad at you", "You are all right", "Help yourself"]
+    wrong = [t for t in stay if not familiar._stays(t)] + [t for t in go if familiar._stays(t)]
+    check("who speaks to more than one, or politely (wrong: %r)" % wrong, not wrong)
+
+    def game(name, dest="fr"):
+        path, data = profile_of(base, name)
+        data["target_language"] = dest
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path, data
+
+    def translate(path, translator=None, old=False):
+        """(what was asked, the log, the translations) of an "Analyze and translate". old: as before 0.20.0."""
+        server, log, real = Friend(), [], familiar.settle
+        p = Project(path, log.append)
+        p.note_speakers([(t, who) for t, (who, _, _) in FAMILIAR.items() if who])
+        familiar.settle = (lambda *_: False) if old else real
+        try:
+            p.translate_texts(list(FAMILIAR), translator or backend.Local("1.8b", log=silent, server=server), "en",
+                              p.profile["target_language"])
+        finally:
+            familiar.settle = real
+        return [t for t, _ in server.requests], "\n".join(log), Project(path, silent).memory
+    path, _ = game("friends")
+    asked, log, memory = translate(path)
+    lines = sum(t.count("\n") + 1 for t in FAMILIAR)
+    again = asked[lines:]
+    check("only the sentences of who speaks, one request each (%r)" % again, again == [
+        "Did you see my brother today?", "Wait for me here, please!", "We ate without you.",
+        "You forgot [[0]] coins on the table", "Do you remember the old castle?", MINE])
+    now = {t: memory[t] for t in list(FAMILIAR)[:5]}
+    check("the new translation, if it says 'tu' and is good (%r)" % now, list(now.values()) == [
+        "Tu as vu mon frère ?", "Attends-moi ici !", "Tu es en retard.\nNous avons dîné sans toi.",
+        "Vous avez oublié {coins} pièces", "Vous vous souvenez du château ?"])
+    check("said in the log", '6 phrases of the characters say "vous" instead of "tu"' in log
+          and '3 phrases now say "tu"' in log)
+    asked, _, after = translate(path)
+    check("the time after: nothing is asked and nothing changes (%r)" % asked, not asked and after == memory)
+    shared = project.shared_path("en", "fr")
+    check("not for the other games", not os.path.exists(shared) or "tu" not in str(shared_file.read_json(shared)))
+
+    path, data = game("before")
+    first = translate(path, old=True)[2]
+    Project(path, silent).fix({MINE: "Avez-vous lu ces livres ?"})
+    p = Project(path, silent)
+    p._forget_fast(["Wait for me here, please!"])  # (made by another translator)
+    asked, _, memory = translate(path)
+    check("a game already translated: once, only the Fast model's sentences and never a correction (%r)" % asked,
+          asked == ["Did you see my brother today?", "We ate without you.", "You forgot [[0]] coins on the table",
+                    "Do you remember the old castle?"] and first[MINE] != memory[MINE] == "Avez-vous lu ces livres ?"
+          and not translate(path)[0] and memory == translate(path)[2])
+    text = "Did you see my brother today?"
+    Project(path, silent).put_back({text: {"value": first[text], "machine": True, "model": "1.8b"}})
+    asked, _, memory = translate(path)
+    check("put back by the user: it stays (%r)" % asked, not asked and memory[text] == first[text])
+
+    class Service(Translator):
+        name, free = "openai", False
+
+        def translate_lines(self, lines, origin, dest_lang, contexts=None):
+            self.asked += lines
+            return ["Vous êtes là, mon ami !"] * len(lines)
+    path, _ = game("service")
+    service = Service()
+    translate(path, service)
+    check("an AI service: nothing is asked again", "Are you two ready to go now?" in service.asked
+          and len(service.asked) == len(set(service.asked)))
+    path, data = game("glossary")
+    glossary.save(glossary.path(data), {"You": "Vous"}, {})
+    asked, log, _ = translate(path)
+    check("with 'you' in the user's glossary nothing is asked again", asked and "of the characters" not in log)
+
+    path, data = game("turkish", "tr")
+    p = Project(path, silent)
+    p.note_speakers([("I saw Anna, she is tired", "Kim"), ("I am late", "Anna")])
+    p._prepare_names()
+    check("Turkish: who speaks is known, nobody is a woman or a man", p._lines_of == {
+        "I saw Anna, she is tired": ["Kim"], "I am late": ["Anna"]} and not p._someone_known()
+        and not speakers.recognized(speakers.path(data)))
+
+    def answered(name, table):
+        """The requests of two "Analyze and translate" and the translations. table: {line: (usual, as a friend)}."""
+        path, server, found = game(name)[0], FakeServer(None), []
+
+        def call(path_, data_=None, timeout=180, real=server.call):
+            friend = "you translates to tu" in ((data_ or {}).get("prompt") or "")
+            server.translate = lambda text, _o: table[text][friend]
+            return real(path_, data_, timeout)
+        server.call = call
+        text = "\n".join(table) if name == "lines" else list(table)[-1]
+        for _ in range(2):
+            p = Project(path, silent)
+            p.note_speakers([(text, "Kim")])
+            server.requests.clear()
+            p.translate_texts([text] if name == "lines" else list(table), backend.Local(
+                "1.8b", log=silent, server=server), "en", "fr")
+            found.append(len(server.requests))
+        return found, Project(path, silent).memory[text]
+    found = answered("lines", {"You are late again.": ("Vous êtes en retard.", "Tu es en retard."),
+                               "You never listen.": ("Vous n'écoutez jamais.", "Vous n'écoutez jamais.")})
+    check("a message of two lines does not say 'tu' in one and 'vous' in the other (%r)" % (found,),
+          found == ([4, 0], "Vous êtes en retard.\nVous n'écoutez jamais."))
+    found = answered("asked", {"Dark Knight": ("Chevalier noir",) * 2, "Did you see the Dark Knight?": (
+        "Avez-vous vu le Cavalier sombre ?", "Tu as vu le Cavalier sombre ?")})
+    check("the names asked in vain before are not asked again the time after (%r)" % (found,),
+          found[0][1] == 0 and found[1] == "Tu as vu le Cavalier sombre ?")
+
+    # "Stop" in the middle: what was changed stays, the rest is asked the time after
+    lines = ["Did you see the %s%s here?" % (a, b) for a in ("old", "red", "big", "wet", "raw", "new", "odd", "shy",
+                                                             "sad", "hot") for b in (
+        "ring", "door", "lamp", "boat", "tree", "rope", "book", "coin", "fish", "wolf")]
+    path, server, friend = game("stopped")[0], FakeServer(None), []
+
+    def stopping(path_, data_=None, timeout=180, real=server.call):
+        again = "you translates to tu" in ((data_ or {}).get("prompt") or "")
+        friend.extend([1] * again)
+        if again and len(friend) == 50:
+            interruption.request_stop()
+        server.translate = lambda text, _o: ("Tu as vu le %s ?" if again else "Avez-vous vu le %s ?") % text.split()[4]
+        return real(path_, data_, timeout)
+    server.call, now = stopping, []
+    for _ in range(3):
+        p = Project(path, silent)
+        p.note_speakers([(t, "Kim") for t in lines])
+        server.requests.clear()
+        try:
+            p.translate_texts(lines, backend.Local("1.8b", log=silent, server=server), "en", "fr")
+        except interruption.Interrupted:
+            now.append("stopped")
+        interruption.reset()
+        memory = Project(path, silent).memory
+        now.append((len(server.requests), sum(memory.get(t, "").startswith("Tu ") for t in lines), len(memory)))
+    check("Stop in the middle: the rest the time after, then nothing (%r)" % now, now[0] == "stopped" and 0 < now[1][1]
+          < 100 and now[1][2] == 100 and now[2][0] <= 100 - now[1][1] + 4 and now[2][1:] == (100, 100)
+          and now[3] == (0, 100, 100))
+
+    answers = {(False, ""): "Êtes-vous fatigué ? Je suis fatigué", (True, ""): "Tu es fatigué ? Je suis fatigué",
+               (True, "woman"): "Tu es fatigué ? Je suis fatiguée", (True, "man"): "Tu es fatigué ? Je suis fatigué"}
+    server = FakeServer(None)
+
+    def call(path_, data_=None, timeout=180, real=server.call):
+        prompt = (data_ or {}).get("prompt") or ""
+        who = "woman" if "[a woman" in prompt else "man" if "[a man" in prompt else ""
+        server.translate = lambda _t, _o: answers["you translates to tu" in prompt, who]
+        return real(path_, data_, timeout)
+    server.call = call
+    done = backend.Local("1.8b", log=silent, server=server).translate_lines(
+        ["Are you tired? I'm tired"], "en", "fr", contexts=[{
+            "plain": "Êtes-vous fatigué ? Je suis fatiguée", "you": familiar.terms("fr"), "speaker": WOMAN}])
+    check("said by a woman: the words for her stay (%r)" % done, done == ["Tu es fatigué ? Je suis fatiguée"])
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -750,6 +953,7 @@ def main(base):
     test_people(base)
     test_series(base)
     test_stop(base)
+    test_familiar(base)
     passed = sum(e for _, e in OUTCOMES)
     print("\nRESULT: %d/%d checks passed" % (passed, len(OUTCOMES)))
     return 0 if passed == len(OUTCOMES) else 1

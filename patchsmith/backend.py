@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from . import glossary, interruption, legacy, main_character, progress, vulgar
+from . import familiar, glossary, interruption, legacy, main_character, progress, vulgar
 from .system import https_context
 from .text import DETAIL
 
@@ -1539,6 +1539,17 @@ class Local(Backend):
             pieces.append(self._clean(clean(raw), piece, dest_lang))
         return " ".join(pieces)
 
+    def _familiar(self, text, origin, dest_lang, context):
+        """The saved translation of a sentence ("plain"), asked again with the words for a friend ("you": see
+        familiar.py); the saved one if the answer is not good or does not use them."""
+        plain, own = context["plain"], context.get("glossary") or {}
+        friend = dict(context, glossary={**own, **context["you"]})
+        said = self._acceptable(text, plain, self._said_as(text, origin, dest_lang, friend), dest_lang, context)
+        if said == plain or familiar.formal(said, dest_lang, text):
+            return plain
+        both = self._for_persons(text, said, origin, dest_lang, friend)
+        return said if familiar.formal(both, dest_lang, text) else both
+
     @staticmethod
     def _acceptable(text, plain, said, dest_lang, context):
         """'said' if it is as good as the translation 'plain' for the checks, otherwise 'plain'."""
@@ -1567,6 +1578,8 @@ class Local(Backend):
         def one(i):
             interruption.check()
             context = contexts[i] if i < len(contexts) else None
+            if (context or {}).get("you"):
+                return self._familiar(lines[i], origin, dest_lang, context)
             translated = (context or {}).get("plain")  # the saved translation, if only the words for them can change
             if not translated or self.key not in TURN_HY or translation_problems(lines[i], translated, dest_lang) or \
                     glossary.missing(context.get("glossary"), translated):

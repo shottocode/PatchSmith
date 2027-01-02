@@ -310,7 +310,10 @@ _OTHER_WORDS = {
 _OTHER_WORDS = {k: set(v.split()) for k, v in _OTHER_WORDS.items()}
 # frequent words of a language that in the _WORDS lists appear only among those of other languages: in an Italian
 # text "se", "tu", "su", "no" do not mean that it is Spanish
-ALSO_IN = {"it": {"a", "o", "i", "no", "se", "su", "tu", "ne", "te", "mi", "ce", "sua", "do", "po", "ve", "qui"}}
+ALSO_IN = {"it": {"a", "o", "i", "no", "se", "su", "tu", "ne", "te", "mi", "ce", "sua", "do", "po", "ve", "qui"},
+           # ("Je te dis", "Tu es": 177 official sentences of 12,683 were taken for another language, now 8)
+           "fr": {"as", "es", "je", "ma", "mais", "non", "on", "te", "tu", "y"},
+           "tr": {"a", "an", "e", "en", "i", "in", "o", "on", "un"}}
 
 
 def obvious_language(text, wait):

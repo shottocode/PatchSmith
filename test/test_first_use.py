@@ -37,7 +37,8 @@ import test_unreal  # noqa: E402
 import test_web_live  # noqa: E402
 import test_xna  # noqa: E402
 from patchsmith import (adapter_unreal, auto as automatic, backend, chosen_folder, components,  # noqa: E402
-                        detection, gui, gui_install, interruption, ollama, outcome, progress, project, system)
+                        detection, gui, gui_install, interruption, menu_words, ollama, outcome, progress, project,
+                        system)
 
 OUTCOMES = []
 
@@ -897,6 +898,7 @@ def main(base):
     os.makedirs(base, exist_ok=True)
     RECOMMENDED = ollama.recommended_model
     paths.prepare(base)
+    menu_words._tables["it"] = {}  # (the texts here are words with a ready translation: see test_rpgmaker_terms)
     adapter_unreal.game_open = lambda c: False
     test_pace()
     test_choices(base)

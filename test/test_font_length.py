@@ -34,7 +34,7 @@ sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_unity, adapter_unity_loc, adapter_unreal, auto as automatic, backend,
                         characters as chars, components, checks,
-                        corrections, outcome, font_unity, project, scan,
+                        corrections, menu_words, outcome, font_unity, project, scan,
                         xunity_service)
 from patchsmith.project import Project  # noqa: E402
 import fake_unity as fake  # noqa: E402
@@ -741,6 +741,7 @@ def main(base):
         os.makedirs(os.environ[env_var], exist_ok=True)
     project.DATA_ROOT = os.path.join(base, "data_folder")
     os.environ["PATCHSMITH_DATA"] = project.DATA_ROOT
+    menu_words._tables["it"] = {}  # (the texts here are words with a ready translation: see test_rpgmaker_terms)
     for d in ("memory", "profiles"):
         os.makedirs(os.path.join(project.DATA_ROOT, d), exist_ok=True)
     automatic.PROFILES_FOLDER = None

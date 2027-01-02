@@ -10,9 +10,11 @@ Three kinds of file, recognized by their content:
                                            Second part...    <- another section of the same entry
                                            .                    (e.g. trainer: before/after the battle)
 
-  PAIRS (Minecraft: texts/en_US.lang; also .txt, .ini and .loc files, with [sections] and "quoted texts")
+  PAIRS (Minecraft: texts/en_US.lang; also .txt, .ini, .cfg and .loc files, with [sections] and "quoted texts")
     ## comment, also with one '#', ';' or '//'
     menu.play=Play the game    ## comment after a tab
+
+(.properties and .xml files have their own rules, with the same methods: see adapter_properties and adapter_xml.)
 
 Only the text is translated: ids, separators, comments, empty lines, section ends and line breaks (CRLF)
 stay identical byte for byte. Lines the format does not allow for (errors in the original files)
@@ -20,6 +22,7 @@ are left untouched. Each translation is checked on its own (is_valid): one that 
 the game reads the file stays in the original, without blocking the others. After writing, the file
 is read back and its structure compared.
 """
+import os
 import re
 
 from .text import _COLOR, _FILE, _PLACEHOLDER
@@ -33,6 +36,7 @@ _PAIR = re.compile(r"""^([\w$][^=\t"]{0,199}?[ \t]*=[ \t]*(?P<quote>")?)(.*?)"""
 _PAIR_COMMENT = re.compile(r"\s*(?:\#|;|//|\[[^\]=]*\]\s*$)|\s*$")
 # a name or a value for the game, not a text
 _CODE_VALUE = re.compile(r"^(?:[A-Za-z]+://\S+|(?!.*\\n[A-Z])\w+(?:(?:[._:\\]|::)\w+)+|\w+(?:/\w+){2,}|"
+                         r"(?:[\w.-]+/)+[\w-]+(?:\.[\w-]+)+|"  # (units/tank_1.mdl)
                          r"true|false|null)$", re.A)
 _CLOSERS = {".", "\uff0e"}  # '.' and the full-width period (also with spaces around it)
 # numeric prefix that games compare with the id they look for (e.g. Dokimon: every line is a candidate id)
@@ -62,6 +66,12 @@ def _split_end(line):
 
 def _is_text(s):
     return any(c.isalpha() for c in s)
+
+
+def for_the_game(text):
+    """True for a value that is a name, a file, a color or a number for the game, not a text."""
+    return bool(not _is_text(text) or _CODE_VALUE.match(text) or _FILE.match(text) or _COLOR.match(text)
+                or not _is_text(_PLACEHOLDER.sub("", text)))
 
 
 def _comment_or_empty(body):
@@ -112,6 +122,28 @@ def is_valid(pos, original, translated):
         if _number_prefix(t) != _number_prefix(o):
             return False  # a line starting with a different number could "steal" another entry
     return True
+
+
+def without_the_wrong(write, good_ones):
+    """(bytes, rejected positions): what 'write' makes of the translations, without those it refuses to write."""
+    try:
+        return write(good_ones), []
+    except LinesError:
+        pass
+    # rare case: look for the ones to blame, by halves (a file can have thousands of texts)
+    kept, rejected, groups = {}, [], [list(good_ones)]
+    while groups:
+        group = groups.pop()
+        try:
+            write({p: good_ones[p] for p in group})
+            kept.update((p, good_ones[p]) for p in group)
+        except LinesError:
+            half = len(group) // 2
+            if half:
+                groups += [group[half:], group[:half]]
+            else:
+                rejected += group
+    return write(kept), rejected
 
 
 class LinesFile:
@@ -174,25 +206,8 @@ class LinesFile:
         """(bytes, rejected positions): the translations that would change the structure stay in the original."""
         originals = dict(self.units)
         good_ones = {p: t for p, t in replacements.items() if is_valid(p, originals.get(p, ""), t)}
-        rejected = [p for p in replacements if p not in good_ones]
-        try:
-            return self._write(good_ones), rejected
-        except LinesError:
-            pass
-        # rare case: look for the ones to blame, by halves (a file can have thousands of texts)
-        kept, groups = {}, [list(good_ones)]
-        while groups:
-            group = groups.pop()
-            try:
-                self._write({p: good_ones[p] for p in group})
-                kept.update((p, good_ones[p]) for p in group)
-            except LinesError:
-                half = len(group) // 2
-                if half:
-                    groups += [group[half:], group[:half]]
-                else:
-                    rejected += group
-        return self._write(kept), rejected
+        data, wrong = without_the_wrong(self._write, good_ones)
+        return data, [p for p in replacements if p not in good_ones] + wrong
 
 
 def _analyze_lines(lines):
@@ -219,8 +234,7 @@ def _analyze_pairs(lines):
         comment = _PAIR_COMMENT.match(body)
         m = None if comment else _PAIR.match(body)
         text = m.group(3) if m else ""
-        if not _is_text(text) or _CODE_VALUE.match(text) or _FILE.match(text) or _COLOR.match(text) \
-                or not _is_text(_PLACEHOLDER.sub("", text)):
+        if for_the_game(text):
             shape.append(("static", line))
             if not m and not comment:
                 anomalies.append(i + 1)
@@ -260,8 +274,12 @@ def _analyze_blocks(lines):
 
 
 def read_file(path):
+    """The texts of a language file (or of its backup), read with the rules of its extension."""
+    from . import adapter_properties, adapter_xml  # (they use what is here)
+    extension = os.path.splitext(os.path.basename(path).split(".patchsmith-")[0])[1].lower()
+    reader = {".properties": adapter_properties.PropertiesFile, ".xml": adapter_xml.XMLFile}.get(extension, LinesFile)
     with open(path, "rb") as f:
-        return LinesFile(f.read())
+        return reader(f.read())
 
 
 def looks_like_localization(path, minimum=5):

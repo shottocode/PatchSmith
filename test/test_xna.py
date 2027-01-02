@@ -69,8 +69,9 @@ def font_xnb(chars):
     return b"XNBw\x05\x00" + struct.pack("<I", 10 + len(body)) + body
 
 
-TEXTS_EN = {"Menu_Start": "Start the adventure", "Menu_Quit": "Quit game", "Tip_1": "Press [Input:12] to jump\\nfast",
-            "Count": "{0} heroes", "Only_Number": "100", "Lang_En": "English"}
+TEXTS_EN = {"Menu_Start": "Start the adventure", "Menu_Quit": "Open the gate",
+            "Tip_1": "Press [Input:12] to jump\\nfast", "Count": "{0} heroes", "Only_Number": "100",
+            "Lang_En": "English"}
 
 
 def create_game(base, work):
@@ -120,9 +121,9 @@ def fingerprints(folder):
     return output
 
 
-TEXTS = {"pl": {"Start the adventure": "Wyrusz w drogę do łodzi", "Quit game": "Wyjdź ★",
+TEXTS = {"pl": {"Start the adventure": "Wyrusz w drogę do łodzi", "Open the gate": "Wyjdź ★",
                 "{0} heroes": "{0} bohaterów"},
-         "ru": {"Start the adventure": "Начать игру", "Quit game": "Выйти",
+         "ru": {"Start the adventure": "Начать игру", "Open the gate": "Выйти",
                 "{0} heroes": "{0} героев"}}
 
 
@@ -158,12 +159,12 @@ def letters(base):
         satellite = dotnet.Assembly(os.path.join(game, "pl", "Game.resources.dll"))
         written = dotnet.resources_strings(dotnet.read_resources(satellite.read_resource("Game.Texts.pl.resources")))
         check("letters: ł -> l; the symbol leaves the original (%s)" % written,
-              (written["Menu_Start"], written["Menu_Quit"]) == ("Wyrusz w droge do lodzi", "Quit game"))
+              (written["Menu_Start"], written["Menu_Quit"]) == ("Wyrusz w droge do lodzi", "Open the gate"))
         noted = json.load(open(project.problems_path(automatic._read_profile(path), False), encoding="utf-8"))
         check("letters: what stays is counted, said and in the list (%s, %s)" % (e, noted),
               e.code == "PARTIAL" and e.written and e.extra["discarded"] == e.remaining == 1
               and "One translation was not written" in text and "another translator" not in text
-              and noted["Quit game"]["where"] == "game" and noted["Quit game"]["do_not_use"] == "★")
+              and noted["Open the gate"]["where"] == "game" and noted["Open the gate"]["do_not_use"] == "★")
         automatic.restore(game, silent)
         check("letters: restored, folder as before", fingerprints(game) == before)
 
@@ -240,7 +241,7 @@ def main(base):
               adapter_xna.cultures_to_create(dict(fake, neutral_language="en-US", bases={"X": ["it"]}),
                                              "en", "it") == [])
 
-    memory = {"Start the adventure": "Inizia l'avventura è qui", "Quit game": "Esci dal gioco",
+    memory = {"Start the adventure": "Inizia l'avventura è qui", "Open the gate": "Esci dal gioco",
                "Press [Input:12] to jump\\nfast": "Premi [Input:12] per saltare\\nveloce", "{0} heroes": "{0} eroi"}
     n = adapter_xna.install(game, "en", "it", "test", memory, silent)
     from patchsmith import __version__

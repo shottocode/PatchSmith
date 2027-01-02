@@ -30,7 +30,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_unity, adapter_unity_assets, adapter_unity_loc,  # noqa: E402
-                        auto as automatic, checks, detection, interruption, official_language, project)
+                        auto as automatic, checks, detection, interruption, menu_words, official_language,
+                        project)
 from patchsmith import backend as backend_module, outcome as outcome_module, unityfs  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
@@ -853,6 +854,7 @@ def main(base, bundle=None):
     for d in ("memory", "profiles"):
         os.makedirs(os.path.join(project.PROJECT_FOLDER, d))
     automatic.PROFILES_FOLDER = os.path.join(project.PROJECT_FOLDER, "profiles")
+    menu_words._tables["it"] = {}  # (the texts here are words with a ready translation: see test_rpgmaker_terms)
     test_format(_folder(base, "format"))
     test_languages(_folder(base, "languages"))
     test_one_bundle(_folder(base, "one-bundle"))

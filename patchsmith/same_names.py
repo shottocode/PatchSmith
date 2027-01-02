@@ -21,7 +21,7 @@ Each question is asked once: what was asked, and what the user chose, is in <mem
 import collections
 import re
 
-from . import glossary, interruption, language, progress, series, shared_file
+from . import glossary, interruption, language, menu_words, progress, series, shared_file
 from .terms import _SENTENCE, _STOP_WORDS
 from .text import _TOKEN, protect
 
@@ -212,8 +212,12 @@ def fixed_names(project):
     any. The other names of the game are looked for too: "Light" is not in "the Sword of Light", nor "Wood" in "the
     Woods", if the game has them as texts."""
     origin, memory = project.profile.get("source_language"), project.memory
-    english = is_english(origin)
-    fixed = fixed_by_hand(memory, project._read_machine(), english) if handles(origin) else {}
+    english, dest = is_english(origin), project.profile["target_language"]
+    # (a word of the menus with an empty one was only chosen, not written by hand, if it is not the ready one: see
+    # Project.chosen_by_user)
+    machine = {t: v for t, v in project._read_machine().items()
+               if v or menu_words.translation(t, dest) in (None, memory.get(t))}
+    fixed = fixed_by_hand(memory, machine, english) if handles(origin) else {}
     if not fixed:
         return None
 
@@ -284,12 +288,15 @@ def chosen(project, text):
 def leave(project, texts, origin, chosen_=True):
     """The user chose these translations: they are not asked for again because of the names, unless the names change.
     chosen_: False for those that follow their series (see series.align): the series can still change them."""
+    from . import familiar  # (it uses this module)
     names = Saved(project.memory, is_english(origin)) if handles(origin) else Saved({})
     for t in texts:
         v = project.memory.get(t)
         if isinstance(v, str):
             different = _different(found(visible(t, project._protected), names, names.english), v,
                                    project.profile["target_language"])
+            if chosen_ and familiar.formal(v, project.profile["target_language"], t):
+                different.update(familiar.asked_in_vain(project.profile["target_language"]))
             if different or chosen_ and (t in names or " " not in t or series.split(t, project._protected)):
                 _note(project, t, different, heard=chosen_)
     _save_notes(project)

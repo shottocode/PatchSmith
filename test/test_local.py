@@ -291,13 +291,13 @@ def main(base):
     if os.path.exists(project.shared_path("en", "it")):  # short texts already seen in the earlier cases
         os.remove(project.shared_path("en", "it"))
     try:
-        p.translate_texts(["Start game", "Quit", "Hello {name}, welcome"], b, "en", "it")
+        p.translate_texts(["Old mill", "Jump", "Hello {name}, welcome"], b, "en", "it")
         stopped = False
     except interruption.Interrupted:
         stopped = True
     interruption.reset()
     check("Stop during the placeholder fallback: the other translations of the group are saved",
-              stopped and p.memory.get("Start game") == "IT Start game" and p.memory.get("Quit") == "IT Quit")
+              stopped and p.memory.get("Old mill") == "IT Old mill" and p.memory.get("Jump") == "IT Jump")
 
     # --- 3c. lines in parallel: same order of the lines; with Stop the lines already done stay
     b, server = local(lambda t, o: "IT " + t)
@@ -330,22 +330,22 @@ def main(base):
         return Project(path, silent)
     first = game_profile("game-one")
     b, server = local(lambda t, o: "IT " + t)
-    first.translate_texts(["options", "back", "a long sentence that only this game has"], b, "en", "it")
+    first.translate_texts(["shelves", "door", "a long sentence that only this game has"], b, "en", "it")
     second = game_profile("game-two")
     b, server = local(lambda t, o: "IT " + t)
-    second.translate_texts(["options", "back", "new game"], b, "en", "it")
+    second.translate_texts(["shelves", "door", "old mill"], b, "en", "it")
     check("shared memory: short texts already translated for another game are not retranslated (sentences are)",
-              [t for t, _ in server.requests] == ["new game"] and second.memory["options"] == "IT options")
-    first.memory["options"] = "opzioni"  # as with 'Fix translations'
+              [t for t, _ in server.requests] == ["old mill"] and second.memory["shelves"] == "IT shelves")
+    first.memory["shelves"] = "scaffali"  # as with 'Fix translations'
     first._save_memory()
     first = game_profile("game-one")
     b, server = local(lambda t, o: "IT " + t)
-    first.translate_texts(["options"], b, "en", "it")
+    first.translate_texts(["shelves"], b, "en", "it")
     third = game_profile("game-three")
     b, server = local(lambda t, o: "IT " + t)
-    third.translate_texts(["options"], b, "en", "it")
+    third.translate_texts(["shelves"], b, "en", "it")
     check("hand fix of a short text: it goes into the shared memory and the next games use it",
-              third.memory["options"] == "opzioni" and not server.requests)
+              third.memory["shelves"] == "scaffali" and not server.requests)
 
     # --- 4. understandable errors
     for name, error, word in (("missing model (404)", http_error(404, b'{"error":"model not found"}'),

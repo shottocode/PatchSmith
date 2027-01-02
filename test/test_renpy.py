@@ -965,7 +965,7 @@ def main(base):
         == "(it) It's late.\n(it) The last train leaves soon."))
     check("screens and engine menus; the text with %d keeps it; not the language's own name", (
         playing.show("Start") == "(it) Start" and playing.show("Items: %d") % 3 == "(it) Items: 3"
-        and playing.show("Read what you wrote") == "(it) Read what you wrote" and playing.show("Yes") == "(it) Yes"
+        and playing.show("Read what you wrote") == "(it) Read what you wrote" and playing.show("Yes") == "S\u00ec"
         and playing.show("Are you sure you want to quit?") == "(it) Do you really want to leave the train?"
         and playing.show("{#weekday}Monday") == "luned\u00ec" and playing.show("Italiano") == "Italiano"
         and playing.show(ABOUT) == it(ABOUT)))
@@ -975,7 +975,7 @@ def main(base):
         playing.preferences.language == "french" and playing.show("Yes") == "Yes"))
     check("PatchSmith's name is not among the languages a game can put in its menu", playing.languages == {"french"})
     playing.preferences.language = None
-    check("the game's original language shows the translation", playing.show("Yes") == "(it) Yes")
+    check("the game's original language shows the translation", playing.show("Yes") == "S\u00ec")
     playing = Playing(folder, say_menu_text_filter=lambda s: s.replace("...", "\u2026").replace("It's", "It\u2019s"))
     check("a game that changes the dialogues before showing them (curved quotes): found all the same",
           playing.show("It's late.", True) == "(it) It\u2019s late.")
@@ -1112,7 +1112,7 @@ def main(base):
                   '    e "Yes"\n    "Yes{nw}"\n    extend " or no"\n    "Yes{nw}"\n    extend " or no"\n')
     translate(folder)
     playing = Playing(folder)  # (it stops at a repeated pair)
-    check("a text repeated in dialogues, menus and screens is written once", playing.show("Yes") == "(it) Yes"
+    check("a text repeated in dialogues, menus and screens is written once", playing.show("Yes") == "S\u00ec"
           and playing.show("Yes{nw}{fast} or no", True) == "(it) Yes{nw}{fast} (it) or no")
 
     folder = game(os.path.join(base, "Branches"), "rpy", script=(

@@ -4,7 +4,7 @@ import os
 import re
 
 from . import (adapter_csv, adapter_gamemaker, adapter_gettext, adapter_ink, adapter_lines, adapter_webjson,
-               interruption, json_languages, language, web_names)
+               adapter_xml, interruption, json_languages, language, web_names)
 from .text import is_readable_text
 
 EXCLUDED_FOLDERS = {"node_modules", ".git", "__pycache__", ".svn", "swiftshader",
@@ -18,9 +18,13 @@ OTHER_FORMATS = {
     ".yaml": "YAML", ".yml": "YAML", ".txt": "text", ".rpy": "Ren'Py", ".locres": "Unreal locres",
     ".ks": "KiriKiri/Tyrano", ".csv.import": None, ".translation": "Godot", ".mo": "gettext",
 }
-# files with a key=text for each line (see adapter_lines): the first ones are made for the texts of a language, the
-# others can be anything else, and count only if the game has the same file in more languages
-PAIRS_FORMATS = (".lang", ".txt", ".ini", ".loc")
+# files with a text for each key (see adapter_lines): the first ones are made for the texts of a language, the others
+# can be anything else, and count only if the game has the same file in more languages
+PAIRS_FORMATS = (".lang", ".txt", ".ini", ".loc", ".properties", ".cfg", ".xml")
+# those with often a file for each dialogue or object: what is said of the JSON ones with few texts is true here too
+SHORT_FORMATS = (".properties", ".cfg", ".xml")
+# the messages of the Java that comes with a game (jre/lib/deploy/messages_it.properties)
+_JAVA = re.compile(r"(?:^|/)(?:lib/deploy|(?:jre|jdk)[\w.+-]*)/", re.I)
 CHARS_THRESHOLD = 500
 STRINGS_THRESHOLD = 10
 # a {key: text} file without the language in its name is a text table if at least this share of its values is text
@@ -119,38 +123,103 @@ def _csv_candidate(rel, f):
 
 def _pairs_candidates(folder, files):
     """(candidates, paths left out) of the key=text files with their language in the path (texts/en_US.lang).
-    files: {path: (family, language as the game writes it)}."""
-    candidates, left_out, languages = [], [], {}
-    for family, word in files.values():
-        languages.setdefault(family, set()).add(adapter_gettext.language_code(word))
-    for rel, (family, word) in files.items():
+    files: {path: (family, language)}, see _pairs_family."""
+    candidates, left_out, languages, keys, said = [], [], {}, {}, {}
+    files = _named_elsewhere(folder, files)
+    for family, code in files.values():
+        languages.setdefault(family, set()).add(code)
+    for rel, (family, code) in files.items():
         interruption.check()
-        path, texts = os.path.join(folder, *rel.split("/")), []
-        if rel.lower().endswith(PAIRS_FORMATS[0]) or len(languages[family]) > 1:
+        path, units, low, f = os.path.join(folder, *rel.split("/")), [], rel.lower(), None
+        if low.endswith(PAIRS_FORMATS[0]) or len(languages[family]) > 1 or \
+                low.endswith(".xml") and family and adapter_xml.LANGUAGES_FOLDER.search(family):
             try:
                 if os.path.getsize(path) <= MAX_JSON_SIZE:
                     f = adapter_gamemaker.read_original(path, adapter_lines.read_file)
-                    texts = [t for _, t in f.texts()] if f.mode == "pairs" else []
+                    units = f.texts() if f.mode == "pairs" else []
             except (OSError, adapter_lines.LinesError):
                 pass
-        if texts and not rel.lower().endswith(PAIRS_FORMATS[0]) and \
+        texts, places = [t for _, t in units], {p for p, _ in units}
+        if texts and not low.endswith(PAIRS_FORMATS[0]) and \
                 sum(map(is_readable_text, texts)) < TABLE_SHARE * len(texts):
             texts = []  # the settings of each language (its keys, its font), not its texts
+        if code is None and texts:  # (the original, if the files next to it have the same texts in other languages)
+            theirs = keys.get(family, set())
+            code = language.detect(texts)[0]
+            # (data/ui.xml, where data/en/ui.xml has the same texts in the same language, is something else)
+            there = "{L}/" in family and any(language.same_language(code, x) for x in languages[family] if x)
+            texts = texts if 2 * len(places & theirs) >= min(len(places), len(theirs)) > 0 and not there else []
+        c = {"path": rel, "format": "lines", "family": family, "stats": {}, "file_language": code,
+             "readable_strings": len(texts), "chars": sum(map(len, texts))}
         if texts:
-            candidates.append({"path": rel, "format": "lines", "family": family, "stats": {},
-                               "file_language": adapter_gettext.language_code(word),
-                               "readable_strings": len(texts), "chars": sum(map(len, texts))})
-        else:
+            keys.setdefault(family, set()).update(places)
+            candidates.append(c)
+            if low.endswith(SHORT_FORMATS) and "{L}/" in family:
+                said.setdefault(_language_folder(c), []).extend(texts[:200])
+        elif getattr(f, "references", 0):  # the game has this language, but its texts are elsewhere (in pictures)
+            candidates.append(dict(c, readable_strings=f.references, reference=True))
+        elif family or low.endswith(".xml"):
             left_out.append(rel)
+    # the folders that are really for the languages (not units/german/tank.xml, in English too): see _mark_groups
+    spoken = {folder for (folder, code), texts in said.items() if not language.same_language(code, "en")
+              and language.same_language(language.detect(texts)[0], code)}
+    for c in candidates:
+        c["together"] = _language_folder(c) in said and _language_folder(c)[0] in spoken and not c.get("reference")
     return candidates, left_out
 
 
+def _named_elsewhere(folder, files):
+    """The same files, where those without a language in their path have the one that their first tag says (XML), or
+    the family of their translations (messages.properties next to messages_fr.properties; the language stays None: the
+    texts tell it). These are the last ones."""
+    plain = {path: family for family, _ in files.values() if family for path in _without_language(family)}
+    named, others = {rel: where for rel, where in files.items() if where[0]}, {}
+    unknown = [rel for rel in files if rel not in named]
+    for rel in unknown:
+        others[rel] = plain.get(rel.lower()), None
+    for rel in [r for r in unknown if r.lower().endswith(".xml") and not adapter_gamemaker._TO_SKIP.search(r)][
+            :adapter_xml.MAX_ROOTS]:
+        interruption.check()
+        word = adapter_xml.root_language(os.path.join(folder, *rel.split("/")))
+        if word:
+            del others[rel]
+            named[rel] = rel[:rel.rfind("/") + 1] + "{L}.xml", adapter_xml.language_code(word)
+    return dict(named, **others)
+
+
+def _without_language(family):
+    """The paths, in lowercase, that the original next to its translations can have: ui.xml for ui_{L}.xml, {L}_ui.xml,
+    uiFrench.xml and {L}/ui.xml; default.xml for {L}.xml."""
+    folders, _, name = family.rpartition("/")
+    stem, extension = os.path.splitext(name)
+    stem = re.sub(r"[\s._-]*\{L\}$|\{L\}[\s._-]*", "", stem) or "default"
+    folders = [f for f in folders.split("/") if f != "{L}"] if folders else []
+    return ["/".join(folders + [stem + extension]).lower(), family.replace("{L}", "default").lower()]
+
+
 def _pairs_family(rel):
-    """(family, language as the game writes it) if the file may have the texts of a language, or None. Not the
-    settings, and not the files of the programs that come with a game (its launcher, its installer)."""
-    pattern = adapter_gettext._pattern(rel) if rel.lower().endswith(PAIRS_FORMATS) else None
-    return pattern if pattern and not adapter_gettext._of_a_library(pattern[0]) and \
-        not adapter_gamemaker._TO_SKIP.search(rel) else None
+    """(family, language) if the file may have the texts of a language, or None; (None, None) if only its path does not
+    tell (see _named_elsewhere). Not the settings, and not the files of the programs that come with a game (its
+    launcher, its installer)."""
+    low = rel.lower()
+    if not low.endswith(PAIRS_FORMATS) or _JAVA.search(rel):
+        return None
+    if low.endswith(".xml"):
+        found, language_code = adapter_xml.family(rel), adapter_xml.language_code
+    else:
+        found, language_code = adapter_gettext._pattern(rel), adapter_gettext.language_code
+    if adapter_gettext._of_a_library(found[0] if found else rel):
+        return None
+    where = rel  # (English/Settings.xml and settings_en.properties have the words of a menu: see _not_of_the_game)
+    if found and low.endswith(SHORT_FORMATS) and "{L}/" in found[0]:
+        where = found[0].split("{L}/")[0]
+    elif low.endswith(".properties"):
+        where = os.path.dirname(rel)
+    if adapter_gamemaker._TO_SKIP.search(where) and (found or not low.endswith((".properties", ".xml"))):
+        return None
+    if found:
+        return found[0], language_code(found[1])
+    return (None, None) if low.endswith((".properties", ".xml")) else None
 
 
 def language_of(c):
@@ -299,9 +368,9 @@ def _mark_groups(candidates):
     folders, groups = {}, {}
     for c in candidates:
         c.pop("group", None)
-        if c.get("format") or c.get("ink"):
+        if (c.get("format") or c.get("ink")) and not c.get("together"):
             continue
-        if c.get("localization") and _in_path(c):
+        if c.get("localization") and _in_path(c) or c.get("together"):
             groups.setdefault(_language_folder(c), []).append(c)
         elif not _ALONE.search(c["path"]):
             folders.setdefault((os.path.dirname(c["path"]), bool(c.get("fields"))), []).append(c)
@@ -407,7 +476,7 @@ def scan_folder(folder, log=print, engine_files=None, names=None):
     found, left_out = _pairs_candidates(folder, pairs)
     candidates += found
     for rel in left_out:
-        others.setdefault("text", []).append(rel)
+        others.setdefault("XML" if rel.lower().endswith(".xml") else "text", []).append(rel)
     _mark_localization(candidates)
     _mark_languages(candidates)
     if names is not None:
@@ -435,6 +504,8 @@ def above_threshold(c):
     _mark_groups) count together."""
     if c.get("format") == "csv" or c.get("ink"):
         return True
+    if c.get("reference"):
+        return False
     strings, chars = c.get("group") or (c["readable_strings"], c["chars"])
     if c.get("fields"):
         return strings >= adapter_csv.MIN_TEXTS
@@ -454,6 +525,7 @@ def create_profile(name, folder, candidates, origin, dest_lang, backend, web_roo
     log: to write which files with few texts are left out.
     """
     file, excluded = [], []
+    candidates = [c for c in candidates if not c.get("reference")]
     if any(c.get("fields") and not c.get("language") for c in candidates):  # (from the command line)
         candidates = choose_language(candidates, origin, dest_lang, log)[0]
     for index in web_roots:

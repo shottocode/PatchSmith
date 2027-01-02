@@ -2063,6 +2063,35 @@ def _is_translation(folder, rel, originals, keep_lang):
     return False
 
 
+def _says_nothing(folder, c, candidates, keep_lang, dest_lang):
+    """True for a file named after a language that does not mean that the game has it: its texts are in the original
+    language (nations/italian.xml), or too few in a game with other texts (credits/it.xml)."""
+    if not c["path"].lower().endswith(scan.SHORT_FORMATS) or c.get("reference"):
+        return False
+    if not scan.above_threshold(c) and any(
+            scan.above_threshold(x) for x in candidates if x.get("family") != c["family"]):
+        return True
+    readable = [v for v in _texts_by_place(folder, c["path"]).values() if is_readable_text(v)][:3000]
+    return not language.same_language(dest_lang, keep_lang) and \
+        language.detect(readable) == (keep_lang, "common words (high reliability)")
+
+
+def _a_small_part(families, target_files):
+    """True if the game has the target language only in files such as help/it.xml, while its other language files, with
+    many more texts, do not have it. families: {family: [(candidate, language)]}."""
+    here = elsewhere = 0
+    for items in families.values():
+        theirs = [c for c, _ in items if c["path"] in target_files]
+        if any(not c["path"].lower().endswith(scan.SHORT_FORMATS) or c.get("reference") for c in theirs):
+            return False
+        if theirs:
+            here += max(c["readable_strings"] for c in theirs)
+        else:
+            elsewhere += max((c["readable_strings"] for c, _ in items
+                              if c.get("localization") or c.get("format") == "lines"), default=0)
+    return 0 < here < scan.VISIBLE_SHARE * elsewhere
+
+
 def _original_language_only(candidates, folder, origin, dest_lang, log):
     """Among identical files in several languages (same family: local/{L}.json, lang/{L}/ui.json) keeps only those of
     the original language: the others are the game's official translations and must not be translated.
@@ -2084,8 +2113,9 @@ def _original_language_only(candidates, folder, origin, dest_lang, log):
         languages = {code.split("-")[0] for _, code in items}
         if len(languages) < 2:
             continue
-        theirs = [c for c, code in items if dest_lang and language.same_language(code, dest_lang)]
         keep_lang = "en" if base == "auto" else base
+        theirs = [c for c, code in items if dest_lang and language.same_language(code, dest_lang)
+                  and not _says_nothing(folder, c, candidates, keep_lang, dest_lang)]
         kept_items = [c for c, code in items if code.split("-")[0] == keep_lang]
         # (the files of a folder for each language count together: locales/{L}/menu.json, locales/{L}/story.json)
         group = in_target.setdefault(fam.split("{L}")[0], ([], [], []))
@@ -2111,6 +2141,8 @@ def _original_language_only(candidates, folder, origin, dest_lang, log):
                 "translations" % (fam, language.label(keep_lang), len(dropped)))
     target_files = [path for paths, theirs, original in in_target.values()  # (not a translation just begun)
                     if sum(theirs) >= json_languages.FULL * sum(original) for path in paths]
+    if _a_small_part(families, set(target_files)):
+        target_files = []
     return [c for c in candidates if c["path"] not in remove], remove, target_files
 
 
@@ -2974,6 +3006,8 @@ def web_live_full(profile_path, log=print, network=True, backend="google", outco
         profile["backend"] = backend  # used by the translator started by the game
         scan.save_json(profile_path, profile)
     project = Project(profile_path, log, test=backend == "fake")
+    if network and backend:
+        project.renew_ready_words(src_lang)
     outside = project.to_adapt() if network and backend else []
     active = profile.get("live") != "none"
     if outside or (network and backend == "local"):
@@ -3825,7 +3859,8 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
         texts += [t for t in cache if t not in present]
         present.update(cache)
         # the sentences translated while playing, when the user's glossary says otherwise now
-        texts += [t for t in project.to_adapt() if t not in present]
+        texts += [t for t in dict.fromkeys([*project.renew_ready_words(src_lang), *project.to_adapt()])
+                  if t not in present]
         if texts:
             try:
                 failed = project.translate_texts(texts, translator, src_lang, a, redo={

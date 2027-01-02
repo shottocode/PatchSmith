@@ -27,9 +27,9 @@ import unicodedata
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_renpy, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
-               glossary, interruption, language, legacy, main_character, names as game_names, people, progress,
-               plurals, rpgmaker_terms, same_names, series, single_words, speakers, trial, typed_words, vulgar,
-               web_texts)
+               familiar, glossary, interruption, language, legacy, main_character, menu_words, names as game_names,
+               people, progress, plurals, rpgmaker_terms, same_names, series, single_words, speakers, trial,
+               typed_words, vulgar, web_texts)
 from .characters import (ASCII, Filter, adapt_chars, adapt_without, lacks_letters, newly_replaced, typical_letters,
                          undrawable, without_substitutes)
 from .ai_service import Declined
@@ -1092,6 +1092,8 @@ class Project:
             file = speakers.path(self.profile, self.test)
             self._characters, self._lines_of = speakers.in_use(file)
             self._chosen = {n: kind for n, kind in speakers.read(file)[0].items() if n in self._characters}
+        elif familiar.handles(self.profile.get("target_language")):
+            self._lines_of = speakers.read(speakers.path(self.profile, self.test))[1]
 
     def _protected(self, text=None):
         """The game's codes and names to protect in the texts to translate (text.protect). text: the one (or its line)
@@ -1168,13 +1170,14 @@ class Project:
         """Saves who says each sentence of the game, if the words change with it in this language, and who of them is a
         woman or a man, if the game says it. said: the (text, name) of the readers (see speakers.py); texts: all those
         of the game."""
-        if not main_character.has_effect(self.profile.get("target_language")):
+        effect = main_character.has_effect(self.profile.get("target_language"))
+        if not effect and not familiar.handles(self.profile.get("target_language")):
             return
         lines = self._lines_of = speakers.collect(said, actors)
         if trial.running():  # (nothing is written)
             return
         texts, file = list(texts) or list(lines), speakers.path(self.profile, self.test)
-        found = people.recognize(texts, lines, self.origin or self.source_language(texts), actors)
+        found = people.recognize(texts, lines, self.origin or self.source_language(texts), actors) if effect else {}
         try:
             speakers.save(file, lines=lines, found=found)
         except OSError as e:
@@ -1626,6 +1629,10 @@ class Project:
         if changed and not self.test:
             machine = self._read_machine()
             annotated = {t: before[t] if isinstance(before[t], str) else "" for t in changed if t not in machine}
+            # a word of the menus with an empty one would be only chosen (see chosen_by_user): this is a fix by hand
+            ready = {t: menu_words.translation(t, self.profile["target_language"]) for t in changed
+                     if not annotated.get(t, machine.get(t))}
+            annotated.update({t: v for t, v in ready.items() if v and v != self.memory[t]})
             if annotated:
                 machine.update(annotated)
                 try:
@@ -1921,10 +1928,17 @@ class Project:
             self._min_round = {}
 
     def _ready_words(self, texts, orig, dest, contexts=None):
-        """{text: translation} of the words that alone say too little to a translator and have a ready translation: "On"
-        and "Off", the language menu, the words that RPG Maker puts in every game. Of these last ones, with contexts,
-        only those that the game has among the words of RPG Maker."""
-        words = language.switches(texts, orig, dest)
+        """{text: translation} of the words that alone say too little to a translator and have a ready translation: the
+        words of every menu, "On" and "Off", the language menu, the words that RPG Maker puts in every game. Of these
+        last ones, with contexts, only those that the game has among the words of RPG Maker."""
+        words = menu_words.ready(texts, orig, dest, {*texts, *self.memory})
+        people = {n for names in self._lines_of.values() for n in names} if words else ()
+        for t, v in list(words.items()):  # not the name of something or someone (a dog called "Skip")
+            context = (contexts or {}).get(t) or {}
+            if context.get("own") or (context.get("key") or "").split(".")[-1] == "name" or t.strip() in people or \
+                    lost_names(t, v, protected_pattern(self._protected(t))):
+                del words[t]
+        words.update(language.switches(texts, orig, dest))
         engine = self.profile.get("engine")
         if engine in ("rpgmaker", "tyrano"):  # (elsewhere the translation may be a new language of the game's menu,
             words.update(language.in_menu(texts, orig, dest))  # next to the original one)
@@ -1950,13 +1964,16 @@ class Project:
         words = {t: v for t, v in words.items() if t in wanted}
         received = shared_translation.offered(self, words)
         for t, v in list(words.items()):
-            origin = self._shared_origin.get(t) if shared and t in shared else None
+            origin, context = self._shared_origin.get(t) if shared and t in shared else None, contexts.get(t) or {}
+            menu = not context.get("standard") and menu_words.translation(t, dest) == v
             if t in terms or t in received or self._glossary and (
                     self._glossary.broken(t, v)[0] or any(n in t and n not in v for n in self._glossary.kept)):
                 del words[t]
-            elif origin and origin.get("by_hand") and (contexts.get(t) or {}).get("standard") and \
+            elif origin and origin.get("by_hand") and (menu or context.get("standard")) and \
                     valid_shared_entry(t, shared[t], dest, origin, pattern):
                 words[t] = shared[t]
+            elif menu and _weight(v) > label_space(t, (context.get("references") or {}).values(), context.get("space")):
+                del words[t]  # (the translator can be asked for a shorter one)
         changed = {t: v for t, v in {**words, **terms}.items()
                    if self.memory.get(t) != v and (t not in self.memory or self.is_machine(t))}
         if changed:
@@ -1969,6 +1986,14 @@ class Project:
             if [t for t in changed if self._problems.pop(t, None) is not None]:
                 self._save_problems()
         return {t for t, v in words.items() if self.memory.get(t) == v}, set(changed)
+
+    def renew_ready_words(self, orig):
+        """As use_ready_words, for all the translation memory: the games whose texts are also found while playing have
+        there some that are not in their files. Returns the texts whose translation changed."""
+        self._prepare_names()
+        dest = self.profile["target_language"]
+        shared = self._shared_memory(orig, dest) if not self.test and orig != language.AUTO else None
+        return self.use_ready_words(list(self.memory), orig, dest, shared=shared)[1]
 
     def chosen_by_user(self, texts, orig, contexts=None):
         """The user chose the translations that these texts have now: where there is a ready one (_ready_words) they
@@ -2063,7 +2088,8 @@ class Project:
         # files also written by the other open programs (e.g. the translator started by a game): see shared_file
         self._shared_file = shared_file.MergingFile(shared_path(orig, dest), shared)
         self._source_file = shared_file.MergingFile(shared_origin_path(orig, dest), self._shared_origin)
-        changed, ready = 0, self._ready_words(list(self.memory), orig, dest)
+        # (only if it is needed: while playing this is done at every sentence)
+        changed, ready = 0, self._ready_words(list(self.memory), orig, dest) if "" in self._machine.values() else {}
         for t, v in self.memory.items():
             if not (isinstance(v, str) and v and _is_short(t)):
                 continue
@@ -2442,10 +2468,12 @@ class Project:
 
     def _same_everywhere(self, backend, orig, dest, contexts=None):
         """The names of the game said in the same way in all the texts (see same_names.settle); then the words alone
-        said as the sentences do, which by now do not change any more (see single_words.settle)."""
+        said as the sentences do, which by now do not change any more (see single_words.settle); at the end
+        the characters who say "tu" and not "vous" (see familiar.settle)."""
         try:
             asked = same_names.settle(self, backend, orig, dest, contexts)
-            return single_words.settle(self, backend, orig, dest, contexts) or asked
+            asked = single_words.settle(self, backend, orig, dest, contexts) or asked
+            return familiar.settle(self, backend, orig, dest) or asked
         except Exception as e:  # noqa: BLE001 - it is an extra: the translations just made stay valid
             self.log("  ! names of the game not checked (%s: %s)" % (type(e).__name__, e))
             return True

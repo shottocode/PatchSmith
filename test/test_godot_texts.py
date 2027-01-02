@@ -313,7 +313,7 @@ def check_flow(base):
     data = read_json(folder, adapter_godot.DICTIONARY)
     check("Analyze and translate: script and translations next to the executable (%s, %d texts)" % (
         e.code, e.translated_items), completed and e.code == "OK" and "as usual" in e.reason
-        and data["languages"] == ["en", "it"] and data["exact"].get("Start game") == "[it] Start game"
+        and data["languages"] == ["en", "it"] and data["exact"].get("Start game") == "Inizia partita"
         and data["exact"].get("Golden Spoon") and "Text of an add-on" not in data["exact"]
         and any(r[1] == "[it] Pay {0} to dig at {1}?" for r in data["templates"]))
     check("On and Off of an option: a fixed translation, not the one of the lone word",

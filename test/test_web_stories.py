@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from patchsmith import adapter_ink, adapter_webjson, adapter_webui, auto as automatic  # noqa: E402
+from patchsmith import adapter_ink, adapter_webjson, adapter_webui, auto as automatic, menu_words  # noqa: E402
 from patchsmith import cli, project, web_names  # noqa: E402
 from test_web_archive import ELECTRON, asar, asar_files, fingerprints, read, restored, translate, write  # noqa: E402
 import test_web_archive as packed  # noqa: E402
@@ -118,9 +118,9 @@ def test_names(base):
           names[2:4] == ["[it] Oil Lamp", "[it] Magic Rope"])
     check("names: a value that is the id of another object: original", new["items"][5]["needs"] == "Green Gem" and
           new["items"][5]["name"] == "[it] Golden Door")
-    check("names: a key that is the sentence itself is not a name", new["labels"]["Start Game"] == "[it] Start Game")
+    check("names: a key that is the sentence itself is not a name", new["labels"]["Start Game"] == "Inizia partita")
     check("names: the language file is translated as before", all(
-        v == "[it] " + k for k, v in loaded(game, "lang", "en.json").items()))
+        v in ("[it] " + k, menu_words.translation(k, "it")) for k, v in loaded(game, "lang", "en.json").items()))
     check("names: how many they are is in the log", re.search(r"\b10 names that the game also uses", log))
     first = read(game, "data", "world.json")
     translate(game)
@@ -412,7 +412,7 @@ def test_construct(base):
         r = subprocess.run(["node", "-e", SIMULATED, os.path.join(game, adapter_webui.SCRIPT_NAME)],
                            capture_output=True, text=True, timeout=60)
         check("Construct: it runs in the page, where its texts are translated",
-              json.loads(r.stdout) == ["undefined", ["[it] Press any key"]])
+              json.loads(r.stdout) == ["undefined", ["Premi un tasto qualsiasi"]])
     check("Construct: only its games run in the page", b"if (true)" in read(game, adapter_webui.SCRIPT_NAME) and
           "if (true)" not in adapter_webui.generate_script({"a": "b"}))
     check("Construct: Restore originals", restored(game, before))

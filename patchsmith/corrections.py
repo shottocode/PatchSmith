@@ -25,7 +25,8 @@ import os
 import random
 import re
 
-from . import adapter_gamemaker, adapter_unity, same_names, series, shared_file, shared_translation, language, legacy
+from . import (adapter_gamemaker, adapter_unity, menu_words, same_names, series, shared_file, shared_translation,
+               language, legacy)
 from .backend import _unchanged, numbers_difference, same_numbers
 from .characters import adapt_without, written_forms
 from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
@@ -460,8 +461,9 @@ def _now_in(p, texts, shown):
                 if ours is None:
                     ours = our_values(p.profile, p.memory, machine)[0]
                 by_machine = None if saved is None or v in ours.get(t, ()) else False
-            else:
-                by_machine = machine[t] == v if t in machine else None
+            else:  # (a word of the menus with an empty one is the translator's too: see Project.chosen_by_user)
+                by_machine = machine[t] == v or machine[t] == "" and menu_words.translation(
+                    t, p.profile["target_language"]) not in (None, v) if t in machine else None
             notes[t] = {"value": v, "machine": by_machine, "model": fast.get(t)}
     return notes
 

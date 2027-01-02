@@ -822,7 +822,7 @@ def check_flow(base):
     with open(os.path.join(folder, adapter_godot.SCRIPT), encoding="utf-8") as f:
         script = f.read()
     check("Godot 3 without tables, Analyze and translate (%s, %d texts)" % (e.code, e.translated_items),
-          completed and e.code == "OK" and data["exact"]["Start game"] == "[it] Start game" and data["fonts"]
+          completed and e.code == "OK" and data["exact"]["Start game"] == "Inizia partita" and data["fonts"]
           and script == godot3.script_texts() and "@" not in script)
     check("check after playing: nothing to say if nothing happened", problems(path) == [])
     with open(os.path.join(folder, adapter_godot.SEEN), "w", encoding="utf-8") as f:
@@ -853,7 +853,7 @@ def check_flow(base):
     e, data = outcome["outcome"], read_json(folder, adapter_godot.DICTIONARY)
     check("Godot 3 with tables, Analyze and translate (%s: %s)" % (e.code, e.reason),
           completed and e.code == "OK" and "keep the English (en) language" in e.reason and data["additions"] == ["it"]
-          and len(data["tables"]) == 1 and data["texts"] == {"Play the game": "[it] Play the game", "Quit": "[it] Quit"}
+          and len(data["tables"]) == 1 and data["texts"] == {"Play the game": "[it] Play the game", "Quit": "Esci"}
           and problems(path) == [])
     os.remove(os.path.join(folder, adapter_godot.OVERRIDE))
     automatic.reapply(folder, lines.append, test=True, outcome={})

@@ -16,15 +16,20 @@ _VALUE = re.compile(r"%\d")
 _tables = {}  # {language: {text: translation}}
 
 
+def read(path, dest):
+    """{text: translation} of a table for a language; empty if the table does not have it."""
+    with open(path, encoding="utf-8") as f:
+        rows = [line.split("\t") for line in f.read().splitlines()]
+    names = rows[0]
+    columns = [names.index(name) for name in (dest, dest.split("-")[0]) if name in names[1:]]
+    cells = {row[0]: [row[i] for i in columns if i < len(row) and row[i]] for row in rows[1:]}
+    return {text: found[0] for text, found in cells.items() if found}
+
+
 def table(dest):
     """{text: translation} for a language; empty if it is not among those of the table."""
     if dest not in _tables:
-        with open(TABLE, encoding="utf-8") as f:
-            rows = [line.split("\t") for line in f.read().splitlines()]
-        names = rows[0]
-        columns = [names.index(name) for name in (dest, dest.split("-")[0]) if name in names[1:]]
-        cells = {row[0]: [row[i] for i in columns if i < len(row) and row[i]] for row in rows[1:]}
-        _tables[dest] = {text: found[0] for text, found in cells.items() if found}
+        _tables[dest] = read(TABLE, dest)
     return _tables[dest]
 
 

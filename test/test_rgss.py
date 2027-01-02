@@ -277,7 +277,7 @@ def test_version(base, version):
           and (version != "XP" or max(map(len, rows)) <= 4)
           and all(ruler.text(x)[0] <= settings["window"]["message"] for r in rows for x in r))
     more = [c for r in rows[1:] for c in message(version, *r)]
-    ready = files(version, rows[0], ["[it] Hello there!"], ["[it] Yes", "[it] Ask about the storm"], more,
+    ready = files(version, rows[0], ["[it] Hello there!"], ["Si'", "[it] Ask about the storm"], more,
                   items(True), system(version, True), "[it] Harbor Town")
     ready["Data/Scripts"] = ruby.load(read(folder, "Data/Scripts" + extension))[0]
     different = [n for n in ("Items", "System", "Map001", "Actors") if read(folder, "Data/" + n + extension)

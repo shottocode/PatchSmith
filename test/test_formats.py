@@ -16,6 +16,8 @@ Fake games and files built here, modeled on real ones seen read-only (no texts f
 - skipped files written to the log;
 - files with a key=text for each line and the language in their path (Minecraft: texts/en_US.lang): read, translated and
   rewritten identical except the texts; the game's own translation recognized; settings and launchers left alone;
+- the same in Java's .properties files, in .cfg and .xml ones: every way to write a text, and the whole road (a second
+  time, another language, an update of the game, restore);
 - one JSON file with all the languages: only the original language is translated, the game's own translation is
   recognized, and a file translated in every language by an older version goes back to the right state;
 - many small JSON files (a file for each room, for each part of the menus), with the names that the game looks up, and
@@ -36,9 +38,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from patchsmith import (adapter_csv, adapter_gamemaker, adapter_lines, adapter_unreal, adapter_webjson,
-                        adapter_webui, adapter_xna, auto as automatic, backend, interruption, official_language,
-                        project, scan, steam, web_languages)
+from patchsmith import (adapter_csv, adapter_gamemaker, adapter_lines, adapter_properties, adapter_unreal,
+                        adapter_webjson, adapter_webui, adapter_xml, adapter_xna, auto as automatic, backend,
+                        interruption, official_language, project, scan, steam, web_languages)
 from patchsmith.characters import ASCII  # noqa: E402
 import test_gamemaker  # noqa: E402  (data.win builder)
 import test_unreal as fake_unreal  # noqa: E402  (pak and .locres builder)
@@ -974,6 +976,345 @@ def test_pairs(base):
           profile is None and outcome["outcome"].code == "OFFICIAL" and fingerprints(official) == before)
 
 
+# --- 9b. .properties, .cfg and .xml files ---------------------------------------------------------------
+
+WORDS = ("castle", "village", "river", "bridge", "mill", "harbor", "tower")
+MOTS = ("ch\u00e2teau", "village", "fleuve", "pont", "moulin", "port", "donjon")
+ENGLISH = [("menu.play", "Play"), ("menu.quit", "QUIT")] + [
+    ("line.%d" % i, "The %s is behind the hill, my friend." % w) for i, w in enumerate(WORDS)] + [
+    ("say.%d" % i, "I have never seen the %s at night." % w) for i, w in enumerate(WORDS)]
+FRENCH = [("menu.play", "Jouer"), ("menu.quit", "QUITTER")] + [
+    ("line.%d" % i, "Le %s est derri\u00e8re la colline, mon ami." % w) for i, w in enumerate(MOTS)] + [
+    ("say.%d" % i, "Je n'ai jamais vu le %s pendant la nuit." % w) for i, w in enumerate(MOTS)]
+
+
+def pairs_text(texts):
+    return "".join("%s=%s\n" % t for t in texts).encode("utf-8")
+
+
+def xml_text(texts, name="English"):
+    return ('<?xml version="1.0" encoding="utf-8"?>\r\n<!-- made by hand -->\r\n<infotexts language="%s" '
+            'translatedname="%s">\r\n' % (name, name) + "".join("  <%s>%s</%s>\r\n" % (k, t, k) for k, t in texts)
+            + "</infotexts>\r\n").encode("utf-8")
+
+
+def strings_text(texts, _name=None):
+    return ("<strings>\n" + "".join('\t<string id="%s" value="%s" icon="%s.png" size="small"/>\n' % (k, t, k)
+                                    for k, t in texts) + "</strings>\n").encode("utf-16")
+
+
+def refused(reader, data):
+    try:
+        reader(data)
+    except adapter_lines.LinesError:
+        return True
+    return False
+
+
+def test_properties(_base):
+    data = (r"""# a comment = not a text
+! another
+menu.play=Play
+menu.quit : Quit the game
+menu.load Load a game
+tip.long = A long text that \
+           goes on here
+tip.next=\
+    On its own line
+turn={0}''s turn, it''s late
+quoted='{'0'}' is a brace
+count={0,choice,0#no files|1#one file|1<{0} files}
+say=He said\: \u00e8 \u2014 wow\nSecond line
+path=C\:\\Games\\x
+file=ui/button.png
+empty=
+end=The end""").replace("\n", "\r\n").encode()
+    f = adapter_properties.PropertiesFile(data)
+    found = {p[1]: t for p, t in f.texts()}
+    check(".properties: '=', ':' and spaces, long lines, escapes, doubled apostrophes; no comments, files and choices",
+          f.serialize({}) == data == f.serialize(dict(f.texts())) and found == {
+              "menu.play": "Play", "menu.quit": "Quit the game", "menu.load": "Load a game",
+              "tip.long": "A long text that goes on here", "tip.next": "On its own line",
+              "turn": "{0}'s turn, it's late", "say": "He said: \u00e8 \u2014 wow\nSecond line", "end": "The end"})
+    new = {**dict(f.texts()), ("key", "turn"): "Tocca a {0}, \u00e8 l'ora", ("key", "menu.quit"): "L'uscita \U0001f600",
+           ("key", "say"): "Disse: s\u00ec\nE basta", ("key", "tip.next"): "Una riga"}
+    written, wrong = f.serialize_robust({**new, ("key", "end"): " "})
+    check(".properties: an ASCII file stays ASCII, with the apostrophes of MessageFormat; the other lines are the same",
+          wrong == [("key", "end")] and written.isascii() and b"turn=Tocca a {0}, \\u00e8 l''ora\r\n" in written
+          and b"menu.quit : L'uscita \\ud83d\\ude00\r\n" in written
+          and b"say=Disse\\: s\\u00ec\\nE basta\r\n" in written and b"tip.next=\\\r\n    Una riga\r\n" in written
+          and dict(adapter_properties.PropertiesFile(written).texts()) == new
+          and len(set(written.splitlines()) ^ set(data.splitlines())) == 8)
+    first = ("key", "a")
+
+    def after(text, translated):
+        return adapter_properties.PropertiesFile(text).serialize({first: translated})
+    check(".properties: UTF-8 stays UTF-8, Latin-1 gets escapes, and the apostrophes are as the other texts have them",
+          after("a=A caf\u00e9\n".encode("utf-8"), "Un t\u00e8") == "a=Un t\u00e8\n".encode("utf-8")
+          and after("a=A caf\u00e9\nb=\u00e9\n".encode("latin-1"), "Un t\u00e8") == b"a=Un t\\u00e8\nb=\xe9\n"
+          and after(b"a=Take {0}\nb=Don't take {0}\n", "L'arma {0}").startswith(b"a=L'arma {0}\n")
+          and after(b"a=Take {0}\nb=It''s late\n", "L'arma {0}").startswith(b"a=L''arma {0}\n")
+          and after(b"a=Take {0}\nb=It's late\n", "L'arma {0}").startswith(b"a=L\\u2019arma {0}\n"))
+    check(".properties: a letter in UTF-8 that is only in a comment says nothing about the texts",
+          after("# \u00a9 M\u00fcller\na=A tea\n".encode("utf-8"), "Un t\u00e8")
+          == "# \u00a9 M\u00fcller\na=Un t\\u00e8\n".encode("utf-8"))
+
+
+def test_xml(_base):
+    data = """<?xml version='1.0' encoding='utf-8'?>
+<!-- a <b> comment -->
+<infotexts language='English' name='The English of the game'>
+ <menu.play>Play &amp; win</menu.play>
+ <s id='a' text='It&apos;s "here"' image='a b c d.png' color='#ffffff' align='left'/>
+ <s id='b'>
+   Press <b>A</b> or <i>B</i> now&#10;</s>
+ <s id='c'><![CDATA[One & <b>two</b>]]></s>
+ <s id='d'>x &lt;color=red&gt;y&lt;/color&gt; z</s>
+ <s id='e' note='For who translates it'>Two
+lines</s><font>Arial Bold</font><s id='f'>12</s><s id='g'>ui.png</s>
+ <entry><key>play the game</key><value>Let's play</value></entry><s id='h' english='Old name'/>
+</infotexts>
+""".replace("\n", "\r\n")
+    f = adapter_xml.XMLFile(data.encode())
+    places = ["menu.play", "s#a@text", "s#b", "s#c", "s#d", "s#e", "entry/value"]
+    check("XML: the texts of tags and attributes, without ids, files, colors, notes and the first tag",
+          f.texts() == list(zip(places, ["Play & win", "It's \"here\"", "Press <b>A</b> or <i>B</i> now",
+                                         "One & <b>two</b>", "x <color=red>y</color> z", "Two\nlines", "Let's play"]))
+          and f.references == 1 and f.serialize({}) == data.encode() == f.serialize(dict(f.texts())))
+    labels = """<t><options.music>Music</options.music><Sound>Sound</Sound><PressAnyKey>Press any key</PressAnyKey>
+<HintKey>Press it now</HintKey><itemType>weapon</itemType><font>Arial Bold</font><type>Magic sword</type>
+<event id='1'>You have found a key</event><source>The old text of it</source><Polish>Zagraj w to</Polish></t>"""
+    check("XML: a label whose tag has a technical name is a text, a font, a type and another language are not",
+          [t for _, t in adapter_xml.XMLFile(labels.encode()).texts()] == [
+              "Music", "Sound", "Press any key", "Press it now", "You have found a key"])
+    names = """<d><item><key><string>Play</string></key><value><string>Play now</string></value></item>
+<e><Name>Quit</Name><Value>Quit the game</Value></e><u><name>Old tank</name><model>units/tank_1.mdl</model>
+<portrait>Portraits/Old man.png</portrait><boss>True</boss><next>SceneTwo</next><answer_true>True</answer_true>
+<AutoSave>AutoSave</AutoSave><power>10</power><l text='Hello' voice='The old man says hello.wav'/></u>
+<key><name>Guard</name><text>Stop there</text></key><s id='x'>PlayStation</s></d>"""
+    check("XML: the keys of a dictionary, the files, the true and false and the names of the code are not texts",
+          [t for _, t in adapter_xml.XMLFile(names.encode()).texts()] == [
+              "Play now", "Quit the game", "Old tank", "True", "AutoSave", "Hello", "Guard", "Stop there",
+              "PlayStation"])
+    new = ["Vai <ora> & vinci", "\u00c8 \"l'ora\"", "Ora <i>B</i> o <b>A</b>", "Uno & <b>due</b>",
+           "x <color=red>\u00e8</color>", "Due\nrighe", "Giochiamo"]
+    want = data
+    for old, text in (("Play &amp; win", "Vai &lt;ora&gt; &amp; vinci"),
+                      ("It&apos;s \"here\"", "\u00c8 \"l&apos;ora\""),
+                      ("Press <b>A</b> or <i>B</i> now", "Ora <i>B</i> o <b>A</b>"), ("One & <b>two", "Uno & <b>due"),
+                      ("red&gt;y&lt;/color&gt; z", "red&gt;\u00e8&lt;/color&gt;"), ("Two\r\nlines", "Due\r\nrighe"),
+                      ("Let's play", "Giochiamo")):
+        want = want.replace(old, text)
+    check("XML: only the texts change, and every other byte stays",
+          f.serialize(dict(zip(places, new))) == want.encode())
+    written, wrong = f.serialize_robust({
+        "s#b": "Ora </b>A<b> o <i>B</i>", "s#a@text": "", "s#c": "a]]>b", "s#d": "x \x01 y", "s#e": "Due\nrighe",
+        "menu.play": "Gioca"})
+    check("XML: a translation that would break the file stays in the original, without the others",
+          sorted(wrong) == ["s#a@text", "s#b", "s#d"] and b"<s id='c'>a]]&gt;b</s>" in written)
+    f = adapter_xml.XMLFile(b"<t><s>Press <b>A</b> now</s><s><b>Wait here</b></s><p>Take <b>it</b></p></t>")
+    written, wrong = f.serialize_robust({"s": "Premi A <b></b> ora", "p": "<b>Prendilo</b>"})
+    check("XML: a translation that empties a tag, or puts all its words in one, does not stop the whole file",
+          wrong == ["p"] and b"<s>Premi A <b></b> ora</s><s><b>Wait here</b></s><p>Take <b>it</b></p>" in written)
+    twice = b"<t><s id='x'>One of them</s><s id='x'>The other one</s><s id='x (2)'>The third one</s></t>"
+    f = adapter_xml.XMLFile(twice)
+    mixed = adapter_xml.XMLFile(twice.replace(b"<t>", b"<t><p>Here").replace(b"</t>", b"</p></t>"))
+    check("XML: keys written twice, next to one that looks like the second of them", len(mixed.texts()) == 1 and
+          f.serialize({p: str(i) + " a" for i, (p, _) in enumerate(f.texts())}) ==
+          b"<t><s id='x'>0 a</s><s id='x'>1 a</s><s id='x (2)'>2 a</s></t>")
+    f = adapter_xml.XMLFile(("<?xml version='1.0' encoding='windows-1252'?><t><a><![CDATA[One & \u00e8]]></a>"
+                             "<b><![CDATA[Two]]></b></t>").encode("cp1252"))
+    check("XML: a CDATA section does without its marks for the letters that its encoding does not have",
+          f.serialize({"a": "\u0416 & \u00e8", "b": "Du\u00e8"}).endswith(
+              "<a>&#1046; &amp; \u00e8</a><b><![CDATA[Du\u00e8]]></b></t>".encode("cp1252")))
+    stray = "<t><c>;<s id='1'><![CDATA[One of them]]></s><s id='2'><![CDATA[%s]]></s></c></t>" % ("Long text " * 600)
+    most, data = adapter_xml.MAX_SIZE, b"<t><s>The old house</s></t>"
+    adapter_xml.MAX_SIZE = len(data)
+    longer = adapter_xml.XMLFile(data).serialize({"s": "La vecchia casa sulla collina"})
+    adapter_xml.MAX_SIZE = most
+    check("XML: a stray sign in a part of the file does not hide its texts; a translation can be larger than the limit",
+          len(adapter_xml.XMLFile(stray.encode()).texts()) == 2 and len(longer) > len(data))
+    same = []
+    for codec, head in (("utf-16", "utf-16"), ("utf-8-sig", "utf-8"), ("utf-8", "utf-16"), ("latin-1", "iso-8859-1")):
+        text = '<?xml version="1.0" encoding="%s"?><a><b>Caf\u00e9 and tea</b><c>The end</c></a>' % head
+        new = adapter_xml.XMLFile(text.encode(codec)).serialize({"c": "\u201cFine\u201d \u00e8"})
+        end = "&#8220;Fine&#8221; \u00e8" if codec == "latin-1" else "\u201cFine\u201d \u00e8"
+        same.append(new == text.replace("The end", end).encode(codec))
+    check("XML: UTF-16, UTF-8 with its mark, a wrong declaration of .NET, Latin-1", all(same))
+    bomb = "<!DOCTYPE a [<!ENTITY b0 'lol'>%s]><a><b>&b9;</b></a>" % "".join(
+        "<!ENTITY b%d '%s'>" % (i, "&b%d;" % (i - 1) * 10) for i in range(1, 10))
+    start = time.time()
+    check("XML: entities without end, tags without end, damaged files and the help of a library are refused at once",
+          all(refused(adapter_xml.XMLFile, x.encode()) for x in (
+              bomb, "<a>" * 100000, "<a><b></a>", "", "text", "<?xml version='1.0' encoding='cp-252'?><a/>",
+              "<doc><members><m>The text of it</m></members></doc>"))
+          and time.time() - start < 5)
+    names = {"en.xml": "{L}.xml", "lang_en.xml": "lang_{L}.xml", "Text/English/Dialogue.xml": "Text/{L}/Dialogue.xml",
+             "English/EnglishVanilla.xml": "{L}/{L}Vanilla.xml", "T/SimplifiedChineseVanilla.xml": "T/{L}Vanilla.xml",
+             "Loc/German/quests/one.xml": "Loc/{L}/quests/one.xml", "stringsFR.xml": "strings{L}.xml",
+             "text_pt-BR.xml": "text_{L}.xml", "NoEnemies.xml": None, "ItemList.xml": None, "data/level1.xml": None}
+    check("XML: the language in the name of a file or folder",
+          all((adapter_xml.family(rel) or (None,))[0] == family for rel, family in names.items()))
+
+
+def test_language_files(base):
+    """The same game with its texts in each format, through all that can happen to it."""
+    german = [(k, v.replace("Je n'ai", "Ich habe").replace("Le ", "Das ")) for k, v in FRENCH]
+    layouts = {
+        "properties": ("text/ui.properties", {"text/ui.properties": pairs_text(ENGLISH), "text/ui_de.properties":
+                       pairs_text(german), "text/ui_%s.properties": pairs_text(FRENCH),
+                       "server.properties": b"motd=Welcome to the server\nmode=easy\n" * 9}),
+        "cfg": ("data/locale/en/base.cfg", {"data/locale/en/base.cfg": b"[ui]\n" + pairs_text(ENGLISH),
+                "data/locale/%s/base.cfg": b"[ui]\n" + pairs_text(FRENCH), "cfg/autoexec.cfg": pairs_text(ENGLISH),
+                "cfg/config_en.cfg": pairs_text(ENGLISH), "cfg/config_fr.cfg": pairs_text(FRENCH)}),
+        "xml by folder": ("Texts/English/EnglishVanilla.xml", {
+            "Texts/English/EnglishVanilla.xml": xml_text(ENGLISH), "Texts/%s/%sVanilla.xml": xml_text(FRENCH, "French"),
+            "Data/items.xml": xml_text(ENGLISH, "none"), "Data/settings_en.xml": xml_text(ENGLISH),
+            "Data/settings_fr.xml": xml_text(FRENCH)}),
+        "xml by name": ("lang/en.xml", {"lang/en.xml": strings_text(ENGLISH), "lang/%s.xml": strings_text(FRENCH)}),
+        "xml by its first tag": ("Texts/one.xml", {"Texts/one.xml": xml_text(ENGLISH),
+                                                   "Texts/two.xml": xml_text(FRENCH, "%s")}),
+    }
+    for name, (source, files) in layouts.items():
+        for other in ("fr", "it"):
+            long = {"fr": "French", "it": "Italian"}[other] if name.startswith("xml by f") else other
+            game = os.path.join(base, "Language files", name, other)
+            write_bytes(os.path.join(game, "Game.exe"), b"MZ" + b"\x00" * 100)
+            for rel, data in files.items():
+                write_bytes(os.path.join(game, rel.replace("%s", long)), data.replace(b"%s", long.encode()))
+            before, path = fingerprints(game), os.path.join(game, *source.split("/"))
+            asked = Translator()
+            automatic.create_backend = lambda name, log=print, asked=asked: asked
+
+            def go(dest="it", force=True):
+                asked.received.clear()
+                return automatic.analyze_and_translate(game, "auto", dest, "dictionary", silent, force=force)
+            _, _, outcome = go(force=False)
+            if other == "it":
+                check("%s: the game's own Italian is found" % name,
+                      outcome["outcome"].code == "OFFICIAL" and fingerprints(game) == before)
+                continue
+            check("%s: translated only if the player wants to try, as the other files with a key=text" % name,
+                  "experimental" in outcome["outcome"].actions and fingerprints(game) == before)
+            profile, done, _ = go()
+            entries = automatic._read_profile(profile)["file"] if profile else []
+            texts = [t for _, t in adapter_lines.read_file(path).texts()]
+            check("%s: only the original file is translated, whole" % name,
+                  done and entries == [{"path": source, "format": "lines"}] and texts[:2] == ["Gioca", "ESCI"]
+                  and len(texts) == len(ENGLISH) and not set(texts) & {t for _, t in ENGLISH}
+                  and [k for k in before if fingerprints(game)[k] != before[k]] == [os.path.normpath(source)])
+            first = read_bytes(path)
+            go()
+            check("%s: a second time nothing is asked and nothing changes" % name,
+                  not asked.received and read_bytes(path) == first)
+            go("es")
+            original = adapter_lines.read_file(path + project.BACKUP_SUFFIX)
+            check("%s: another language starts from the original" % name, [t for _, t in original.texts()] == [
+                t for _, t in ENGLISH] and {t for t in asked.received if " " in t} == {t for _, t in ENGLISH[2:]})
+            write_bytes(path, read_bytes(path + project.BACKUP_SUFFIX).replace(
+                "my friend".encode("utf-16-le"), "my dear friend".encode("utf-16-le")).replace(
+                    b"my friend", b"my dear friend"))  # (an update of the game)
+            updated = fingerprints(game)
+            go()
+            check("%s: after an update only the new texts are asked" % name,
+                  len(asked.received) == len(WORDS) and all("my dear" in t for t in asked.received)
+                  and adapter_lines.read_file(path).texts()[0][1] == "Gioca")
+            project.Project(automatic.find_profile(game), silent).apply()
+            automatic.restore(game, silent)
+            check("%s: restored" % name, fingerprints(game) == updated)
+    # the same XML in a game that says it is made with MonoGame, and XML files that are not for languages
+    data = {"Data/items.xml": xml_text(ENGLISH), "Data/enemy_id.xml": xml_text(ENGLISH[:5]), "lang/fr.xml": b"<a/>",
+            "de/Library.xml": b"<doc><members><m>The text of the library</m></members></doc>",
+            "options.xml": b"<o><volume value='The high one'/></o>", "options_en.cfg": pairs_text(ENGLISH)}
+    game = os.path.join(base, "Language files", "none")
+    for rel, content in data.items():
+        write_bytes(os.path.join(game, rel), content)
+    candidates, others = scan.scan_folder(game, silent)
+    check("XML and .cfg files without languages are not read, and the log counts them",
+          candidates == [] and len(others["XML"]) == 5)
+    # a game that draws its texts: for each language, the English text and its picture
+    game = os.path.join(base, "Language files", "pictures")
+    write_bytes(os.path.join(game, "Game.exe"), b"MZ" + b"\x00" * 100)
+    for code in ("french", "italian", "brazilianportuguese"):
+        write_bytes(os.path.join(game, "languages", code, "texts.xml"), ("<strings>%s</strings>" % "".join(
+            '<string id="%s" english="%s" image="%s.png"/>' % (k, t, k) for k, t in ENGLISH)).encode())
+    before, codes = fingerprints(game), []
+    for dest in ("it", "pt-BR", "pl"):
+        _, _, outcome = automatic.analyze_and_translate(game, "auto", dest, "dictionary", silent, force=True)
+        codes.append(outcome["outcome"].code)
+    check("XML: a language whose texts are pictures is there; for the others nothing is translated (%s)" % codes,
+          codes == ["OFFICIAL", "OFFICIAL", "NOT_SUPPORTED"] and fingerprints(game) == before)
+
+
+def test_files_beside_the_texts(base):
+    """Files named after a language that say nothing about the languages of the game, and the files of few texts."""
+    def nation(of):
+        return ("<n>%s</n>" % "".join("<unit id='%d' description='The %s soldier number %d is strong and it is in the "
+                                      "field'/>" % (i, of, i) for i in range(12))).encode()
+
+    def go(name, files, dest="it", force=True):
+        game = os.path.join(base, "Beside", name)
+        for rel, data in files.items():
+            write_bytes(os.path.join(game, *rel.split("/")), data)
+        automatic.create_backend = lambda name, log=print: Translator()
+        before = fingerprints(game)
+        profile, _, outcome = automatic.analyze_and_translate(game, "auto", dest, "dictionary", silent, force=force)
+        paths = sorted(f["path"] for f in automatic._read_profile(profile)["file"]) if profile else []
+        automatic.restore(game, silent)
+        return outcome["outcome"].code, paths, fingerprints(game) == before
+    page = {"index.html": (PAGE % "").encode(), "lang/en.json": json.dumps(dict(ENGLISH)).encode()}
+    java = {"jre/lib/deploy/messages%s.properties" % code: pairs_text(texts) for code, texts in (
+        ("", ENGLISH), ("_fr", FRENCH), ("_it", FRENCH))}
+    check("the messages of the Java that comes with a game are not its texts",
+          go("java", {"Game.exe": b"MZ", "data/text.json": page["lang/en.json"], **java}) == (
+              "OK", ["data/text.json"], True))
+    code, paths, same = go("nations", {**page, **{"data/nations/%s.xml" % n: nation(n) for n in (
+        "english", "french", "italian")}})
+    check("files named after the nations of a game, all in English, are not its translations",
+          code == "OK" and same and {"lang/en.json", "data/nations/italian.xml"} <= set(paths))
+    few = {"credits/%s.xml" % code: strings_text([("a", text)]) for code, text in (
+        ("en", "Thanks to all the players"), ("fr", "Merci \u00e0 tous les joueurs"),
+        ("it", "Grazie a tutti i giocatori"))}
+    check("a file of a few words in Italian does not mean that a game with many other texts is in Italian",
+          go("credits", {**page, **few}) == ("OK", ["index.html", "lang/en.json"], True)
+          and go("only credits", {"Game.exe": b"MZ", **few})[0] == "OFFICIAL")
+    talks = {"Game.exe": b"MZ", "Text/English/menu.xml": xml_text(ENGLISH), "Text/French/menu.xml": xml_text(FRENCH)}
+    for i in range(0, len(ENGLISH), 4):
+        talks["Text/English/npc%d.xml" % i] = xml_text(ENGLISH[i:i + 4])
+        talks["Text/French/npc%d.xml" % i] = xml_text(FRENCH[i:i + 4], "French")
+    tanks = {"units/%s/%s.xml" % (n, kind): nation(n)[:330].rsplit(b"<unit", 1)[0] + b"</n>"
+             for n in ("german", "russian", "english") for kind in ("tank", "plane", "truck", "ship", "gun", "car")}
+    wide = {k: xml_text([(a.replace("menu", "set"), b) for a, b in t], "x") for k, t in (
+        ("en", ENGLISH), ("fr", FRENCH), ("it", FRENCH))}
+    for name, paths in (("folder", ("text/%s/ui.xml", "text/ui.xml")), ("end", ("text/ui%s.xml", "text/ui.xml")),
+                        ("start", ("text/%s_ui.xml", "text/ui.xml")), ("default", ("text/%s.xml", "text/default.xml")),
+                        ("settings", ("text/%s/settings.xml", "text/settings.xml"))):
+        files = {"Game.exe": b"MZ", paths[1]: wide["en"]}
+        files.update((paths[0] % code, wide["fr"].replace(b"Le ", b"Le %s " % code.encode()))
+                     for code in ("French", "German"))
+        check("XML: the original without a language in its path is translated, not its translations (%s)" % name,
+              go("original, " + name, files) == ("OK", [paths[1]], True))
+    check("a file with the same texts in the same language as those of its folder is not the original",
+          go("two originals", {"Game.exe": b"MZ", "units/a.xml": wide["en"], "units/en/a.xml": wide["en"],
+                               "units/fr/a.xml": wide["fr"]}) == ("OK", ["units/en/a.xml"], True))
+    menus = {"Text/%s/%s.xml" % (a, b): xml_text(t) for a, t in (("English", ENGLISH), ("French", FRENCH))
+             for b in ("Menu", "Settings")}
+    menus.update(("i18n/settings_%s.properties" % a, pairs_text(t)) for a, t in (("en", ENGLISH), ("fr", FRENCH)))
+    check("the words of the settings menu, in the files of a language, are translated too",
+          go("settings", {"Game.exe": b"MZ", **menus}) == (
+              "OK", ["Text/English/Menu.xml", "Text/English/Settings.xml", "i18n/settings_en.properties"], True))
+    large = {"lang/%s.json" % code: json.dumps({"k%d_%d" % (i, j): "%s %d" % (t, j) for j in range(20) for i, (_, t) in
+                                               enumerate(texts)}).encode() for code, texts in (
+                                                   ("en", ENGLISH), ("fr", FRENCH))}
+    helps = {"help/%s.xml" % code: wide[code] for code in wide}
+    check("the help in Italian does not mean that a game with twenty times its texts is in Italian",
+          go("help", {**page, **large, **helps}) == ("OK", ["help/en.xml", "index.html", "lang/en.json"], True)
+          and go("help, few texts", {**page, **helps})[0] == "OFFICIAL")
+    code, paths, same = go("talks", {**talks, **tanks}, "es")
+    check("XML: the short files of a language (one for each dialogue) are translated too, not those of data",
+          code == "OK" and same and paths == sorted(p for p in talks if "English" in p))
+
+
 # --- 10. one JSON file with all the languages ------------------------------------------------------------
 
 SPOKEN = {
@@ -1563,6 +1904,10 @@ def main(base):
     test_unreal(base)
     test_log(base)
     test_pairs(base)
+    test_properties(base)
+    test_xml(base)
+    test_language_files(base)
+    test_files_beside_the_texts(base)
     test_languages_in_a_file(base)
     test_small_files(base)
     test_names_in_small_files(base)

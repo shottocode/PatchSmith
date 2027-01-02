@@ -2,6 +2,20 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.20.0
+
+**Characters who speak as friends**
+- In French, Russian and Turkish, with the local translator, the same character could say "vous" in one sentence and "tu" in the next. Now the characters say "tu" ("ты", "sen"), as the official translations mostly do. In a test on official texts of a game, the sentences that disagreed with the official form went from 25 to 8 out of 73 in French and from 10 to 1 out of 59 in Russian.
+- Sentences said to several people or politely ("sir", "Your Majesty"), menus and descriptions stay as they are. It works in games in English made with Ren'Py, RPG Maker and TyranoScript.
+
+**The words of the menus**
+- "Back", "Quit", "Volume", "Paused", "Defeat": translated alone they could come out wrong ("Back" as the back of something in German, "Quit" as "stop it" in Polish). Now 90 such words have a ready translation in 17 languages, counting the regional variants, in games in English made with any engine.
+
+**New text files**
+- PatchSmith now also translates games that keep their texts in `.properties`, `.cfg` or XML files, one for each language. Only the texts change, and **Restore originals** puts everything back.
+
+In the games already translated, press **Analyze and translate** again: the words of the menus are corrected without asking the translator anything, and only the characters' sentences that change are redone. Your corrections and your glossary stay.
+
 ## 0.19.1
 
 **Long translations with the local translator**

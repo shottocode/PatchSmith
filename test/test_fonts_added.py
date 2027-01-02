@@ -19,7 +19,8 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_renpy as t  # noqa: E402
-from patchsmith import adapter_renpy as renpy, auto as automatic, backend, project  # noqa: E402
+from patchsmith import adapter_renpy as renpy, auto as automatic, backend, ollama, project  # noqa: E402,F401
+# (ollama here and not when it is needed: with the fake Windows folder Python cannot prepare its connections)
 
 JAPANESE = "\u65e5\u672c\u8a9e\u3042\u3092\u30a2\u30f3"
 RUSSIAN = "\u0420\u0443\u0441\u0441\u043a\u0438\u0439\u0451"
@@ -93,7 +94,8 @@ def main(base):
 def run(base):
     check = t.check
     full = os.path.join(base, "Windows")
-    windows(full, YuGothM_ttc=t.LETTERS + "\u65e5", msgothic_ttc=t.LETTERS + JAPANESE, LeelawUI_ttf=THAI)
+    windows(full, YuGothM_ttc=t.LETTERS + "\u65e5", LeelawUI_ttf=THAI,
+            msgothic_ttc=t.LETTERS + JAPANESE + "\u306f\u3044\u3048")  # (also those of "Yes" and "No")
 
     # --- a font of Windows
     folder = game(os.path.join(base, "Japanese"))

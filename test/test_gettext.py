@@ -248,7 +248,7 @@ def check_flow(base):
           and read(folder, MO % "it") == read(folder, MO % "en") and all(after.get(k) == v for k, v in before.items()))
     t = python_reads(folder, MO % "it")
     check("the game finds the translations, the contexts, the plurals and the name of the new language",
-          t.gettext("New game") == "[it] New game" and t.pgettext("verb", "Rest") == "[it] Rest"
+          t.gettext("New game") == "Nuova partita" and t.pgettext("verb", "Rest") == "[it] Rest"
           and "%s" in t.gettext("You found %s in the chest!") and t.ngettext("%d coin", "%d coins", 1) == "[it] %d coin"
           and t.ngettext("%d coin", "%d coins", 5) == "[it] %d coins" and t.gettext("English") == "Italiano"
           and t.info()["language"] == "it")

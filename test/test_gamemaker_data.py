@@ -908,7 +908,7 @@ def small_files(base):
         result.code, result.translated_items), result.code == "OK"
           and entries == [("translations.csv", "csv"), ("data.win", "gamemaker-code")]
           and result.translated_items == len(MENU) + len(STORY) + 1  # (and the one of SCRIPTS)
-          and {"[it] " + t for t in STORY} <= strings and "[it] New Game" in read(folder, "translations.csv"))
+          and {"[it] " + t for t in STORY} <= strings and "Nuova partita" in read(folder, "translations.csv"))
     check("... and the player reads which language to keep", "language selected" in window(result)["text"])
     check("... Check: nothing to say", checks.check(profile, log=silent, translator="fake", events=[]) == [])
     now = fingerprints(folder)

@@ -458,7 +458,7 @@ def test_mv(base):
     code_kept = [runs(talk["events"][2]["pages"][0]["list"])[int(p.split("/")[6])][0] for p in d if p.startswith(more)]
     expected_paths = {
         "/displayName", "/events/1/pages/0/list/1/2", "/events/1/pages/0/list/2/2/0/0",
-        "/events/1/pages/0/list/2/2/0/1", "/events/1/pages/0/list/2/2/0/2"}
+        "/events/1/pages/0/list/2/2/0/2"}  # ("No" is "No" in Italian too)
     check("map: dialogues, choices, their labels, scrolling text, nickname and profile; scripts, plugin commands, "
           "comments, pictures, sounds, labels, routes and event names stay (%s)" % sorted(set(code_kept)),
           expected_paths <= set(d) and set(code_kept) == {405, 324, 325}
@@ -474,7 +474,7 @@ def test_mv(base):
             stack.pop()
     check("choices and labels of their branches identical, the one a plugin looks up in the original (%d)" % len(pairs),
           len(pairs) == 6 and all(a == b for a, b in pairs) and ("Magic Lamp", "Magic Lamp") in pairs
-          and ("[it] Yes", "[it] Yes") in pairs and ("[it] Go back", "[it] Go back") in pairs)
+          and ("Si'", "Si'") in pairs and ("[it] Go back", "[it] Go back") in pairs)
     lines = [c["parameters"][0] for c in commands if c["code"] == 401]
     longest = max(len(rpg.visible(x)) for x in SAILOR + LONG)
     check("messages wrapped again within the longest line of the game, whole words and codes (%d lines, %d letters)"
