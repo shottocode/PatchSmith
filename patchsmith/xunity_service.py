@@ -582,7 +582,7 @@ class Service:
             try:
                 for n, r in self.project._translate_in_pieces(_NoClose(translator), in_pieces, src_lang, a).items():
                     if r:
-                        mapping[n] = capitalize_like(n, r)
+                        mapping[n] = capitalize_like(n, r, a)
             except Exception as e:  # noqa: BLE001 - the fallback is optional
                 self.log("  ! piece-by-piece fallback failed (%s: %s)" % (type(e).__name__, e))
         rejects = getattr(translator, "rejects", None) or {}
@@ -593,7 +593,7 @@ class Service:
             restored = restore_placeholders(proposal[0], protected[n][1]) if proposal else None
             if not restored:
                 return None
-            mapping[n] = capitalize_like(n, restored)
+            mapping[n] = capitalize_like(n, restored, a)
         response = reassemble_lines(parts, mapping)
         if collections.Counter(_XUNITY.findall(text)) != collections.Counter(_XUNITY.findall(response)):
             return None

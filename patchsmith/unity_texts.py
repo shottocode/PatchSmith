@@ -379,11 +379,12 @@ class Game:
            thousands of technical messages of the engine; they are translated while playing;
         4. the strings of the bundles."""
         texts = {}
-        game_tables = [p for c, ps in self.tables.items() if language.same_language(c, origin) for p in ps]
-        for rel in game_tables:
+        game_tables = [p for c in self.tables if language.same_language(c, origin)
+                       for p in adapter_unity_loc.bundles_of(self.tables, c)]
+        for rel, code in game_tables:
             interruption.check()
             try:
-                table = adapter_unity_loc.TablesFile(os.path.join(self.streaming, *rel.split("/")))
+                table = adapter_unity_loc.TablesFile(untranslated(os.path.join(self.streaming, *rel.split("/"))), code)
                 texts.update((t, None) for _pos, t in table.texts() if _is_table_text(t))
             except (OSError, ValueError, IndexError, struct.error) as e:
                 log("  ! Text table %s not read (%s)" % (rel.split("/")[-1], e))

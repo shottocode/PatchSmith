@@ -1523,8 +1523,8 @@ def _unmarked(own, found, characters):
     speakers = {who for texts in own for who in texts.speakers.values() if who}
     speaking = sorted(filter(None, map(literal, speakers)))
     shown = [t for texts in own for e in texts.events for t in ([e[-1]] if e[0] != "menu" else e[1] + e[2])]
-    more, found.values, found.built = renpy_code.settle(code, characters, speaking, shown,
-                                                        game_names.common_words(found.dialogues))
+    more, found.values, found.built = renpy_code.settle(
+        code, characters, speaking, shown, game_names.common_words(found.dialogues) | game_names.roles(found.dialogues))
     for t in more:
         output.string(t)
     _entries(output, found)

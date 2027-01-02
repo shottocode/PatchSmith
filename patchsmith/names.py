@@ -10,9 +10,12 @@ They are read without changing anything:
 They end up in the game profile (profile["do_not_translate"]) and Project protects them like the game's codes
 (text.protect).
 """
+import collections
 import os
 import re
 import sys
+
+from . import language
 
 # company forms at the end of the name: the game usually writes the name without them ("Cup Dog Games", not "... LLC")
 _LEGAL_FORM = re.compile(r"[\s,]+(?:llc|l\.l\.c\.|inc\.?|ltd\.?|limited|gmbh|s\.?r\.?l\.?|s\.?p\.?a\.?|"
@@ -169,7 +172,67 @@ _ROLE_WORDS = set(
     "waitress cook chef driver pilot sailor priest monk nun monster ghost demon dragon robot computer voice voices "
     "crowd everyone everybody all both someone somebody nobody unknown narrator announcer host boss manager clerk "
     "receptionist secretary customer villager farmer blacksmith innkeeper old young little big mysterious hooded "
-    "masked strange shadow figure girls boys men women twins class phone radio television sign letter note".split())
+    "masked strange shadow figure girls boys men women twins class phone radio television sign letter note maid "
+    "servant bandit vendor cashier librarian barista mechanic scientist maiden elder mayor sheriff warrior mage healer "
+    "alchemist pirate assassin mercenary apprentice messenger traveler traveller beggar fisherman emperor empress "
+    "goblin zombie skeleton creature passenger patient visitor landlord landlady nobleman noblewoman".split())
+# the same in the other languages with the Latin alphabet (see roles). Not the words that are also common surnames or
+# given names there (Marchand, Bauer, Guerrero, Reina): those have to be in the dialogues
+_ROLE_WORDS_OF = {code: set(words.split()) for code, words in {
+    "de": "mutter vater mama papa sohn tochter bruder schwester onkel tante großmutter großvater oma opa ehemann "
+          "ehefrau mann frau junge mädchen kind kinder alter alte junger wächter wache händler händlerin soldat "
+          "kapitän polizist polizistin kommissar detektiv lehrer lehrerin schülerin arzt ärztin krankenschwester "
+          "königin prinzessin hexe zauberer magier dieb räuber pirat söldner wirt wirtin kellner kellnerin köchin "
+          "fahrer matrose priester mönch nonne diener dienerin verkäufer verkäuferin kunde kundin fremder fremde "
+          "unbekannt unbekannter unbekannte nachbar nachbarin dorfbewohner bote bettler stimme stimmen erzähler alle "
+          "jemand niemand geist dämon drache roboter menge",
+    "fr": "mère père maman papa fils fille frère sœur soeur oncle tante mamie papi mari épouse femme homme garçon "
+          "enfant enfants bébé vieux vieil vieille garde soldat capitaine marchande policier policière détective "
+          "inspecteur inspectrice professeur élève étudiant étudiante médecin docteur infirmier infirmière roi "
+          "princesse sorcier sorcière mage voleur voleuse brigand prêtre nonne serveur serveuse cuisinier cuisinière "
+          "aubergiste vendeur vendeuse commerçant commerçante cliente paysan paysanne villageois villageoise étranger "
+          "étrangère inconnu inconnue voisine chauffeur pilote majordome servante domestique mendiant mendiante "
+          "narrateur narratrice voix foule tous quelqu'un monstre fantôme démon ordinateur",
+    "es": "madre padre mamá papá hijo hija hermano hermana tío tía abuelo abuela marido esposo esposa hombre mujer "
+          "chico chica niño niña muchacho muchacha bebé viejo vieja anciano anciana joven guardia soldado capitán "
+          "mercader comerciante vendedor vendedora policía detective inspector inspectora profesor profesora alumno "
+          "alumna estudiante médico médica doctora enfermero enfermera princesa príncipe bruja brujo mago hechicero "
+          "ladrón bandido pirata cazador sacerdote monja monje camarero camarera cocinero cocinera tabernero posadero "
+          "panadero campesino campesina aldeano aldeana desconocido desconocida extraño extraña vecino vecina "
+          "conductor piloto marinero mayordomo criada sirviente sirvienta mendigo narrador narradora voz voces todos "
+          "todas alguien nadie monstruo fantasma demonio dragón ordenador multitud",
+    "pt": "mãe pai mamãe papai filho filha irmão irmã tio tia avô avó vovô vovó marido esposa homem mulher rapaz "
+          "garoto garota menino menina moço moça criança bebê velho velha idoso idosa guarda soldado capitão mercador "
+          "comerciante vendedor vendedora policial detetive professora aluno aluna estudante médico médica doutor "
+          "doutora enfermeiro enfermeira princesa príncipe rainha bruxa bruxo mago feiticeiro ladrão bandido pirata "
+          "caçador padre freira monge garçom garçonete cozinheiro cozinheira taberneiro padeiro camponês camponesa "
+          "aldeão fazendeiro desconhecido desconhecida estranho estranha vizinho vizinha motorista piloto marinheiro "
+          "mordomo criada empregada mendigo narrador narradora voz vozes todos alguém ninguém monstro fantasma "
+          "demônio dragão robô computador multidão",
+    "it": "madre padre mamma papà figlio figlia fratello sorella zio zia nonno nonna marito moglie uomo donna ragazzo "
+          "ragazza bambino bambina neonato vecchio vecchia anziano anziana guardia soldato capitano mercante "
+          "venditore venditrice negoziante poliziotto poliziotta investigatore insegnante maestra professore "
+          "professoressa studente studentessa dottore dottoressa medico infermiere infermiera principessa strega "
+          "stregone mago ladro bandito pirata cacciatore prete suora cameriere cameriera cuoco cuoca oste locandiere "
+          "panettiere contadino contadina sconosciuto sconosciuta straniero straniera vicina autista pilota marinaio "
+          "maggiordomo domestica servitore mendicante narratore narratrice voce voci tutti qualcuno nessuno mostro "
+          "fantasma demone drago folla",
+    "pl": "matka ojciec mama tata syn córka brat siostra wujek ciotka babcia dziadek mąż żona mężczyzna kobieta "
+          "chłopiec chłopak dziewczyna dziewczynka dziecko starzec staruszek staruszka strażnik żołnierz kapitan "
+          "kupiec handlarz sprzedawca sprzedawczyni policjant policjantka detektyw nauczyciel nauczycielka uczeń "
+          "uczennica lekarz lekarka pielęgniarka księżniczka królowa czarownica czarodziej złodziej bandyta pirat "
+          "kapłan mnich zakonnica kelner kelnerka kucharka karczmarz kierowca nieznajomy nieznajoma sąsiad sąsiadka "
+          "żebrak głos wszyscy ktoś nikt potwór duch smok komputer tłum",
+    "tr": "anne abla ağabey amca teyze büyükanne büyükbaba kadın adam çocuk kız bebek muhafız nöbetçi asker tüccar "
+          "satıcı polis dedektif öğretmen öğrenci doktor hemşire yabancı komşu cadı büyücü hırsız haydut korsan "
+          "prenses kraliçe rahip garson aşçı şoför hancı dilenci anlatıcı ses herkes canavar hayalet ejderha",
+}.items()}
+# a German noun always has a capital: what shows that it is not a name is the article, or "my", "no"... (after them
+# there can be an adjective; after a comma "die" can be "who")
+_GERMAN_NOUN = re.compile(
+    r"\b(?i:(?<!, )d(?:er|ie|as|en|em|es)|zum|zur|beim|vom|(?:k?ein|[mds]ein|ihr|unser|euer|eur)(?:e[mnrs]?)?|"
+    r"diese[mnrs]?)\s+(?:[a-zäöüß]+e[mnrs]?\s+)?([A-ZÄÖÜ][a-zäöüß]+)\b")
+_GERMAN_NAMES = {"wolf", "ernst"}  # also nouns
 # people's names that are also ordinary words
 _GIVEN_WORDS = set(
     "will mark rose grace hope faith joy may june april august art bill jack frank rob pat sue drew grant chase dawn "
@@ -199,6 +262,20 @@ def ordinary(name, common=()):
         return False
     return any(w in _ROLE_WORDS or len(w) > 2 and w not in _GIVEN_WORDS and w not in _LINKING_WORDS and (
         w in common or n and w == found[n]) for n, w in enumerate(words))  # ("Old rope": the second one is not a name)
+
+
+def roles(dialogues):
+    """The words for people without a name of their own in the language of the dialogues, for ordinary() next to
+    common_words: those of a list and, in German, the nouns used mostly with an article ("der Bäcker", not "die Anna"
+    in a game that says "mit Anna" too). None in English: ordinary() knows them."""
+    texts = [t for t in dialogues if isinstance(t, str)]
+    code = language.detect(texts)[0]
+    words = set(_ROLE_WORDS_OF.get(code, ()))
+    if code == "de":
+        text = "\n".join(texts)
+        uses, every = collections.Counter(_GERMAN_NOUN.findall(text)), collections.Counter(_WORD.findall(text))
+        words |= {noun.lower() for noun, n in uses.items() if 2 * n > every[noun]} - _GERMAN_NAMES
+    return words
 
 
 def to_protect(names, common):

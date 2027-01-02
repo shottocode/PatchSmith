@@ -73,19 +73,45 @@
     }
     return rules;
   }
-  function withValues(s, depth) {
-    var rules = rulesFor(s);
-    for (var i = 0; i < rules.length; i++) {
-      var values = valuesOf(s, rules[i][0]);
-      if (!values) continue;
-      for (var j = 0; j < values.length && values[j] !== undefined; j++) {
-        values[j] = valueOf(values[j], rules[i][2], depth);
+  // "coin" + "s": the second goes on with the word of the first (Chinese and Japanese have no spaces to tell it)
+  function sameWord(a, b) {
+    var x = a.slice(-1), y = b.charAt(0);
+    return x < "\u2E80" && y < "\u2E80" && LETTER.test(x) && LETTER.test(y);
+  }
+  // The weakness of a rule for a text that is in more than one node, which end at 'ends': 0 if every value has a node
+  // of its own, 2 if one has more nodes (they may be other texts of the game), -1 if it also begins or ends in the
+  // middle of a node: they are two texts, side by side
+  function weaknessIn(rule, values, ends) {
+    var weakness = 0, from = rule[0][0].length;
+    for (var i = 0; i < values.length; i++) {
+      var to = from + values[i].length, more = ends.some(function (end) { return end > from && end < to; });
+      if (ends.indexOf(from) < 0 || ends.indexOf(to) < 0) {
+        if (more) return -1;
+        weakness = Math.max(weakness, rule[2]);
       }
-      if (values.indexOf(undefined) < 0) {
-        return rules[i][1].replace(/\{(\d+)\}/g, function (all, n) { return values[n]; });
-      }
+      if (more) weakness = 2;
+      from = to + rule[0][i + 1].length;
     }
-    return undefined;
+    return weakness;
+  }
+  function withValues(s, depth, ends) {
+    var rules = rulesFor(s), second;
+    for (var i = 0; i < rules.length; i++) {
+      var parts = rules[i][0], values = valuesOf(s, parts), glued = false;
+      var weakness = values && ends ? weaknessIn(rules[i], values, ends) : rules[i][2];
+      if (!values || weakness < 0) continue;
+      for (var j = 0; j < values.length && values[j] !== undefined; j++) {
+        var v = values[j], goesOn = sameWord(parts[j], v);
+        // (a plural: "{0} coin{1}", with "s")
+        values[j] = goesOn && v.length < 4 && v === v.toLowerCase() ? undefined : valueOf(v, weakness, depth);
+        glued = glued || goesOn || sameWord(v, parts[j + 1]);
+      }
+      if (values.indexOf(undefined) >= 0) continue;
+      var t = rules[i][1].replace(/\{(\d+)\}/g, function (all, n) { return values[n]; });
+      if (!glued) return t;
+      if (second === undefined) second = t; // "The {0}s run away": in "The boss run away" it would be "bos"
+    }
+    return second;
   }
   // "\u26A1 Hard ground", "Fire Sword!": the game adds the signs around a text
   function withSigns(s, depth) {
@@ -126,13 +152,24 @@
     if (t === undefined && !depth) t = joined(core, depth, new Set());
     return t;
   }
+  function endsOf(nodes) { // where each of them ends in their text without the spaces in excess
+    var s = "";
+    return [0].concat(nodes.map(function (node) {
+      s = (s + node).replace(/\s+/g, " ").replace(/^ /, "");
+      return s.length;
+    }));
+  }
   var known = new Map(); // a game on canvas draws the same texts at every frame
-  function remembered(core) {
-    if (known.has(core)) return known.get(core);
+  function remembered(core, nodes) { // nodes: the texts of its nodes, if they are more than one
+    var key = nodes ? nodes.join("\0") : core;
+    if (known.has(key)) return known.get(key);
     if (known.size >= 3000) known.clear();
     var t = map.get(core);
-    try { if (t === undefined) t = lookup(core, 0); } catch (e) { /* (never stop the game for a text) */ }
-    known.set(core, t);
+    try {
+      if (t === undefined) t = nodes ? withValues(core, 0, endsOf(nodes)) : lookup(core, 0);
+      if (t === undefined && nodes) t = withNumber(core);
+    } catch (e) { /* (never stop the game for a text) */ }
+    known.set(key, t);
     // the game shows again what it reads in the page ("Bonus 5" -> "Bonus +5"): a translation is not a text of the game
     var ours = t === undefined ? "" : t.replace(/\s+/g, " ").trim();
     if (ours && !map.has(ours) && !known.has(ours)) known.set(ours, undefined);
@@ -141,10 +178,12 @@
 
   var ATTRIBUTES = ["title", "placeholder", "aria-label", "alt"];
   var IGNORE = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, NOSCRIPT: 1, CODE: 1, PRE: 1 };
-  var writtenText = new WeakMap(); // text node -> {ours: value written by us, game: the text of the game}
+  // text node -> {ours: value written by us, game: the text of the game, run: true if translated with those beside it}
+  var writtenText = new WeakMap();
   var writtenAttr = new WeakMap(); // element -> {attribute: value written by us}
 
-  function translate(s, beside) { // beside: there is something else next to the text, perhaps a value in its tag
+  // beside: there is something else next to the text, perhaps a value in its tag; nodes: see remembered
+  function translate(s, beside, nodes) {
     // no minimum length: in Japanese/Chinese/Korean a menu can be 1-2 characters
     if (typeof s !== "string" || !s || s.length > 2000) return null;
     if (RPGMAKER && s.length < 2) return null; // (it draws the sentences one letter at a time)
@@ -152,7 +191,7 @@
     if (t === undefined) {
       var core = s.replace(/\s+/g, " ").trim();
       if (!core) return null;
-      t = remembered(core);
+      t = remembered(core, nodes);
       if (t === undefined && beside && PIECES.hasOwnProperty(core)) t = PIECES[core];
       if (t === undefined) return null;
     }
@@ -173,28 +212,107 @@
     return false;
   }
 
+  // React and the like make a text node for each piece of a sentence: "You have " "5" " coin" "s". They keep them, and
+  // later they write only those that change: they are translated together and none is removed, and what the game wrote
+  // in each is remembered, to begin again from it when one changes.
+  var MAX_RUN = 40;
+  var EMPTY = "\uFEFF"; // (not "", where a game that first looks at what is in the page would not write its "")
+  function textBeside(n, side) {
+    do n = n[side]; while (n && n.nodeType === 8); // (some put a comment between them)
+    return n && n.nodeType === 3 ? n : null;
+  }
+  function runOf(n) { // (at most MAX_RUN on each side)
+    var run = [n], k, i;
+    for (k = n, i = 0; i < MAX_RUN && (k = textBeside(k, "previousSibling")); i++) run.unshift(k);
+    for (k = n, i = 0; i < MAX_RUN && (k = textBeside(k, "nextSibling")); i++) run.push(k);
+    return run;
+  }
+  function gameText(n) {
+    var last = writtenText.get(n), current = n.nodeValue, more = last && last.ours ? last.ours.length : -1;
+    // el.textContent += "x": the game writes a text one letter at a time, after what it reads, which is the translation
+    // (or one word at a time: with more, it is another text that happens to begin like the translation)
+    return more >= 0 && current.slice(0, more) === last.ours && /^\s*\S*\s*$/.test(current.slice(more)) ?
+      last.game + current.slice(more) : current;
+  }
+  // The translation divided among the nodes of these texts. The numbers stay in theirs, if they are in the same order:
+  // the game may read them there.
+  function divided(t, texts) {
+    var output = texts.map(function (text) { return text && EMPTY; }), from = 0, free = -1;
+    for (var i = 0; i <= texts.length; i++) {
+      var number = i < texts.length && /\d/.test(texts[i]) && onlyNumbers(texts[i]);
+      var at = i === texts.length ? t.length : number ? t.indexOf(texts[i], from) : -1;
+      if (at < 0) {
+        if (free < 0 || !texts[free].trim()) free = i; // (Vue has empty nodes at the ends of a list)
+        continue;
+      }
+      if (at > from && free < 0) return texts.map(function (text, k) { return k ? text && EMPTY : t; });
+      if (at > from) output[free] = t.slice(from, at);
+      if (number) output[i] = texts[i];
+      from = at + (number ? texts[i].length : 0);
+      free = -1;
+    }
+    return output;
+  }
+
+  function fixed(p) { return p.isContentEditable || keyContext(p); }
+  function writeNode(n, t, game, run) {
+    var p = n.parentNode;
+    // <option> without value: its value is the text, which the game may read as data
+    if (p.nodeName === "OPTION" && !p.hasAttribute("value")) p.setAttribute("value", p.value);
+    writtenText.set(n, { ours: t, game: game, run: run });
+    if (t !== n.nodeValue) n.nodeValue = t;
+  }
+
+  // What to write in each of the nodes of these texts, undefined for those to look at by themselves. They are a
+  // sentence, or have some in them: "You have " "5" " coins", and " (+" "3" " bonus)" from another part of the code.
+  var MAX_DIVIDED = 12, lastRun = { key: null, output: null }; // (every node of a run asks for the same)
+  function sentencesIn(texts, cuts, beside) {
+    var key = texts.join("\0") + "\0" + beside, output = [];
+    if (lastRun.key === key) return lastRun.output;
+    var whole = translate(texts.join(""), beside, texts);
+    if (whole !== null) output = divided(whole, texts);
+    // (not with a node for each letter: what is found would be a part of a longer sentence)
+    else if (texts.length <= MAX_DIVIDED && cuts.filter(Boolean).length * 3 <= texts.length) {
+      for (var i = 0; i < texts.length; i++) {
+        for (var j = texts.length; j > i + 1 && !cuts[i] && texts[i].trim(); j--) {
+          if (cuts[j] || !texts[j - 1].trim()) continue;
+          var part = texts.slice(i, j), t = translate(part.join(""), false, part);
+          if (t === null) continue;
+          divided(t, part).forEach(function (text, k) { output[i + k] = text; });
+          i = j - 1;
+          break;
+        }
+      }
+    }
+    lastRun = { key: key, output: output };
+    return output;
+  }
+
   function textNode(n) {
     var p = n.parentNode;
     if (!p || IGNORE[p.nodeName]) return;
-    var current = n.nodeValue, game = current, last = writtenText.get(n);
-    var beside = !!(n.previousSibling || n.nextSibling);
-    if (last && last.ours === current) return;
-    // el.textContent += "x": the game writes a text one letter at a time, after what it reads, which is the translation
-    // (or one word at a time: with more, it is another text that happens to begin like the translation)
-    if (last && last.ours && current.slice(0, last.ours.length) === last.ours &&
-        /^\s*\S*\s*$/.test(current.slice(last.ours.length))) {
-      game = last.game + current.slice(last.ours.length);
-    }
-    var t = translate(game, beside);
+    var run = runOf(n), many = run.length > MAX_RUN; // (many: they are not the pieces of a sentence)
+    if (run.length === 1) { oneNode(n, !!(n.previousSibling || n.nextSibling), false); return; }
+    var texts = run.map(gameText), beside = !!(run[0].previousSibling || run[run.length - 1].nextSibling);
+    var cuts = texts.map(function (text, i) { return i > 0 && sameWord(texts[i - 1], text); }); // "coin" "s"
+    var output = many || fixed(p) ? [] : sentencesIn(texts, cuts, beside);
+    run.forEach(function (node, i) {
+      if (output[i] !== undefined) { writeNode(node, output[i], texts[i], true); return; }
+      // by itself, but never a word that goes on in the next. (many: also those translated when they were fewer)
+      var written = many && node !== n && writtenText.get(node);
+      if (!many || node === n || written && written.run) oneNode(node, true, cuts[i] || cuts[i + 1]);
+    });
+  }
+
+  function oneNode(n, beside, cut) { // cut: only a part of a word is in it
+    var current = n.nodeValue, game = gameText(n), last = writtenText.get(n), same = last && last.ours === current;
+    if (same && !last.run && !cut && last.game !== current) return; // (the game's text put back is looked at again)
+    var t = cut ? null : translate(game, beside);
     if (t === null && game !== current) {
-      t = translate(current, beside);
+      t = same || cut ? null : translate(current, beside);
       if (t === null) t = game; else game = current;
     }
-    if (t === null || p.isContentEditable || keyContext(p)) return;
-    // <option> without value: its value is the text, which the game may read as data
-    if (p.nodeName === "OPTION" && !p.hasAttribute("value")) p.setAttribute("value", p.value);
-    writtenText.set(n, { ours: t, game: game });
-    if (t !== current) n.nodeValue = t;
+    if (t !== null && !fixed(n.parentNode)) writeNode(n, t, game, false);
   }
 
   function attribute(el, name, v) {
@@ -236,21 +354,28 @@
   }
 
   var observer = new MutationObserver(function (mutations) {
-    var added = new Set();
+    var added = new Set(), around = [];
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
       if (m.type === "characterData") textNode(m.target);
       else if (m.type === "attributes") element(m.target);
-      else for (var j = 0; j < m.addedNodes.length; j++) {
-        var node = m.addedNodes[j], gone = writtenText.get(m.removedNodes[j]); // (textContent = ... makes a new node)
-        if (gone && node.nodeType === 3 && !writtenText.has(node)) writtenText.set(node, gone);
-        added.add(node);
+      else {
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          var node = m.addedNodes[j], gone = writtenText.get(m.removedNodes[j]); // (textContent = ... makes a new node)
+          if (gone && !gone.run && node.nodeType === 3 && !writtenText.has(node)) writtenText.set(node, gone);
+          added.add(node);
+        }
+        around.push([m.previousSibling, "previousSibling"], [m.nextSibling, "nextSibling"]);
       }
     }
     // visit only the added nodes whose ancestor was not already added in the same round
     added.forEach(function (n) {
       for (var a = n.parentNode; a; a = a.parentNode) if (added.has(a)) return;
       if (n.isConnected !== false) visit(n);
+    });
+    around.forEach(function (place) { // the texts beside a node that has come or gone: another sentence, now
+      var n = place[0] && (place[0].nodeType === 8 ? textBeside(place[0], place[1]) : place[0]);
+      if (n && n.nodeType === 3) textNode(n);
     });
   });
   observer.observe(document.documentElement || document, {

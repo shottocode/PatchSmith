@@ -92,7 +92,7 @@ NOTE_WORDS = {
 # what to say at the second attempt, for each reason of translation_problems and of _problems
 ADVICE_WORDS = {
     "placeholders": "copy every marker like [[0]] exactly as written, none missing and none added",
-    "different numbers": "keep every number exactly as in the original",
+    "different numbers": "every number must keep its value: none changed, missing or added",
     "different line breaks": "keep the same line breaks",
     "line break added": "write it on one line",
     "abnormal length": "translate all of the text and nothing else",

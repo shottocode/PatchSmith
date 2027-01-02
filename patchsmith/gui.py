@@ -63,6 +63,7 @@ FOLLOW_GLOSSARY = ("local", "ai")  # the translators that use the terms of the g
 PREFLIGHT_WINDOWS = {"GAME_OPEN": ("The game is open", "warning"), "LANGUAGE": ("Language to check", "warning"),
                         "READ_ONLY": ("Protected game folder", "error"),
                         "DISK_SPACE": ("Low free space", "warning"),
+                        "WRITING": ("Language hard to read", "warning"),
                         "TRANSLATOR_PAUSED": ("Translator paused", "warning"),
                         "SAME_GAME": ("Same game already translated?", "question")}
 _STOPPED = object()  # result of a work stopped with the "Stop" button

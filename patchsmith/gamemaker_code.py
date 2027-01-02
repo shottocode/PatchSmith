@@ -827,6 +827,8 @@ class Analysis:
 _IDENTIFIER = re.compile(r"^[A-Za-z]\w*$")
 _FILE = re.compile(r"[\\/]\w|\.\w{2,4}$|^\w+://|^#[0-9A-Fa-f]{6}$|^[\w.-]+@[\w.-]+$")
 _WORD = re.compile(r"[^\W\d_]{2,}")
+_STOP = re.compile("[.!?\u2026\u3002\uff01\uff1f\u061f]")
+_IDEOGRAPHIC = re.compile("[\u3040-\u30ff\u3400-\u9fff]")  # kana and ideograms
 _LOWERCASE = re.compile(r"[a-z]{2,}$")
 _KEYBOARD = re.compile(r"(enter|space(bar)?|shift|ctrl|alt|esc|escape|tab|backspace|caps(lock)?|insert|del|"
                        r"page(up|down)|num(pad|lock)|wasd|[lrm]mb)$")
@@ -855,12 +857,14 @@ def lone_word(text):
 
 
 def sentence(text):
-    """True if it is clearly a sentence: at least four words, and one of the signs or capitals of a sentence."""
+    """True if it is clearly a sentence: at least four words, and one of the signs or capitals of a sentence. Japanese
+    and Chinese have no spaces and no capitals, Korean, Arabic and others no capitals and longer words."""
     s = text.strip()
-    words = _WORD.findall(s)
-    if len(words) < 4 or _FILE.search(s) or re.search(r"[{};=<>|]|\w_\w|\(\)", s):
+    if not _STOP.search(s) or _FILE.search(s) or re.search(r"[{};=<>|]|\w_\w|\(\)", s):
         return False
-    return bool(re.search(r"[.!?\u2026]", s)) and (s[0].isupper() or s[0] in "\"'\u00ab\u201c\u00bf\u00a1*([")
+    words, capitals = len(_WORD.findall(s)), any(c.lower() != c.upper() for c in s)
+    return words >= 4 and (s[0].isupper() or s[0] in "\"'\u00ab\u201c\u00bf\u00a1*([") or \
+        words >= 3 and not capitals and len(s) >= 8 or len(_IDEOGRAPHIC.findall(s)) >= 6
 
 
 _SIGNS = set("#$%&*+/<=>@[\\]^_`{|}~")
@@ -908,6 +912,9 @@ class CodeTexts:
             else:
                 self.kept[i] = UNSURE
         self.source = language.detect([code.strings[i] for i in good])[0]
+        letters = collections.Counter(tuple(language.own_letters(code.strings[i])) for i in good)
+        self._also = {own[0] for own, n in letters.items() if len(own) == 1 and n >= 3}  # the languages surely there
+        self._neither = sum(n for own, n in letters.items() if len(own) > 1) >= 2  # Belarusian: not Russian, nor...
         self.drawn = {i for i in self.kept if SHOWN in shown[code.strings[i]]}  # surely shown, and still kept
         self.placed = sorted(t for t in placed if not self._other_language(t))
         self.units, self._hashes = [], set()
@@ -933,10 +940,16 @@ class CodeTexts:
 
     def _other_language(self, text):
         """True for a sentence that is surely not in the language of most of the others, or a text in another alphabet
-        (a game with more languages written in its code)."""
+        (a game with more languages written in its code). In the same alphabet, if it has the letters of the other
+        language, or the code surely has that language too: a label of ideograms is also Japanese."""
         found, how = language.detect([text])
-        by_alphabet = "characters" in how or "ideograms" in how or "alphabet" in how
-        return found.split("-")[0] != self.source.split("-")[0] and (by_alphabet or "high" in how and sentence(text))
+        found, source = found.split("-")[0], self.source.split("-")[0]
+        if found == source:
+            return False
+        if {found, source} in ({"ja", "zh"}, {"ru", "uk"}):
+            own = language.own_letters(text)
+            return not self._neither and (own == [found] if own else found in self._also)
+        return "characters" in how or "ideograms" in how or "alphabet" in how or "high" in how and sentence(text)
 
     def texts(self):
         return self.units
@@ -944,7 +957,8 @@ class CodeTexts:
     def _doubtful(self):
         """The texts that may be shown, or not."""
         return [self.strings[i] for i, why in self.kept.items() if why not in (NO_WORDS, NAME, OTHER_LANGUAGE)
-                and (sentence(self.strings[i]) or why == UNSURE and label(self.strings[i]))]
+                and (sentence(self.strings[i]) or why == UNSURE and label(self.strings[i]))
+                and not self._other_language(self.strings[i])]
 
     def _seen(self):
         """The texts that the player surely sees in the original language: those drawn that the game also uses to work
@@ -969,7 +983,9 @@ class CodeTexts:
         for i in set(self.kept) | {i for i, _ in self.units}:
             if sentence(self.strings[i]):
                 found, how = language.detect([self.strings[i]])
-                output[found] += "medium" not in how and "unknown" not in how and "unrecognized" not in how
+                base = found.split("-")[0]
+                output[found] += "medium" not in how and "unknown" not in how and "unrecognized" not in how and (
+                    base not in ("zh", "ru", "uk") or language.own_letters(self.strings[i]) == [base])
         return output
 
     def ready(self, i, translated):

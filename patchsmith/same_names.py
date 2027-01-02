@@ -348,7 +348,7 @@ def _heard(project, backend, orig, dest, where, names, questions):
     proposals, codes = collections.defaultdict(collections.Counter), project._protected
     for (n, _), v in zip(questions, answers):
         v = (v or "").strip().rstrip(".!:,;").strip("\"\u00ab\u00bb\u201c\u201d\u201e ")
-        v = capitalize_like(n, _without_article(v, names[n], dest))
+        v = capitalize_like(n, _without_article(v, names[n], dest), dest)
         if v and "\n" not in v and len(v.split()) <= len(n.split()) + 3 and not _less_translated(n, v, names[n]):
             proposals[n][v] += 1
     changed, pattern = {}, protected_pattern(codes())

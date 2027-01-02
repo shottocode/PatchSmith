@@ -81,6 +81,7 @@ def names_its_objects(data):
 def in_code(root, candidates):
     """Those of the candidates that are written in the game's code, except where the code only shows them."""
     candidates, found = {c for c in candidates if len(c) <= MAX_CODE_NAME}, set()
+    reader = adapter_webui.Reader(root)
     for path in adapter_webui.web_files(root) if candidates else ():
         interruption.check()
         try:
@@ -89,7 +90,7 @@ def in_code(root, candidates):
             continue
         if data is None:
             continue
-        code = adapter_webui.source(data)
+        code = reader.text(path, data)
         if not path.lower().endswith((".js", ".mjs")):
             code = "\n;\n".join(_SCRIPT.findall(code))
         found.update(candidates.intersection(_KEY.findall(code)))
@@ -332,13 +333,17 @@ def protect(profile, place, names, log=print):
     return bool(found) and not pages
 
 
+NO_TEXTS, ONLY_LETTERS = "no_texts", "only_letters"
+
+
 def left_in(profile, place):
-    """What the script in the page cannot translate (see auto.LEFT_IN), or None."""
+    """What the script in the page cannot translate (see auto.LEFT_IN), or None. NO_TEXTS or ONLY_LETTERS: there is
+    nothing to translate in the game, or only what is drawn with pictures of the letters."""
+    reports = []
     for entry in profile["file"]:
         if entry.get("format") == "web-ui":
-            report = {}
-            adapter_webui.extract_texts(os.path.dirname(place(entry["path"])), report=report)
-            for key in ("large", "letters", "drawn"):
-                if report[key]:
-                    return key
-    return None
+            reports.append({})
+            adapter_webui.extract_texts(os.path.dirname(place(entry["path"])), report=reports[-1])
+    if reports and len(reports) == len(profile["file"]) and all(r["nothing"] for r in reports):
+        return ONLY_LETTERS if any(r["letters"] for r in reports) else NO_TEXTS
+    return next((key for r in reports for key in ("large", "files", "letters", "drawn") if r[key]), None)

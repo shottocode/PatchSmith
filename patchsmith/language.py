@@ -4,6 +4,7 @@ Detection works without the network:
 - first it looks at the script (kana -> Japanese, hangul -> Korean, ideograms -> Chinese, Cyrillic...);
 - for languages with the Latin alphabet it counts the most frequent words (articles, prepositions...).
 """
+import collections
 import locale
 import re
 import sys
@@ -46,6 +47,9 @@ ENDONYM = {
 # regions where the Spanish of Latin America is used (419 = Latin America; UR: Uruguay in Python's Windows list)
 _LATIN_AMERICA = set("419 latam ar bo br bz cl co cr cu do ec gt hn mx ni pa pe pr py sv us ur uy ve".split())
 
+# the same language under another code: Norwegian (Bokmål), the former codes of Hebrew and Indonesian, Filipino
+_SAME_CODES = {"nb": "no", "iw": "he", "in": "id", "tl": "fil"}
+
 
 def comparison_key(code):
     """Key to compare two languages: the base language ('pt-BR' -> 'pt'), but Chinese by script
@@ -57,7 +61,7 @@ def comparison_key(code):
         if c == "tchinese" or any(p in ("tw", "hk", "mo", "hant") for p in c.split("-")[1:]):
             return "zh-hant"
         return "zh-hans"
-    return base
+    return _SAME_CODES.get(base, base)
 
 
 def same_language(a, b):
@@ -99,6 +103,15 @@ def best(candidates, dest_lang):
             2 if n in (key, dest.split("-")[0]) else 3
         votes.append((rank, n, c))
     return min(votes)[2] if votes else None
+
+
+def upper(text, code):
+    """A text in capitals: in Turkish and Azerbaijani the capital of 'i' is 'İ', and 'I' that of 'ı'."""
+    return (text.replace("i", "İ") if comparison_key(code) in ("tr", "az") else text).upper()
+
+
+def lower(text, code):
+    return (text.replace("I", "ı").replace("İ", "i") if comparison_key(code) in ("tr", "az") else text).lower()
 
 
 def endonym(code):
@@ -344,6 +357,16 @@ _ANY_NOT_LATIN = re.compile("|".join(r.pattern for r in _NOT_LATIN.values()))
 # (characters that Japanese does not use: its names have often no kana)
 _SIMPLIFIED = re.compile("[们这说对时为问题开关还过发现经样让给从战击级启动伤敌选择获进设见长门头东车马书买无]")
 _TRADITIONAL = re.compile("[們這說對會來國關沒發經樣點讓從戰擊啟擇將與裡麼嗎]")
+_OWN_LETTERS = (("zh", re.compile("%s|%s" % (_SIMPLIFIED.pattern, _TRADITIONAL.pattern))), ("ja", _NOT_LATIN["kana"]),
+                ("ru", re.compile("[ыэёъ]")), ("uk", re.compile("[іїєґ]")))
+
+
+def own_letters(text):
+    """The languages that the letters of a text belong to, among those that share ideograms or Cyrillic: ["zh"] for
+    "设置", ["uk"] for "Їжа", none for "設定" (also Japanese) and "Меч" (also Ukrainian), two for a text in a language
+    that has the letters of both (Belarusian, Kazakh)."""
+    low = text.lower()
+    return [code for code, letters in _OWN_LETTERS if letters.search(low)]
 
 
 def of_sentence(text):
@@ -382,6 +405,69 @@ def of_sentence(text):
     return best[0] if most >= 2 and len(best) == 1 else None
 
 
+# --- a game translated only in part -------------------------------------------------------------
+
+_ALPHABETS = {"ja": {"kana", "han"}, "zh": {"han"}, "ru": {"cyrillic"}, "uk": {"cyrillic"}}
+_SENTENCE_END = re.compile("[.!?\u2026\u3002\uff01\uff1f\u061f\u0964][\"'\u201d\u2019\u00bb)\u300d\u300f\uff09]*\\s*$")
+
+
+def _alphabet(code):
+    """The writing systems of a language."""
+    base = code.split("-")[0]
+    return _ALPHABETS.get(base) or {base if base in _NOT_LATIN else "latin"}
+
+
+def _written_in(text, alphabet):
+    """True if more than half of a text is in these writing systems (not the Latin one). An ideogram or a kana counts
+    for two and a half letters, as in backend._weight: a sentence has that many fewer."""
+    if text.isascii() or text.strip() in ENDONYMS:
+        return False
+    text = _MARKUP.sub(" ", text)
+    theirs = rest = 0
+    for name, pattern in _NOT_LATIN.items():
+        n = len(pattern.findall(text)) * (2.5 if name in ("kana", "han", "ko") else 1)
+        theirs, rest = (theirs + n, rest) if name in alphabet else (theirs, rest + n)
+    return theirs > rest + len(_LETTER.findall(_ANY_NOT_LATIN.sub("", text)))
+
+
+def only_sentences(code, dest):
+    """True if what is still in 'code' can't be told from its alphabet: only for whole sentences it is sure."""
+    return "latin" in _alphabet(code) or bool(_alphabet(code) & _alphabet(dest))
+
+
+def still_in(text, code, dest):
+    """True if a text of a game in the language 'dest' is surely still in 'code' (see left_in)."""
+    if only_sentences(code, dest):
+        return same_language(of_sentence(text), code)
+    return _written_in(text, _alphabet(code))
+
+
+def left_in(texts, found, dest):
+    """The language of the texts still to translate in a game that someone has translated only in part into 'dest', None
+    if it is not such a game. found: the language of the whole game (see detect). A few texts are no part of a game:
+    the credits, a song, the names of the languages. Nor are they if they are in several languages: the game has them
+    all."""
+    texts = list(dict.fromkeys(texts))
+    total, sure = len(texts), collections.Counter(filter(None, map(of_sentence, texts)))
+    least = max(5, min(20, 0.2 * total), 0.03 * total)
+    done = sum(n for code, n in sure.items() if code.split("-")[0] == dest.split("-")[0])
+    ours = _alphabet(dest)
+    if found.split("-")[0] != dest.split("-")[0]:  # most of it is still to translate
+        return found if ours == {"latin"} != _alphabet(found) and done >= least else None
+    others = sum(sure.values()) - done
+    foreign = [t for t in texts if _written_in(t, _NOT_LATIN.keys() - ours)]
+    if len(foreign) >= least:
+        code = detect(foreign)[0]
+        rest = [t for t in foreign if still_in(t, code, dest)]
+        if len(rest) >= least and sure[code] >= 0.7 * others and (
+                len(rest) >= 0.2 * total or sum(bool(_SENTENCE_END.search(t)) for t in rest) >= 0.2 * len(rest)):
+            return code
+    code, n = max(((c, n) for c, n in sure.items() if c.split("-")[0] != dest.split("-")[0]), key=lambda x: x[1],
+                  default=(None, 0))
+    # (a real game in English has a fifth of its sentences in French)
+    return code if n >= max(20, 0.3 * (done + others)) and n >= 0.7 * others else None
+
+
 def _writing_system(c):
     o = ord(c)
     for name, ranges in _WRITING_SYSTEMS:
@@ -393,7 +479,10 @@ def _writing_system(c):
 
 def detect(texts, maximum=200_000):
     """(code, description) of the prevailing language in the texts. ('en', ...) if it cannot be told."""
-    sample = "\n".join(texts)[:maximum]
+    sample = "\n".join(texts)
+    if len(sample) > maximum:  # from the whole game: a translation left halfway has only its start
+        piece, step = maximum // 20, (len(sample) - maximum // 20) // 19
+        sample = "\n".join(sample[i * step:i * step + piece] for i in range(20))
     counts = {}
     for c in sample:
         s = _writing_system(c)

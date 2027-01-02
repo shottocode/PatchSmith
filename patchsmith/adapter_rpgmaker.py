@@ -995,7 +995,7 @@ def learn(files, settings, widths, old, title, search):
     """Completes the settings with what the texts of the game say (the same for every version of the engine): actors,
     length of the lines, names that stay in the original (keep) or that are not to be translated (names). files:
     [(path, RpgMakerFile)]; search: the function that says which names the game looks up. Returns those names."""
-    actors, common, candidates, boxes = {}, set(), set(), set()
+    actors, said, candidates, boxes = {}, [], set(), set()
     for _full, f in files:
         if f.name == "actors.json":
             actors = {str(a["id"]): a["name"] for a in f.data if isinstance(a, dict) and _whole(a.get("name"))
@@ -1006,8 +1006,8 @@ def learn(files, settings, widths, old, title, search):
                 if u.kind != "choice" or u.text.strip().lower() not in _PLAIN_CHOICES:
                     candidates.add(u.text.strip())
             elif u.kind in MESSAGES or u.kind == "help":
-                common |= game_names.common_words([visible(u.text)])
-    settings["actors"] = actors
+                said.append(visible(u.text))
+    settings["actors"], common = actors, game_names.common_words(said)
     settings["widths"], settings["join"], settings["help_rows"] = _sizes(
         [f for _, f in files], settings, Ruler(settings, widths))
     if old and old.get("join"):
@@ -1019,6 +1019,7 @@ def learn(files, settings, widths, old, title, search):
     settings["names"] = list(dict.fromkeys(
         proper + ([title.strip()] if _whole(title) and _has_words(title) and not ideographic(title) else [])))
     settings["keep"] = sorted(kept | set(proper))
+    common |= game_names.roles(said) if boxes else set()
     settings["boxes"] = sorted(n for n in boxes - kept - set(proper) if game_names.ordinary(visible(n), common))
     return sorted(kept - set(proper))
 

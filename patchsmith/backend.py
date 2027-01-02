@@ -661,16 +661,95 @@ _ENGLISH_WORDS = re.compile(r"\b(the|of|and|you|your|to|is|are|with|for|this|tha
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _ENDS_SENTENCE = re.compile(r"[.!?:;\u2026\u3002\uff01\uff1f][\"')\]\u201d\u00bb\u300d\u300f\uff09]*$")
 # numbers in words accepted in place of digits ("1 or more" -> "uno o piu'"): only unambiguous words (no articles
-# like 'un'/'a', no 'sei' which is also 'tu sei')
+# like 'un'/'a', no 'sei' which is also 'tu sei'). English and the ideograms have their own reader (_english_values,
+# _ideogram_values); for a language that is not here see _numbers_in_words
+_KOREAN_COUNTER = r"(?=\s?(?:개|명|번|마리|배|시간|가지|장|자루|달|사람|권|쌍))"
 _NUMBERS_IN_WORDS = {
+    "en": {}, "zh": {},
     "it": {1: "uno|una", 2: "due", 3: "tre", 4: "quattro", 5: "cinque", 7: "sette", 8: "otto", 9: "nove", 10: "dieci"},
-    "en": {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"},
-    "fr": {2: "deux", 3: "trois", 4: "quatre", 5: "cinq", 6: "six", 7: "sept", 8: "huit", 9: "neuf", 10: "dix"},
-    "es": {2: "dos", 3: "tres", 4: "cuatro", 5: "cinco", 6: "seis", 7: "siete", 8: "ocho", 9: "nueve", 10: "diez"},
-    "de": {2: "zwei", 3: "drei", 4: "vier", 5: "f\u00fcnf", 6: "sechs", 7: "sieben", 8: "acht", 9: "neun", 10: "zehn"},
-    "pt": {2: "dois|duas", 3: "tr\u00eas", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete", 8: "oito", 9: "nove",
-           10: "dez"},
+    "fr": {1: "une?(?= ou plus)", 2: "deux", 3: "trois", 4: "quatre", 5: "cinq", 6: "six", 7: "sept",
+           8: "huit", 9: "neuf", 10: "dix"},
+    "es": {1: "un[oa]?(?= o más)", 2: "dos", 3: "tres", 4: "cuatro", 5: "cinco", 6: "seis", 7: "siete",
+           8: "ocho", 9: "nueve", 10: "diez"},
+    "de": {1: "eine?[nr]?(?= oder mehr)", 2: "zwei", 3: "drei", 4: "vier", 5: "fünf", 6: "sechs",
+           7: "sieben", 8: "acht", 9: "neun", 10: "zehn"},
+    "pt": {1: "uma?(?= ou mais)", 2: "dois|duas", 3: "três", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete",
+           8: "oito", 9: "nove", 10: "dez"},
+    "ru": {1: "один|одн(?:а|о|у|ого|ой|ому|им|ом)", 2: "дв(?:а|е|ух|ум|умя|ое|оих|оим)",
+           3: "три|тр(?:[её]х|[её]м|емя|ое|оих|оим)", 4: "четыр(?:е|[её]х|[её]м|ьмя)|четверо|четверых",
+           5: "пят(?:ь|и|ью|еро|ерых)", 6: "шест(?:ь|и|ью|еро)", 7: "сем(?:ь|и|еро)", 8: "вос(?:емь|ьми|емью|ьмью)",
+           9: "девят(?:ь|и|ью)", 10: "десят(?:ь|и|ью)"},
+    "uk": {1: "один|одн(?:а|е|у|ого|ієї|ому|им|ією)", 2: "дв(?:а|і|ох|ом|ома|оє)", 3: "три|тр(?:ьох|ьом|ьома|оє)",
+           4: "чотири|чотир(?:ьох|ьом|ма)|четверо", 5: "п['’ʼ]ят(?:ь|и|ьох|еро)", 6: "шість|шести|шістьох",
+           7: "сім|семи|сімох", 8: "вісім|восьми|вісьмох", 9: "дев['’ʼ]ят(?:ь|и|ьох)", 10: "десят(?:ь|и|ьох)"},
+    "pl": {1: "jeden|jedn(?:a|o|ą|ego|ej|emu|ym)", 2: "dwa|dwie|dwaj|dwóch|dwom|dwoma|dwiema|dwoje",
+           3: "trzy|trzej|trzech|trzem|trzema|troje", 4: "czter(?:y|ej|ech|em|ema)|czworo", 5: "pięć|pięciu|pięcioro",
+           6: "sześć|sześciu", 7: "siedem|siedmiu", 8: "osiem|ośmiu", 9: "dziewięć|dziewięciu",
+           10: "dziesięć|dziesięciu"},
+    "cs": {1: "jeden|jedn(?:a|o|u|oho|é|om|ím)", 2: "dva|dvě|dvou|dvěma", 3: "tři|tří|třem|třemi|třech",
+           4: "čtyři|čtyř|čtyřem|čtyřmi|čtyřech", 5: "pět|pěti", 6: "šest|šesti", 7: "sedm|sedmi", 8: "osm|osmi",
+           9: "devět|devíti", 10: "deset|deseti|desíti"},
+    "tr": {1: "bir", 2: "iki(?:si)?", 3: "üç|üçü", 4: "dört|dördü", 5: "beş|beşi", 6: "altı", 7: "yedi", 8: "sekiz",
+           9: "dokuz", 10: "on"},
+    "ja": {1: "ひとつ|ひとり", 2: "ふたつ|ふたり", 3: "みっつ", 4: "よっつ", 5: "いつつ", 6: "むっつ", 7: "ななつ",
+           8: "やっつ", 9: "ここのつ"},
+    "ko": {1: "하나(?!님)|한" + _KOREAN_COUNTER, 2: "둘(?!러)|두" + _KOREAN_COUNTER, 3: "셋|세" + _KOREAN_COUNTER,
+           4: "넷|네" + _KOREAN_COUNTER, 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열" + _KOREAN_COUNTER},
 }
+# only before a multiplier ('ventimila'): alone 'venti' are also the winds
+_TENS_IN_WORDS = {
+    "it": "venti trenta quaranta cinquanta sessanta settanta ottanta novanta cento",
+    "fr": "vingt trente quarante cinquante soixante soixante-dix quatre-vingts? quatre-vingt-dix cent",
+    "es": "veinte treinta cuarenta cincuenta sesenta setenta ochenta noventa cien",
+    "de": "zwanzig dreißig vierzig fünfzig sechzig siebzig achtzig neunzig (?:ein)?hundert",
+    "pt": "vinte trinta quarenta cinquenta sessenta setenta oitenta noventa cem",
+    "ru": "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто сто",
+    "uk": "двадцять тридцять сорок п['’ʼ]ятдесят шістдесят сімдесят вісімдесят дев['’ʼ]яносто сто",
+    "pl": "dwadzieścia trzydzieści czterdzieści pięćdziesiąt sześćdziesiąt siedemdziesiąt osiemdziesiąt "
+          "dziewięćdziesiąt sto",
+    "cs": "dvacet třicet čtyřicet padesát šedesát sedmdesát osmdesát devadesát sto",
+    "tr": "yirmi otuz kırk elli altmış yetmiş seksen doksan yüz",
+}
+# thousand, million, billion (10^9), after digits or a number in words: "3 milioni", "10mila", "dieci mila"
+_MULTIPLIER_WORDS = {
+    "en": ("thousand", "million|mln", "billion|bln"),
+    "it": ("mila|mille", "milion[ei]|mln|mio", "miliard[oi]|mld|mrd"),
+    "fr": ("mille", "millions?", "milliards?"),
+    "es": ("mil", "mill(?:ón|on|ones)", "mil millones"),
+    "de": ("(?:ein)?tausend|tsd", "million(?:en)?|mio", "milliarden?|mrd"),
+    "pt": ("mil", "milh(?:ão|ões)", "mil milhões|bilh(?:ão|ões)"),
+    "ru": ("тысяч[аиуе]?|тыс", r"миллион\w{0,3}|млн", r"миллиард\w{0,3}|млрд"),
+    "uk": ("тисяч[аіуе]?|тис", r"мільйон\w{0,3}|млн", r"мільярд\w{0,3}|млрд"),
+    "pl": (r"tysi[ąę]c\w{0,3}|tys", r"milion\w{0,3}|mln", r"miliard\w{0,3}|mld"),
+    "cs": (r"tisíc\w{0,3}|tis", r"mili[oó]n\w{0,3}", r"miliard\w{0,3}|mld"),
+    "tr": ("bin", "milyon", "milyar"), "nl": ("duizend", "miljoen", "miljard"), "hu": ("ezer", "millió", "milliárd"),
+    "sv": ("tusen", "miljon(?:er)?", "miljard(?:er)?"), "da": ("tusind", "million(?:er)?", "milliard(?:er)?"),
+    "no": ("tusen", "million(?:er)?", "milliard(?:er)?"), "id": ("ribu", "juta", "miliar"),
+    "vi": ("nghìn|ngàn", "triệu", "tỷ|tỉ"), "ar": ("ألف|آلاف", "مليون|ملايين", "مليار"),
+}
+# (not "Chapter 2 Mila's Secret")
+_MULTIPLIER = r"[\s-]?(?i:(%s)|(%s)|(%s))(?![\w'’])" % tuple(
+    "|".join(words[n] for words in _MULTIPLIER_WORDS.values()) for n in (2, 1, 0))
+# (these patterns start at the first digit: from each one of a long row, a translator stuck on "1111..." took minutes)
+_MULTIPLIED = re.compile(r"(?<!\d)(\d+(?:\.\d+)?)" + _MULTIPLIER)
+_ENGLISH_MIL = re.compile(r"(?<=\d)\s?mil\b", re.I)  # "5 mil" is 5000 in Spanish, five million in an English game
+# the Turkish "bin" is a thousand, the German one is "am": "Seit 2019 bin ich hier"
+_GERMAN_I, _GERMAN_AM = re.compile(r"\bich\b", re.I), re.compile(r"\bbin\b", re.I)
+# the same in ideograms and in Korean, where the digits alone are another number ("1万円" is not 1 yen). Not 兆 and 조,
+# which are also "mega" and "team"; nor 万能, 万圣节, 百合, nor the 千 of the Chinese units (50千克 is 50 kg, 5千米 5 km)
+_IDEOGRAM_MULTIPLIERS = {"百": 100, "백": 100, "千": 1000, "천": 1000, "万": 10000, "萬": 10000, "만": 10000,
+                         "億": 10 ** 8, "亿": 10 ** 8, "억": 10 ** 8}
+_IDEOGRAM_GROUP = (r"(?<!\d)\d+(?:[.,]\d{3})*(?:[.,]\d+)?(?:[百백千천][万萬만億亿억]?|[万萬만億亿억])"
+                   r"(?![能圣聖合]|(?<=千)(?:克(?!拉)|米(?![ドル国國])|[瓦卡赫焦帕伏]))")
+_IDEOGRAM_MULTIPLIED = re.compile(r"(?:%s)+(?:\d{2,4}(?!\d))?" % _IDEOGRAM_GROUP)
+_IDEOGRAM_PIECE = re.compile(r"(\d+(?:[.,]\d+)*)([^\d.,]*)")
+_IDEOGRAMS = dict({c: n for n, c in enumerate("〇一二三四五六七八九")}, **{
+    "零": 0, "两": 2, "兩": 2, "十": 10, "百": 100, "千": 1000, "万": 10000, "萬": 10000, "億": 10 ** 8, "亿": 10 ** 8})
+_IDEOGRAM_NUMBER = re.compile(r"(?<![\d数數幾几])[%s]+" % "".join(_IDEOGRAMS))
+# words with an ideogram of a number that say no number: a lost digit cannot be there
+_NOT_IDEOGRAM_NUMBERS = re.compile("(?<!第)一(?:緒|定|直|般|样|樣|番|切|旦|起|体|體|部|瞬|方|些|下|点|點|边|邊|种|種)|"
+                                   "十分(?![後后間间钟鐘以])|十字|(?<![一二三四五六七八九两兩])千万|万一|萬一|統一|"
+                                   "统一|唯一|百合|万能|萬能|三角|三日月")
 # the same for ordinals ("2nd" -> "secondo"), in all their forms (gender, plural, German cases)
 _ORDINALS_IN_WORDS = {
     "it": {1: "prim[oaie]", 2: "second[oaie]", 3: "terz[oaie]", 4: "quart[oaie]", 5: "quint[oaie]", 6: "sest[oaie]",
@@ -686,8 +765,31 @@ _ORDINALS_IN_WORDS = {
            6: "sechste[nrsm]?", 7: "sieb(?:en)?te[nrsm]?", 8: "achte[nrsm]?", 9: "neunte[nrsm]?", 10: "zehnte[nrsm]?"},
     "pt": {1: "primeir[oa]s?", 2: "segund[oa]s?", 3: "terceir[oa]s?", 4: "quart[oa]s?", 5: "quint[oa]s?",
            6: "sext[oa]s?", 7: "s\u00e9tim[oa]s?", 8: "oitav[oa]s?", 9: "non[oa]s?", 10: "d\u00e9cim[oa]s?"},
+    "ru": {n: word + "(?:ый|ий|ой|ая|ое|ые|ого|ому|ым|ом|ых|ую|ыми)" for n, word in enumerate(
+        "перв втор - четв[её]рт пят шест седьм восьм девят десят".split(), 1)},
+    "uk": {n: word + "(?:ий|а|е|і|ого|ої|ому|ій|им|ою|их|у|ими)" for n, word in enumerate(
+        "перш друг - четверт п['’ʼ]ят шост сьом восьм дев['’ʼ]ят десят".split(), 1)},
+    "pl": {n: word + "(?:[yiaeą]|i?ego|i?ej|i?emu|[yi]m|[yi]ch|[yi]mi|ie)" for n, word in enumerate(
+        "pierwsz drug trzeci? czwart piąt szóst siódm ósm dziewiąt dziesiąt".split(), 1)},
+    "cs": {n: word + "(?:[ýáéíou]|[éí]ho|[éí]mu|ém|[ýí]m|[ýí]ch|ou|[ýí]mi)" for n, word in enumerate(
+        "prvn druh třet čtvrt pát šest sedm osm devát desát".split(), 1)},
+    "tr": {n: word + r"\w{0,4}" for n, word in enumerate(
+        "(?:birinci|ilk) ikinci üçüncü dördüncü beşinci altıncı yedinci sekizinci dokuzuncu onuncu".split(), 1)},
+    "ja": {1: "初日|第一"}, "zh": {1: "首日|第一"}, "ko": {1: "첫"},
 }
-_ORDINAL = re.compile(r"(?<![\d.,])(\d+)(?:st|nd|rd|th|\u00b0|\u00ba|\u00aa|er|\u00e8re|e|\u00e8me)(?!\w)", re.I)
+_ORDINALS_IN_WORDS["ru"][3] = "трет(?:ий|ь(?:я|е|и|его|ей|ему|им|ем|их|ю|ими))"
+_ORDINALS_IN_WORDS["uk"][3] = "трет(?:ій|я|є|і|ього|ьої|ьому|ім|ьою|іх|ю|іми)"
+_ORDINAL = re.compile(r"(?<![\d.,])(\d+)(?:st|nd|rd|th|\u00b0|\u00ba|\u00aa|er|\u00e8re|e|\u00e8me"
+                      r"|-(?:й|я|е|го))(?!\w)", re.I)
+# a digit that says a place in a sequence, not how many: "Day 1" ("Primo giorno"), "1日目", "第3章", "2층"
+_PLACE = re.compile(r"(?:\b(?:%s)\s#?|第\s?|제\s?)(\d+)(?!\d|[.,:/-]\d|\s?%%)"
+                    r"|(?<![\d.,])(\d+)(?:.?目|階|楼|樓|층|번째|일차)" % "|".join((
+    "day|night|week|month|year|chapter|act|part|level|floor|stage|phase|round|season|episode|wave|world|mission",
+    "giorno|notte|settimana|capitolo|atto|parte|livello|piano|fase|ondata|episodio|stagione|missione",
+    "jour|nuit|chapitre|acte|partie|niveau|étage|vague|épisode|saison|día|noche|capítulo|acto|nivel|piso|oleada",
+    "dia|noite|ato|nível|andar|onda|tag|nacht|kapitel|akt|teil|stufe|etage|welle|runde|folge",
+    "день|ночь|глава|акт|часть|уровень|этаж|волна|раунд|ніч|розділ|частина|рівень|поверх|хвиля",
+    "dzień|noc|rozdział|część|poziom|piętro|fala|runda|den|kapitola|část|úroveň|patro|vlna")), re.I)
 # times: with am/pm ('8pm', '8:30 a.m.'), with the minutes ('20:00', '20h30') or in words; a number alone is not a time
 _NOON = r"\b(?:mezzogiorno|noon|midday|midi|mediod\u00eda|mittags?|meio-dia)\b"
 _MIDNIGHT = r"\b(?:mezzanotte|midnight|minuit|medianoche|mitternacht|meia-noite)\b"
@@ -703,10 +805,13 @@ _ALWAYS_OPEN = re.compile(r"(?<!\d)24\s?/\s?7(?!\d)")
 _24_OR_7 = re.compile(r"(?<!\d)(?<!\d[.,:])(?:24|7)(?![.,:]?\d|\s?%)")
 
 
-_NUMBER_WORDS = re.compile(r"\b(?:one|two|twice|double|pair|three|thrice|triple|four|five|six|seven|eight|nine|"
-                            r"ten)\b", re.I)
-_WORD_VALUE = {"one": 1, "two": 2, "twice": 2, "double": 2, "pair": 2, "three": 3, "thrice": 3, "triple": 3,
-                  "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+_ENGLISH_VALUE_WORDS = dict({w: n for n, w in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen".split(), 1)}, **{w: 10 * n for n, w in enumerate(
+        "twenty thirty forty fifty sixty seventy eighty ninety hundred".split(), 2)}, **{
+    "twice": 2, "double": 2, "doubles": 2, "pair": 2, "thrice": 3, "triple": 3, "dozen": 12,
+    "thousand": 1000, "million": 10 ** 6, "billion": 10 ** 9})
+_ENGLISH_NUMBER = re.compile(r"(?<!\d)(?<!\d[\s-])\b(?:%s)\b" % "|".join(_ENGLISH_VALUE_WORDS), re.I)
 # accented letters of each target language: an accented Latin letter that does not belong to this language (and is
 # not in the original) comes from a copied official translation ('crânio' from Portuguese)
 _LANGUAGE_LETTERS = {"it": set("àèéìíîòóùúÀÈÉÌÍÎÒÓÙÚ")}
@@ -750,47 +855,124 @@ def _without_times(text, other):
     return text, other
 
 
+def _value(parts, tens, thousands):
+    """The value of a number in words from those of its words: [5, 1000, 3, 100] = 5300. The parts from 'tens' up
+    multiply what comes before them, those from 'thousands' up all of it."""
+    total = group = last = 0
+    for v in parts:
+        if v >= thousands:
+            total, group, last = total + (group + last or 1) * v, 0, 0
+        elif v >= tens:
+            group, last = group + (last or 1) * v, 0
+        else:  # "twenty five", but 二〇二七 digit by digit
+            last = last * 10 + v if tens == 10 else last + v
+    return total + group + last
+
+
+def _english_values(text):
+    """The numbers in words of an English text: "ten thousand" = 10000, "two, three" = 2 and 3."""
+    output, parts, end = collections.Counter(), [], 0
+    for m in _ENGLISH_NUMBER.finditer(text):
+        v, last = _ENGLISH_VALUE_WORDS[m.group().lower()], parts[-1] if parts else 0
+        if parts and (v in (100, 1000, 10 ** 6, 10 ** 9) and last < v or last >= 100 and v < last or
+                      20 <= last < 100 and v < 10) and re.fullmatch(r"[\s-]+(?:and\s+)?", text[end:m.start()]):
+            parts.append(v)
+        else:
+            if parts:
+                output[_value(parts, 100, 1000)] += 1
+            parts = [v]
+        end = m.end()
+    if parts:
+        output[_value(parts, 100, 1000)] += 1
+    return output
+
+
+def _ideogram_values(text):
+    """The numbers in ideograms of a text: 三百 = 300, 二〇二七 = 2027. Many of them say no number (一緒, 千夏)."""
+    output = collections.Counter()
+    for run in _IDEOGRAM_NUMBER.findall(text):
+        parts = [_IDEOGRAMS[c] for c in run]
+        output[_value(parts, 10, 10000)] += 1
+        if len(parts) == 2 and max(parts) < 10:  # 二三日: two or three days
+            output.update(parts)
+    return output
+
+
+def _occurrences(words, text, lang="en"):
+    if not words:
+        return 0
+    return len(re.findall(words if lang in ("ja", "zh", "ko") else r"(?<!\w)(?:%s)(?!\w)" % words, text, re.I))
+
+
+def _spelled(n, lang):
+    """The words of a language for a number (a pattern), or None: from 1 to 10, and up to 100 thousands or millions."""
+    small = _NUMBERS_IN_WORDS[lang]
+    if n < 1000:
+        return small.get(n)
+    for value, words in zip((10 ** 9, 10 ** 6, 1000), reversed(_MULTIPLIER_WORDS.get(lang, ()))):
+        if n % value == 0:
+            n //= value
+            tens = _TENS_IN_WORDS[lang].split()
+            before = small.get(n) if n <= 10 else tens[n // 10 - 2] if n <= 100 and n % 10 == 0 else None
+            return r"(?:%s)[\s-]?(?:%s)" % (before, words) if before and n > 1 else words if n == 1 else None
+    return None
+
+
+def _in_words(n, text, lang):
+    """How many times a text says a number in words."""
+    if lang == "en":
+        return _english_values(text)[n]
+    ideograms = _ideogram_values(text)[n] if lang in ("ja", "zh", "ko") else 0
+    return ideograms + _occurrences(_spelled(n, lang), text, lang)
+
+
 def _numbers_in_words(o, t, dest_lang):
     """True if the difference in numbers between original and translation is explained by times written in another way
     ('8pm' -> '20:00', see _without_times) or by numbers written in words:
     - a digit missing from the translation is there as a word ('1 or more' -> 'uno o piu''), counting only the words
       beyond those that translate words of the original ('twice' -> 'due volte' does not count for a '2');
     - an extra digit in the translation translates a number in words of the original ('restore one' -> 'ripristina
-      1');
-    - the same for ordinals, only where the digit is one ('2nd anniversary' -> 'secondo anniversario', 'Third floor' ->
-      '3\u00b0 piano'; not 'Wait 2 minutes' -> 'Aspetta un secondo')."""
-    def occurrences(word, text):
-        return len(re.findall(r"(?<!\w)(?:%s)(?!\w)" % word, text, re.I)) if word else 0
+      1', 第五章 -> 'Capitolo 5'). The words of the original are never required: 一緒 is 'together';
+    - the same for ordinals, only where the digit is one or says a place ('2nd anniversary' -> 'secondo anniversario',
+      'Day 1' -> 'Primo giorno', 'Third floor' -> '3\u00b0 piano'; not 'Wait 2 minutes' -> 'Aspetta un secondo');
+    - in a language whose words are not known here, a number from 1 to 10 is missing and nothing else is wrong."""
     if _ALWAYS_OPEN.search(o) and re.search(r"(?<!\d)24(?!\d)", t):  # '24 ore su 24, 7 giorni su 7'
         o, t = _ALWAYS_OPEN.sub(" ", o), _24_OR_7.sub(" ", t)
     o, t = (_TIME_RANGE.sub(_with_half, x) for x in (o, t))
     o, t = _without_times(o, t)
     t, o = _without_times(t, o)
-    ordinals_o, ordinals_t = (collections.Counter(_ORDINAL.findall(x)) for x in (o, t))
-    in_words = collections.Counter(_WORD_VALUE[w.lower()] for w in _NUMBER_WORDS.findall(o))
-    articles = len(re.findall(r"\b(?:a|an)\b", o, re.I))  # 'a'/'an' are translated 'un'/'una'
     no, nt = collections.Counter(_numbers(o)), collections.Counter(_numbers(t))
     missing, additional = no - nt, nt - no
-    for number, count in additional.items():
-        if not number.isdigit():
-            return False
-        ordinal = min(ordinals_t[number], occurrences(_ORDINALS_IN_WORDS["en"].get(int(number)), o))
-        if in_words.get(int(number), 0) + ordinal < count:
-            return False
-    if not missing:
-        return True
-    words = _NUMBERS_IN_WORDS.get(dest_lang.split("-")[0])
-    if not words:
+    if not all(number.isdigit() and len(number) < 30 for number in [*missing, *additional]):  # '2.5': no words for it
         return False
-    ordinal_words = _ORDINALS_IN_WORDS[dest_lang.split("-")[0]]
-    for number, count in missing.items():
-        if not number.isdigit():  # '2.5': no words for decimals
+    places_o, places_t = (collections.Counter(_ORDINAL.findall(x) + ["".join(p) for p in _PLACE.findall(x)])
+                          for x in (o, t))
+    ideograms = bool(re.search("[぀-ヿ一-鿿]", o))  # the languages that the original can be written in
+    sources = ["en"] + (["ru", "uk"] if re.search("[Ѐ-ӿ]", o) else ["ko"] if re.search("[가-힣]", o) else [])
+
+    def said(n, languages):
+        return max(_in_words(n, o, x) for x in languages)
+
+    def said_place(n, languages):
+        return max(_occurrences(_ORDINALS_IN_WORDS[x].get(n), o, x) for x in languages)
+    for number, count in additional.items():
+        n, languages = int(number), sources + ["ja"] if ideograms else sources
+        if said(n, languages) + min(places_t[number], said_place(n, languages)) < count:
             return False
+    lang = dest_lang.split("-")[0]
+    if lang in ("ja", "zh"):
+        o, t = (_NOT_IDEOGRAM_NUMBERS.sub(" ", x) for x in (o, t))
+    for number, count in missing.items():
         n = int(number)
-        already = in_words.get(n, 0) + (articles if number == "1" else 0)
-        found = max(0, occurrences(words.get(n), t) - already)
-        ordinal = occurrences(ordinal_words.get(n), t) - occurrences(_ORDINALS_IN_WORDS["en"].get(n), o)
-        if found + max(0, min(ordinal, ordinals_o[number])) < count:
+        if lang not in _NUMBERS_IN_WORDS:
+            return not additional and sum(missing.values()) == 1 and 1 <= n <= 10 and bool(re.search(
+                _ALONE % number, o, re.I))
+        already = said(n, sources + [lang] if ideograms and lang in ("ja", "zh") else sources)
+        if n == 1 and lang not in ("ru", "uk", "pl", "cs"):  # 'a'/'an' are translated 'un'/'una'
+            already += len(re.findall(r"\b(?:a|an)\b", o, re.I))
+        found = max(0, _in_words(n, t, lang) - already)
+        place = _occurrences(_ORDINALS_IN_WORDS[lang].get(n), t, lang) - said_place(n, sources)
+        if found + max(0, min(place, places_o[number])) < count:
             return False
     return True
 
@@ -802,23 +984,73 @@ _THOUSANDS = re.compile(r"(?<=\d)[.,\u00a0\u202f ](?=\d{3}(?!\d))")
 
 
 # "50k", "1.5M", "2B": thousands, millions, billions (M and B only uppercase: "5m" is meters or minutes)
-_NUMBER_SUFFIX = re.compile(r"(\d+(?:\.\d+)?)\s?([kK]|M|B)(?![A-Za-z])")
+_NUMBER_SUFFIX = re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s?([kK]|M|B)(?![A-Za-z])")
+_DIGIT, _OTHER_DIGIT = re.compile(r"\d"), re.compile(r"(?![0-9])\d")
+# a digit that can be a word in the translation: not a part of "+5", "5%", "$5", "v1.5", "5:30", "x2"
+_ALONE = r"(?<![A-Za-z\d.,:/+\-#$€£¥×])%s(?![A-Za-z\d%%°$€£¥×/]|[.,:/-]\d|\s?[%%×]|\s?[ap]\.?\s?m\b)"
+# a number as it is written, with what multiplies it
+_WRITTEN = re.compile(r"%s|\d+(?:[.,\u00a0\u202f ]\d+)*(?:\s?(?:[kK]|M|B)(?![A-Za-z])|%s)?" % (
+    _IDEOGRAM_MULTIPLIED.pattern, _MULTIPLIER))
 _BY_SUFFIX = {"k": 1e3, "K": 1e3, "M": 1e6, "B": 1e9}
 
 
+def _times(number, multiplier):
+    v = round(float(number) * multiplier, 6)  # (2.3 * 1e6 = 2299999.9999999995)
+    return str(int(v)) if v.is_integer() else repr(v)
+
+
 def _with_suffix(m):
-    v = float(m.group(1)) * _BY_SUFFIX[m.group(2)]
-    return str(int(v)) if v == int(v) else repr(v)
+    return _times(m.group(1), _BY_SUFFIX[m.group(2)])
+
+
+def _with_multiplier(m):
+    return _times(m.group(1), 10 ** (9 if m.group(2) else 6 if m.group(3) else 3))
+
+
+def _with_ideograms(m):
+    """1万5千 -> 15000, 1.5万 -> 15000, 3千万 -> 30000000."""
+    total = 0.0
+    for digits, multipliers in _IDEOGRAM_PIECE.findall(m.group()):
+        value = float(_THOUSANDS.sub("", digits).replace(",", "."))
+        for c in multipliers:
+            value *= _IDEOGRAM_MULTIPLIERS[c]
+        total += value
+    return _times(total, 1)
+
+
+def _without_german_am(text):
+    return _GERMAN_AM.sub(" ", text) if _GERMAN_I.search(text) else text
+
+
+def _in_digits(text):
+    """A text with the digits of every script as the usual ones ("\uff11\uff10" -> "10") and the ideograms after them
+    worked out ("1万" -> "10000")."""
+    text = _without_german_am(text)
+    if text.isascii():
+        return text
+    return _IDEOGRAM_MULTIPLIED.sub(_with_ideograms, _OTHER_DIGIT.sub(lambda m: str(int(m.group())), text))
 
 
 def _numbers(text):
     """The numbers of a text as values comparable across languages: digits of every script ("\uff11\uff10" = 10),
-    without thousands separators ("1.000", "1,000", "1 000" = 1000), decimal comma as a point, "50k" = 50000."""
-    t = "".join(str(unicodedata.decimal(c)) if not c.isascii() and unicodedata.decimal(c, None) is not None else c
-                for c in text)
-    t = re.sub(r"(?<=\d),(?=\d)", ".", _THOUSANDS.sub("", t))
-    t = _NUMBER_SUFFIX.sub(_with_suffix, t)
+    without thousands separators ("1.000", "1,000", "1 000" = 1000), decimal comma as a point, "50k", "50 mila" and
+    "5万" = 50000."""
+    t = re.sub(r"(?<=\d),(?=\d)", ".", _THOUSANDS.sub("", _in_digits(text)))
+    t = _NUMBER_SUFFIX.sub(_with_suffix, _MULTIPLIED.sub(_with_multiplier, t))
     return sorted(re.findall(r"\d+(?:\.\d+)?", t))
+
+
+def same_numbers(original, translated, dest_lang):
+    """True if a translation has the numbers of its original, also written in another way."""
+    if not _DIGIT.search(original) and not _DIGIT.search(translated):
+        return True
+    o, t = _in_digits(original), _in_digits(translated)
+    if sorted(re.findall(r"\d+", o)) == sorted(re.findall(r"\d+", t)):
+        lang = dest_lang.split("-")[0]  # "3 million" -> "3": the digits are not enough
+        if not (_MULTIPLIED.search(o) and (lang in _MULTIPLIER_WORDS or lang in _NUMBERS_IN_WORDS)):
+            return True
+    values = _numbers(t)
+    return values in (_numbers(o), _numbers(_ENGLISH_MIL.sub(" million", o))) or _numbers_in_words(o, t, dest_lang)
 
 
 def numbers_difference(original, translated):
@@ -826,7 +1058,7 @@ def numbers_difference(original, translated):
     "50k" and "50.000" are the same number), written as in the texts."""
     def values(text):
         output = collections.Counter()
-        for m in re.finditer(r"\d+(?:[.,\u00a0\u202f ]\d+)*(?:\s?(?:[kK]|M|B)(?![A-Za-z]))?", text):
+        for m in _WRITTEN.finditer(_without_german_am(text)):
             for v in _numbers(m.group()):
                 output[(v, m.group())] += 1
         return output
@@ -886,8 +1118,7 @@ def translation_problems(original, translated, dest_lang="it"):
     if translated.strip() == original.strip() and len(_ENGLISH_WORDS.findall(original)) >= 2:
         problems.append("not translated")
     o, t = _TOKEN.sub(" ", original), _TOKEN.sub(" ", translated)  # the digits of the [[0]] codes are not numbers
-    if _numbers(o) != _numbers(t) and sorted(re.findall(r"\d+", o)) != sorted(re.findall(r"\d+", t)) \
-            and not _numbers_in_words(o, t, dest_lang):
+    if not same_numbers(o, t, dest_lang):
         problems.append("different numbers")
     if collections.Counter(_TOKEN.findall(original)) != collections.Counter(_TOKEN.findall(translated)):
         problems.append("placeholders")
@@ -1155,6 +1386,7 @@ class Local(Backend):
         for a name, final period or ellipsis where the original has none; lowercase initial like the original."""
         t = _CONTROL_CHARS.sub("", translated).strip()
         o = original.strip()
+        from .language import lower
         from .text import _CJK, _TOKEN
         valid_spots = {int(n) for n in _TOKEN.findall(o)}
         if valid_spots:
@@ -1190,7 +1422,7 @@ class Local(Backend):
         language = dest_lang.split("-")[0]
         if language != "de" and o[:1].isalpha() and o[:1].islower() and t[:1].isupper() \
                 and (t[1:2].islower() or (t[1:2] == " " and language != "en")):  # games all in lowercase (Forager)
-            t = t[:1].lower() + t[1:]
+            t = lower(t[:1], dest_lang) + t[1:]
         if len(t) > 2 and o and o[-1] in _QUOTES and t[-1] == "." and t[-2] in _QUOTES:  # period after the quote
             t = t[:-1]
         t = _same_quote(o, t)

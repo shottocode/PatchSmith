@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from patchsmith import (adapter_unity, adapter_unity_assets, adapter_unity_loc,  # noqa: E402
-                        auto as automatic, checks, detection, official_language, project)
+                        auto as automatic, checks, detection, interruption, official_language, project)
 from patchsmith import backend as backend_module, outcome as outcome_module, unityfs  # noqa: E402
 import fake_unity as fake  # noqa: E402
 
@@ -201,6 +201,99 @@ def test_languages(base):
           "back (%s)" % changed, not path and first == "OFFICIAL" and path2 and completed
           and changed == ["localization-string-tables-english_assets_all.bundle"]
           and automatic.restore(game, silent) and before == {b: fingerprint(b) for b in bundles})
+
+
+def test_one_bundle(base):
+    """The tables of several languages in the same bundle: only those of the original language are translated."""
+    name = "localization-string-tables_assets_all.bundle"
+    texts = {"en": EN, "fr": FR, "de": ["Neues Spiel", "Weiter", "Optionen", "Die Tür ist zu.", "Beenden"], "it": IT}
+
+    def tables_of(bundle_folder):
+        byte = read_file(os.path.join(bundle_folder, name))
+        return {c: [t for _, t in adapter_unity_loc.TablesFile(byte, c).texts()] for c in texts}
+
+    def several(codes):
+        return {name: fake.table_bundles([("UI_" + c, c, texts[c]) for c in codes], compression="lz4")}
+
+    translated = dict(texts, en=["[it] " + t for t in EN], it=[])
+    for codes in (("de", "fr", "en"), ("en", "fr", "de")):
+        game, folder, path, outcome, before = _flow(base, "-".join(codes), several(codes), None, origin="auto")
+        e = outcome["outcome"]
+        check("one bundle, %s: only the English table is translated (%s, %d texts)" % (
+            ", ".join(codes), e.code, e.translated_items),
+            e.code == "OK" and e.translated_items == len(EN) and tables_of(folder) == translated)
+    check("one bundle: it is listed under each of its languages",
+          {c: [os.path.basename(p) for p in ps] for c, ps in adapter_unity_loc.table_bundles(game).items()}
+          == {c: [name] for c in codes})
+    check("one bundle: the profile says the language",
+          [f.get("language") for f in automatic._read_profile(path)["file"]] == ["en"])
+    check("one bundle: for the pre-translation too, only the original English texts",
+          [t for t in adapter_unity.extract_texts(game, adapter_unity.analyze(game), "en", silent)
+           if t in sum(texts.values(), []) or t.startswith("[it]")] == EN)
+
+    # translated by 0.17.0, which took all the tables for English: its profile goes on working, and a new "Analyze
+    # and translate" puts the other languages back and keeps the corrections
+    profile = automatic._read_profile(path)
+    del profile["file"][0]["language"]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(profile, f)
+    p = project.Project(path, silent, test=True)
+    p.translate(backend_module.create_backend("fake", silent))
+    old = tables_of(folder)
+    p.memory[EN[0]] = "Partita nuova"  # (corrected by hand)
+    p._save_memory()
+    automatic.reapply(game, silent, test=True)
+    again = tables_of(folder)
+    check("one bundle, profile of 0.17.0: 'Reapply' writes what it wrote then, with the correction",
+          old == dict({c: ["[it] " + t for t in ts] for c, ts in texts.items()}, it=[])
+          and again == dict(old, en=["Partita nuova"] + translated["en"][1:]))
+    _path, _full, outcome = automatic.analyze_and_translate(game, "auto", "it", backend="fake", log=silent)
+    check("one bundle, translated by 0.17.0: the other languages are back, the correction stays",
+          outcome["outcome"].code == "OK" and tables_of(folder) == dict(
+              translated, en=["Partita nuova"] + translated["en"][1:]))
+    automatic.restore(game, silent)
+    check("one bundle: restored identical", _unchanged(folder, before))
+
+    _game, folder, _path, outcome, before = _flow(base, "official", several(("en", "de", "it")), None)
+    check("one bundle with Italian too, not as the first: the game already has it", outcome["outcome"].code ==
+          "OFFICIAL" and _unchanged(folder, before))
+    _game, folder, _path, outcome, before = _flow(base, "from-french", several(("en", "de", "fr")), None, origin="fr")
+    check("one bundle, from French: only the French table", tables_of(folder) == dict(
+        texts, fr=["[it] " + t for t in FR], it=[]))
+    # the code in the name of a bundle with one language is not always the one written in its tables
+    data = os.path.join(base, "name")
+    os.makedirs(data)
+    with open(os.path.join(data, "localization-string-tables-english(en)_assets_all.bundle"), "wb") as f:
+        f.write(table("UI_en", "en-US", EN))
+    bundles = adapter_unity_loc.table_bundles(data)
+    check("a bundle with one language: no language to choose inside it", bundles == {
+        "en": ["localization-string-tables-english(en)_assets_all.bundle"]}
+        and adapter_unity_loc.bundles_of(bundles, "en") == [(bundles["en"][0], None)])
+
+
+def test_renamed_bundle(base):
+    """An update gives the bundles another name (the hash in it): the one translated is no longer there."""
+    name = "localization-string-tables-english(en)_assets_all_%s.bundle"
+    game, folder, _path, outcome, _ = _flow(base, "renamed", {name % "0a1b": table("UI_en", "en", EN)}, None)
+    os.remove(os.path.join(folder, name % "0a1b"))
+    with open(os.path.join(folder, name % "2c3d"), "wb") as f:
+        f.write(table("UI_en", "en", EN))
+    restored = {}
+    check("renamed bundle: 'Restore originals' removes the old copy, and doesn't say that the game is elsewhere",
+          outcome["outcome"].code == "OK" and automatic.restore(game, silent, restored)
+          and restored["outcome"].code == "OK" and os.listdir(folder) == [name % "2c3d"])
+    # damaged, or in a format of a new version: nothing to recognize, but no error either
+    data, failed = table("UI_en", "en", EN), []
+    path = os.path.join(folder, name % "0a1b")  # (the one in the game profile)
+    for n in range(0, len(data), max(1, len(data) // 40)):
+        with open(path, "wb") as f:
+            f.write(data[:n])
+        try:
+            automatic.restore(game, silent, restored)
+        except Exception as e:  # noqa: BLE001
+            failed.append("%d: %s" % (n, type(e).__name__))
+    check("damaged bundle: 'Restore originals' has nothing to restore (%s)" % ", ".join(failed[:3]), not failed
+          and restored["outcome"].code == "ALREADY_ORIGINAL")
 
 
 def _flow(base, name, bundle_aa, catalog, extra=None, origin="en"):
@@ -486,9 +579,9 @@ def test_small_tables(base):
     name = "localization-string-tables-%s_assets_all.bundle"
     menu = {name % "english": table("UI_en", "en", EN), name % "german": table("UI_de", "de", EN[::-1])}
 
-    def prepared(folder, extra, bundles=None):
+    def prepared(folder, extra, bundles=None, catalog=None):
         game = os.path.join(base, folder)
-        fake.il2cpp_game(game, bundles or menu, None, extra)
+        fake.il2cpp_game(game, bundles or menu, catalog, extra)
         path, outcome = automatic.prepare(game, "auto", "it", "fake", silent)
         code = outcome["outcome"].code if "outcome" in outcome else "ready"
         return automatic._read_profile(path) if path else {}, code
@@ -516,10 +609,76 @@ def test_small_tables(base):
     profile, code = prepared("not-english", readable, {name % "german": menu[name % "german"]})
     check("small tables without the original language: XUnity alone (%s)" % code,
           profile.get("engine") == "unity" and profile["file"] == [])
+
+    # 300 texts or more: they are not the whole game if many sentences are not among them
     whole = {name % "english": table("UI_en", "en", _lines(320)[0])}
-    profile, _code = prepared("whole", readable, whole)
-    check("tables of the whole game: without XUnity, as always",
+    metadata = {k: v for k, v in readable.items() if k not in others}
+
+    def outside(sentences, *more):
+        return dict(metadata, **{"Game_Data/resources.assets": fake.serialized_strings(sentences)}, **dict(more))
+    for folder, sentences in (("whole", story[:55]), ("whole-same", _lines(320)[0] + story[:200])):
+        profile, _code = prepared(folder, outside(sentences), whole)
+        check("tables of the whole game, and few sentences outside them (%s): without XUnity, as always" % folder,
+              profile.get("engine") == "unity-localization" and "texts_left_in" not in profile)
+    profile, _code = prepared("whole-beside", readable, whole)
+    check("320 texts in the tables and 400 sentences outside: the tables and XUnity", profile.get("engine") == "unity"
+          and [f["format"] for f in profile["file"]] == ["unity-tables"] and "texts_left_in" not in profile)
+    def stop(*_):
+        raise interruption.Interrupted("stopped")
+    real, automatic._many_beside_tables = automatic._many_beside_tables, stop
+    game = os.path.join(base, "whole-beside")
+    try:
+        automatic.prepare(game, "auto", "it", "fake", silent)
+        stopped = False
+    except interruption.Interrupted:
+        stopped = True
+    finally:
+        automatic._many_beside_tables = real
+    check("...analyzed again and stopped halfway: its profile still says that it is translated with XUnity too",
+          stopped and automatic._read_profile(automatic.find_profile(game)) == profile)
+    profile, _code = prepared("whole-quarter", readable, {name % "english": table("UI_en", "en", _lines(1700)[0])})
+    check("1700 texts in the tables and 400 sentences outside, less than a quarter: without XUnity",
           profile.get("engine") == "unity-localization" and "texts_left_in" not in profile)
+    for folder, extra in (("whole-old", others), ("whole-mods", dict(readable, **{"winhttp.dll": b"another loader"}))):
+        profile, _code = prepared(folder, extra, whole)
+        check("320 texts in the tables and 400 outside, where XUnity can't be added (%s): the tables, and it is said"
+              % folder, (profile.get("engine"), profile.get("texts_left_in")) == ("unity-localization", "unity"))
+    profile, code = prepared("whole-catalog", readable, whole, ("catalog.bin", b"\x01\x02binary catalog"))
+    check("320 texts in tables that can't be changed and 400 outside: XUnity alone (%s)" % code,
+          profile.get("engine") == "unity" and profile["file"] == [])
+
+    # translated by 0.17.0: the tables are read from their backup, so the sentences outside are the same
+    for folder, sentences, engine in (("before-few", _lines(320)[0] + story[:55], "unity-localization"),
+                                      ("before-many", story, "unity")):
+        real, automatic._many_beside_tables = automatic._many_beside_tables, lambda *_: False
+        try:
+            game, bundles, _p, outcome, before = _flow(base, folder, whole, None, outside(sentences))
+        finally:
+            automatic._many_beside_tables = real
+        path, _outcome = automatic.prepare(game, "auto", "it", "fake", silent)
+        profile = automatic._read_profile(path)
+        check("translated by 0.17.0 and analyzed again (%s): %s" % (folder, profile["engine"]),
+              outcome["outcome"].engine == "unity-localization" and profile["engine"] == engine
+              and [f["format"] for f in profile["file"]] == ["unity-tables"])
+        if engine == "unity":
+            found = adapter_unity.extract_texts(game, adapter_unity.analyze(game), "en", silent)
+            check("...the pre-translation has the original texts of the tables, and the others",
+                  {*_lines(320)[0], *story} <= set(found) and not any(t.startswith("[it]") for t in found))
+        automatic.restore(game, silent)
+        check("...and the game goes back as it was (%s)" % folder, _unchanged(bundles, before))
+
+    # the same with the game's own tables
+    rows = json.dumps([{"en": e, "ko": k} for e, k in zip(*_lines(320)[:2])], ensure_ascii=False)
+    own = {"Game_Data/resources.assets": fake.serialized_file([fake.text_asset("Texts", rows)], trees=False)}
+    for folder, sentences, extra, expected in (
+            ("own-few", story[:55], metadata, ("unity-localization", None)),
+            ("own-many", story, metadata, ("unity", None)),
+            ("own-many-old", story, {}, ("unity-localization", "unity"))):
+        profile, _code = prepared(folder, dict(own, **{
+            "Game_Data/sharedassets0.assets": fake.serialized_strings(sentences)}, **extra), {"no.bundle": b""})
+        check("own tables with 320 texts and %d sentences outside (%s): %s" % (len(sentences), folder, expected[0]),
+              (profile.get("engine"), profile.get("texts_left_in")) == expected
+              and [f["format"] for f in profile["file"]] == ["unity-assets"])
 
 
 def _lines(n):
@@ -696,6 +855,8 @@ def main(base, bundle=None):
     automatic.PROFILES_FOLDER = os.path.join(project.PROJECT_FOLDER, "profiles")
     test_format(_folder(base, "format"))
     test_languages(_folder(base, "languages"))
+    test_one_bundle(_folder(base, "one-bundle"))
+    test_renamed_bundle(_folder(base, "renamed-bundle"))
     test_crc(_folder(base, "crc"))
     test_catalog_bin(_folder(base, "catalog-bin"))
     test_refusals(_folder(base, "refusals"))

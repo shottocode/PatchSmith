@@ -14,6 +14,7 @@ A string extracted by mistake does no harm: it is replaced only if it appears on
 The dictionary also has the texts of the stories written in ink that are inside the JavaScript (see adapter_ink.py) and
 those of a Construct game: its data.json (names the game looks up, never changed) and its events (scripts/c3runtime.js).
 """
+import codecs
 import collections
 import itertools
 import json
@@ -21,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.parse
 
 from . import adapter_ink
 from .adapter_webjson import MARKER
@@ -222,6 +224,48 @@ def _bracket(word, functions=_UI_FUNCTIONS):
     return "ui" if word in functions else "hidden" if word in _HIDDEN_WORDS else None
 
 
+_PARSE, _CLOSED = "JSON.parse(", re.compile(r"\s*\)")
+
+
+def imported_json(code, i, j):
+    """The data in the string code[i:j] if it is all that JSON.parse receives, or None: the programs that pack a game
+    (webpack, Vite) write like this a .json that its code imports."""
+    if code[max(0, i - len(_PARSE)):i] != _PARSE or not _CLOSED.match(code, j) or \
+            code[i] == "`" and re.search(r"(?<!\\)\$\{", code[i:j]):
+        return None
+    try:
+        data = json.loads(_decode(code[i + 1:j - 1]))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, (dict, list)) else None
+
+
+def json_sources(code):
+    """The texts of the .json files written inside a JavaScript source (see imported_json)."""
+    at = code.find(_PARSE)
+    while at >= 0:
+        i = at + len(_PARSE)
+        j = i + 1 if code[i:i + 1] not in ("'", '"', "`") else \
+            _read_template(code, i)[0] if code[i] == "`" else _string_end(code, i)
+        if imported_json(code, i, j) is not None:
+            yield _decode(code[i + 1:j - 1])
+        at = code.find(_PARSE, j)
+
+
+def _json_literals(data):
+    """(string, interface) of the data of an imported .json, as js_literals gives them for an object in the code."""
+    waiting = [(data, False)]
+    while waiting:
+        node, interface = waiting.pop()
+        if isinstance(node, str):
+            yield json.dumps(node, ensure_ascii=False)[1:-1], interface
+        elif isinstance(node, list):
+            waiting += [(x, False) for x in reversed(node)]
+        elif isinstance(node, dict):
+            for key, value in reversed(node.items()):
+                waiting += [(value, key in _UI_KEYS), (key, None)]
+
+
 def js_literals(code, context=False, functions=_UI_FUNCTIONS):
     """String literals of a JavaScript source, one by one (see web_texts for the texts put together from them).
 
@@ -233,6 +277,11 @@ def js_literals(code, context=False, functions=_UI_FUNCTIONS):
     for kind, i, j in tokens(code):
         value = code[i:j] if kind in ("word", "punct") else None
         if kind in ("string", "template"):
+            data = imported_json(code, i, j)
+            if data is not None:
+                yield from _json_literals(data) if context else (s for s, _ in _json_literals(data))
+                history.append(("string", None))
+                continue
             pieces = [code[i + 1:j - 1]] if kind == "string" else _read_template(code, i)[1]
             if context:
                 ui = _ui_context(history, brackets) or (None if _hidden_context(history, brackets, code, j) else False)
@@ -286,8 +335,11 @@ def _decode(s):
             return chr(int(e[1:], 16))
         return _SIMPLE_ESCAPES.get(e, e)
 
-    text = _ESCAPE.sub(_sub, s)
-    # \uD83C\uDF89 -> a single character (emoji); unpaired surrogates -> U+FFFD (rejected later)
+    return paired(_ESCAPE.sub(_sub, s))
+
+
+def paired(text):
+    """\\uD83C\\uDF89 -> a single character (emoji); unpaired surrogates -> U+FFFD (rejected later)."""
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
@@ -348,20 +400,27 @@ _HTML_TEXT = re.compile(r">([^<>]{1,400})<")
 _HTML_ATTR = re.compile(r"""\b(?:title|alt|placeholder|aria-label)\s*=\s*(?:"([^"]{1,400})"|'([^']{1,400})')""", re.I)
 
 
+_CHARSET = re.compile(rb"""charset\s*=\s*["']?([\w-]+)""", re.I)
+
+
 def decode_html(data):
-    """(text, encoding) of a page: UTF-8 (with or without BOM), declared charset or latin-1."""
+    """(text, encoding) of a page: UTF-8 (with or without BOM), declared charset or latin-1. encode_html gives back the
+    same bytes: to read its texts see Reader."""
     if data.startswith(b"\xef\xbb\xbf"):
         return data[3:].decode("utf-8"), ("utf-8", True)
     try:
         return data.decode("utf-8"), ("utf-8", False)
     except UnicodeDecodeError:
         pass
-    m = re.search(rb"""charset\s*=\s*["']?([\w-]+)""", data[:4096], re.I)
+    m = _CHARSET.search(data, 0, 4096)
     if m:
         try:
             name = m.group(1).decode("ascii")
-            return data.decode(name), (name, False)
-        except (LookupError, UnicodeDecodeError):
+            text = data.decode(name)
+            # (some characters can be written in two ways; a page that says it is UTF-16 is read all the same)
+            if text.encode(name) == data and TAG.encode(name) == TAG.encode("ascii"):
+                return text, (name, False)
+        except (LookupError, UnicodeError):
             pass
     return data.decode("latin-1"), ("latin-1", False)  # latin-1 reads and writes back any byte
 
@@ -400,9 +459,93 @@ def read(path):
     return data if len(data) <= MAX_SIZE else None
 
 
-def source(data):
-    """The text of a JavaScript file, with the line ends that JavaScript itself reads in a string: only "\\n"."""
-    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+def source(data, charsets=()):
+    """The text of a JavaScript file, with the line ends that JavaScript itself reads in a string: only "\\n".
+    charsets: those that the browser may read it with, if it is not UTF-8 (see Reader)."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        codecs_ = dict.fromkeys([*filter(None, map(_codec, dict.fromkeys(charsets))), "utf-8"])
+        text = min((data.decode(c, "replace") for c in codecs_), key=lambda t: t.count("\ufffd"))
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# the encodings of the old pages: for some the browsers use a larger one, with the same name
+_ENCODINGS = re.compile(r"(?:cp\d|iso8859|iso2022_jp$|shift_jis|euc_|gb|big5|koi8|tis|ascii$|utf-8$)")
+_IN_BROWSERS = {"shift_jis": "cp932", "gb2312": "gb18030", "gbk": "gb18030", "euc_kr": "cp949", "big5": "big5hkscs",
+                "iso8859-1": "cp1252", "ascii": "cp1252", "iso8859-9": "cp1254"}
+
+
+def _codec(charset):
+    """The name that Python gives to the encoding of a page, or None."""
+    charset = charset.lower()
+    try:
+        name = codecs.lookup({"x-sjis": "sjis", "windows-31j": "sjis", "x-gbk": "gbk"}.get(charset, charset)).name
+    except (LookupError, ValueError):
+        return None
+    return _IN_BROWSERS.get(name, name) if _ENCODINGS.match(name) else None
+
+
+_SCRIPT_TAG = re.compile(r"<script\b([^>]*)>", re.I)
+_TAG_ATTRIBUTE = re.compile(r"""\b(src|charset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
+
+
+class Reader:
+    """Reads the pages and the scripts of a game (see web_files) as the browser does: a script that is not UTF-8 is in
+    the encoding that its tag declares, or in that of the page that loads it."""
+
+    def __init__(self, root):
+        self.root = root
+        self._declared = None  # {script: its charsets}, and for "" those of all the pages
+
+    def text(self, path, data):
+        if path.lower().endswith((".html", ".htm")):
+            text, (name, _) = decode_html(data)
+            declared = self._of_page(data)
+            return source(data, declared) if declared and name.lower() != "utf-8" else text
+        try:
+            data.decode("utf-8")
+            return source(data)
+        except UnicodeDecodeError:
+            if self._declared is None:
+                self._read_pages()
+            return source(data, self._declared.get(_same(path)) or self._declared[""])
+
+    @staticmethod
+    def _of_page(data):
+        m = _CHARSET.search(data, 0, 4096)
+        return [m.group(1).decode("ascii", "replace")] if m else []
+
+    def _read_pages(self):
+        self._declared = {"": []}
+        for path in web_files(self.root):
+            if not path.lower().endswith((".html", ".htm")):
+                continue
+            try:
+                data = read(path)
+            except OSError:
+                continue
+            page = self._of_page(data or b"")
+            self._declared[""] += page
+            for tag in _SCRIPT_TAG.findall((data or b"").decode("latin-1")):
+                given = {k.lower(): a or b or c for k, a, b, c in _TAG_ATTRIBUTE.findall(tag)}
+                src = urllib.parse.unquote(re.split(r"[?#]", given.get("src", ""))[0])
+                if src:
+                    self._declared.setdefault(_same(os.path.join(os.path.dirname(path), src)), []).extend(
+                        filter(None, [given.get("charset"), *page]))
+
+
+def _same(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+LOST_TEXTS = 3  # the strings of a script with letters that cannot be read, before saying it
+
+
+def _unread(data, text):
+    """True if the script is in an encoding that nothing declares, so that some of its texts are lost."""
+    return text.count("\ufffd") > data.count("\ufffd".encode()) and \
+        sum("\ufffd" in s for s in js_literals(text)) >= LOST_TEXTS
 
 
 # --- the texts of a Construct game (2 and 3) ---
@@ -511,6 +654,128 @@ _LIBRARY_WORDS = re.compile(
     r"constructor|constructing|deprecated|documentation|polyfill|modules?|promises?|undefined|null|api|gpu|library|"
     r"properties|property|callback|json|javascript|runtime|event|instance)\b", re.I)
 LONG_TEXT, LONG_TEXTS = 50, 3  # characters, and how many of these texts before saying it
+MAX_BESIDE = 5  # other texts of a game drawn with pictures of the letters: with more, they are worth translating
+# the function with which many games on canvas divide a sentence: split(" "), measureText and fillText, which may be
+# where it is called. The libraries have some of their own, in every game made with them.
+_SPLIT = re.compile(r"""\.split\((?:" "|' '|/(?: |\\s)\+?/g?)\)""")
+_FUNCTION = re.compile(r"(?:\bfunction\s+([\w$]+)|([\w$]+)\s*[=:]\s*(?:async\b\s*)?(?:function\b\s*[\w$]*)?|"
+                       r"([\w$]+))\s*\([^(){}]*\)\s*(?:=>\s*)?$")
+_NOT_FUNCTIONS = _CONDITION_WORDS | {"switch", "catch"}
+_OF_LIBRARIES = {"basicWordWrap", "advancedWordWrap", "runWordWrap", "wordWrap"}  # Phaser, PixiJS
+MAX_FUNCTION, MAX_WRAPPING = 4000, 50  # characters of a function; functions looked at in a file
+
+
+def _function_around(code, i):
+    """(name, source) of the innermost function around this position, or None. Braces inside the strings count too."""
+    depth = 0
+    for j in range(i - 1, max(0, i - MAX_FUNCTION), -1):
+        if code[j] == "}":
+            depth += 1
+        elif code[j] == "{" and depth:
+            depth -= 1
+        elif code[j] == "{":
+            m = _FUNCTION.search(code, max(0, j - 200), j)
+            name = m and (m.group(1) or m.group(2) or m.group(3))
+            if not m or name in _NOT_FUNCTIONS:
+                continue
+            for end in range(j, min(len(code), j + MAX_FUNCTION)):
+                depth += (code[end] == "{") - (code[end] == "}")
+                if not depth:
+                    return name, code[j:end]
+            return None
+    return None
+
+
+def _wraps_on_canvas(code):
+    """True if the game itself divides its sentences in lines and draws them on a canvas."""
+    if "measureText" not in code or "fillText" not in code:
+        return False
+    before, names = None, set(_OF_LIBRARIES)  # before: what the code does before every fillText
+    for m in _SPLIT.finditer(code):
+        name, body = _function_around(code, m.start()) or ("", "")
+        if "measureText" not in body or "justify" in body:  # (Phaser, where it draws a justified text)
+            continue
+        if "fillText" in body:
+            return True
+        if name in names or len(names) > MAX_WRAPPING:
+            continue
+        names.add(name)
+        if before is None:
+            before = [code[max(0, f.start() - 600):f.start()] for f in re.finditer(r"\.fillText\(", code)]
+        called = re.compile(r"(?<![\w$])(?<!function )%s\([^;{}]{0,200}\)(?!\s*\{).{0,300}\Z" % re.escape(name), re.S)
+        if any(name + "(" in b and called.search(b) for b in before):
+            return True
+    return False
+
+
+# The data of a GDevelop game: {"objects": [{"name", "type"...}], "layouts": [{"objects", "instances": [{"name",
+# "customSize"...}]}]}. A text whose size was changed in a scene goes on a new line where its width ends; so does one
+# for which an event says it.
+_GDEVELOP = re.compile(r"\bgdjs\.projectData\s*=\s*")
+_GDEVELOP_EVENT = re.compile(r"Objects\d+\[\w+\]\.setWrapping\(true\)")
+
+
+def _wraps_in_gdevelop(code):
+    if "gdjs." not in code:
+        return False
+    m = _GDEVELOP.search(code)
+    try:
+        nodes = [json.JSONDecoder().raw_decode(code, m.end())[0]] if m else []
+    except (ValueError, RecursionError):
+        nodes = []
+    texts, resized = set(), set()
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            if isinstance(node.get("name"), str):
+                if node.get("type") == "TextObject::Text":
+                    texts.add(node["name"])
+                elif node.get("customSize") is True:
+                    resized.add(node["name"])
+            nodes.extend(node.values())
+        elif isinstance(node, list):
+            nodes.extend(node)
+    return bool(texts & resized or _GDEVELOP_EVENT.search(code))
+
+
+# --- the texts drawn with pictures of the letters ---
+# Phaser: add.bitmapText(x, y, font, text), new BitmapText(scene, x, y, font, text), make.bitmapText({text: ...});
+# PixiJS: new BitmapText(text, style), new BitmapText({text: ...}). The script in the page never sees them.
+_PICTURES = re.compile(r"\b(?:add|make)\.(?:b|dynamicB)itmapText\(|\b(new)\s+(?:[\w$]+\.)*(?:Dynamic)?BitmapText\(")
+
+
+def _arguments(code, i):
+    """[(start, end)] of the arguments of a call whose "(" is just before i; [] if they are too long."""
+    found, start, depth, piece = [], i, 0, code[i:i + MAX_FUNCTION]
+    for kind, a, b in tokens(piece):
+        c = piece[a] if kind == "punct" else ""
+        if c and c in ")]}" and not depth:
+            return found + [(start, i + a)]
+        depth += (c in "([{") - (c in ")]}") if c else 0
+        if c == "," and not depth:
+            found.append((start, i + a))
+            start = i + b
+    return []
+
+
+def _without_pictures(code, letters):
+    """The code without what the functions that draw with pictures of the letters receive: their texts go into 'letters'
+    (and the name of a font is not a text)."""
+    from . import web_texts
+    output, done, missed = [], 0, 0
+    for m in _PICTURES.finditer(code):
+        arguments = _arguments(code, m.end())
+        missed += not arguments
+        if missed > MAX_WRAPPING:  # (it is not the code of a game)
+            break
+        first = code[slice(*arguments[0])].strip()[:1] if arguments else ""
+        n = 0 if first == "{" or m.group(1) and first and first in "\"'`" else 4 if m.group(1) else 3
+        if len(arguments) <= n or m.start() < done:
+            continue
+        letters += [text for text, _ in web_texts.in_code("x.text=" + code[slice(*arguments[n])])]
+        output += [code[done:arguments[0][0]], " "]
+        done = arguments[-1][1]
+    return "".join(output) + code[done:] if output else code
 
 
 def _long(text):
@@ -524,14 +789,19 @@ def _drawn_by_lines(texts, wrapped):
     return sum(wrapped or "\n" in t.strip() for t in texts) >= LONG_TEXTS
 
 
+_OUTSIDE = re.compile(r"<(title|noscript)\b[^>]*>(.*?)</\1", re.S | re.I)  # not in the page that the player sees
+
+
 def extract_texts(root, log=None, report=None):
     """Ordered list, without duplicates, of the interface texts found in the .js/.html files of the root. With 'log':
     the files skipped because they are too large. report: dictionary that receives what the script in the page cannot
-    translate: "large" (the files not read), "drawn" (True if the game draws long sentences line by line) and "letters"
-    (the texts drawn with the pictures of the letters)."""
+    translate: "large" (the files not read), "drawn" (True if the game draws long sentences line by line), "letters"
+    (the texts drawn with the pictures of the letters), "files" (the scripts in an unknown encoding) and "nothing" (True
+    if they are almost all drawn with pictures, or if there is no text but the title)."""
     from . import web_texts  # (it reads the code with the functions above)
     found, large, long, letters, drawing, wrapping, read_back = {}, [], set(), [], False, False, set()
-    construct = _construct_project(root)
+    construct, unseen = _construct_project(root), set()
+    reader, unread = Reader(root), []
     for path in web_files(root):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         if construct and rel.lower() in _ENGINE_FILES:
@@ -546,19 +816,26 @@ def extract_texts(root, log=None, report=None):
                     large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
                     continue
                 # visible text and attributes: single words too (PLAY, OK); then the code written in the page
-                texts, content = web_texts.in_page(decode_html(data)[0])
+                html = reader.text(path, data)
+                texts, content = web_texts.in_page(html)
                 found.update(dict.fromkeys(texts))
+                unseen |= {normalize(t) for m in _OUTSIDE.finditer(html) for t in web_texts.nodes(m.group(2))}
             else:
                 data = read(path)
                 if data is None:
                     large.append("%s (%d MB)" % (rel, os.path.getsize(path) // (1024 * 1024)))
                     continue
-                content = source(data)
+                content = reader.text(path, data)
+                if "\ufffd" in content and _unread(data, content):
+                    unread.append(rel)
         except OSError:
             continue
         if not _LIBRARY.search(rel):
             drawing = drawing or bool(_DRAWING.search(content))
             wrapping = wrapping or bool(_WRAPPING.search(content))
+            if _wraps_on_canvas(content) or _wraps_in_gdevelop(content):
+                drawing = wrapping = True
+            content = _without_pictures(content, letters)
         if construct:
             events = _EVENTS.search(content)
             content = content[events.start():] if events else content
@@ -581,13 +858,16 @@ def extract_texts(root, log=None, report=None):
         found.setdefault(normalize(g), None)
         if _long(g):
             long.add(g)
+    kept = {t for t in found if web_texts.is_read(t, read_back)}
     if report is not None:
-        report.update(large=large, letters=letters if len(set(letters)) > 1 else [],
+        letters = letters if len(set(letters)) > 1 else []
+        report.update(large=large, letters=letters, files=unread,
+                      nothing=not (large or unread) and len(set(found) - kept - unseen) <= min(
+                          MAX_BESIDE, len(set(letters)) // 10),
                       drawn=(drawing or construct is not None) and _drawn_by_lines(long, construct or wrapping))
     if log and large:
         log("  ! %d web game files too large, not read for the menus (over %d MB): %s" % (
             len(large), MAX_SIZE // (1024 * 1024), ", ".join(large[:3])))
-    kept = {t for t in found if web_texts.is_read(t, read_back)}
     if log and kept:
         log("  Texts that stay in the original because the game reads them back from the screen: %d (e.g. %s)" % (
             len(kept), ", ".join([t for t in found if t in kept][:3])))

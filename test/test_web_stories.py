@@ -3,6 +3,7 @@ that are too large and the sentences drawn one line at a time. Everything is fak
 
 Usage: python -I test/test_web_stories.py <test_folder_that_does_not_exist>
 """
+import itertools
 import json
 import os
 import random
@@ -10,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -467,8 +469,29 @@ def test_large(base):
 
 LONG = ["The old captain looks at the sea and tells you that the island has disappeared during the night.",
         "Take this lantern with you, because the caves under the village are darker than you think.",
-        "Welcome to the shop!\nWhat would you like to buy today?"]
+        "Welcome to the shop of the village!\nWhat would you like to buy today, before the next ship\nleaves?"]
 SCENE = "class S extends Phaser.Scene{create(){const T=%s;this.add.text(10,10,T[0],{wordWrap:{width:400}})}}"
+WRAP = """function wrap(ctx,text,x,y,w){let line="";for(const word of text.split(" ")){const t=line+word+" ";
+if(ctx.measureText(t).width>w){ctx.fillText(line,x,y);line=word+" ";y+=20}else line=t}ctx.fillText(line,x,y)}"""
+LINES = """const lines=(c,s,w)=>{const o=[];let l="";for(const a of s.split(" ")){
+if(c.measureText(l+a).width>w){o.push(l);l=""}l+=a+" "}return o.concat(l)};
+function draw(c){lines(c,story[n],300).forEach((l,i)=>c.fillText(l,10,i*20))}"""
+# as in the code of Phaser, which many games have in their own file
+PHASER_CODE = """updateText:function(){if(s.align==='justify'){var e=c.measureText(' ').width,a=t.split(' ')}
+c.fillText(t,0,0)},
+runWordWrap:function(t){return this.basicWordWrap(t,c,w)},basicWordWrap:function(t,c,w){var r=t.split(' ');
+return c.measureText(r[0]).width},bitmapText:function(x,y,f,t,s){return this.add(new BitmapText(this.scene,x,y,f,t,s))},
+draw:function(){c.fillText(this.text,0,0);this.scene.add.bitmapText(0,0,f,t)};"""
+
+
+def gdevelop(text, sprite=False):
+    """The data.js of a GDevelop game with three long sentences; the size of a text, or of a picture, was changed."""
+    return b"gdjs.projectData = %s;\ngdjs.runtimeGameOptions = {};" % dump({"layouts": [{
+        "name": "Village", "objects": [{"name": "Talk%d" % i, "type": "TextObject::Text", "content": {"text": t}}
+                                       for i, t in enumerate(LONG)] + [{"name": "Hero", "type": "Sprite"}],
+        "instances": [{"name": "Talk1", "customSize": text, "width": 200}, {"name": "Hero", "customSize": sprite}]}]})
+
+
 LIBRARY = """var Phaser={Game:function(){}};
 console.warn("The texture could not be found in the cache of the game, sorry.");
 console.warn("ParticleEmitterManager was removed in Phaser 3.60. See documentation for details");"""
@@ -488,11 +511,26 @@ def test_drawn(base):
         "long sentences in a data file, which is translated itself": (
             {"game.js": (SCENE % '["Start game"]').encode(),
              "data.json": dump({"lines": [{"text": "%s (%d)" % (LONG[i % 2], i)} for i in range(12)]})}, False),
+        "a game on canvas that divides its sentences": (
+            {"game.js": ("%s;const story=%s" % (WRAP, json.dumps(LONG))).encode()}, True),
+        "a game on canvas with a function for the lines": (
+            {"game.js": ("%s;const story=%s" % (LINES, json.dumps(LONG))).encode()}, True),
+        "long sentences beside the functions of Phaser": (
+            {"game.js": ("%s;const story=%s" % (PHASER_CODE, json.dumps(LONG))).encode()}, False),
+        "long sentences in the page, and a label divided on canvas": (
+            {"game.js": ("%s;e.jsx('div',{children:[%s]})" % (WRAP, ",".join(
+                "e.jsx('p',{children:%s})" % json.dumps(t) for t in LONG))).encode()}, False),
+        "GDevelop, a text that goes on a new line": ({"data.js": gdevelop(True), "game.js": b"start()"}, True),
+        "GDevelop, an event that says it": (
+            {"data.js": gdevelop(False), "game.js": b"gdjs.VillageCode.GDTalk1Objects1[i].setWrapping(true);"}, True),
+        "GDevelop, only a picture was resized": (
+            {"data.js": gdevelop(False, True),
+             "game.js": b"gdjs.Text=class{init(e){e.customSize?this.setWrapping(true):0}}"}, False),
         "long sentences in the page": ({"game.js": ("const T=%s;document.body.textContent=T[0]"
                                                     % json.dumps(LONG)).encode()}, False)}
     for n, (name, (files, expected)) in enumerate(cases.items()):
         game = os.path.join(base, "drawn-%d" % n, "Game")
-        write(game, {**RUNTIME, "index.html": page("lib/phaser.min.js", "game.js"),
+        write(game, {**RUNTIME, "index.html": page("lib/phaser.min.js", "data.js", "game.js"),
                      "lib/phaser.min.js": LIBRARY.encode(), **files})
         outcome, path, log = translate(game)
         said = loaded(path).get("texts_left_in") == "drawn" and automatic.LEFT_IN_DRAWN in log
@@ -502,13 +540,60 @@ def test_drawn(base):
           "package.nw" in automatic._left_in_note("package.nw"))
 
 
+def test_pictures(base):
+    print("== Texts drawn with pictures of the letters, and games without texts")
+    start = time.time()
+    adapter_webui._wraps_on_canvas("".join("function w%d(t){return t.split(' ').map(x=>c.measureText(x).width)}" % i
+                                           for i in range(4000)) + "c.fillText(a)")
+    check("thousands of functions that measure a text: looked at in a short time", time.time() - start < 10)
+    drawn = ["Start a new game", "The bridge is broken.", "You found a silver key."]
+    scene = "class S extends Phaser.Scene{create(){%s}};" + PHASER_CODE
+    pictures = "".join("this.add.bitmapText(9,9,'Desert Font',%s,16);" % json.dumps(t) for t in drawn)
+    others = "this.add.text(9,9,'Options and sounds');"
+    title = automatic._reason_no_text({"main_engine": "Web"}, "")
+    for n, (name, code, expected) in enumerate([
+            ("some of the texts: said, and not translated for nothing", pictures + others,
+             ("PARTIAL", automatic.LEFT_IN_LETTERS)),
+            ("all the texts: it can't be translated", pictures, ("NOT_SUPPORTED", automatic.REASON_LETTERS)),
+            ("PixiJS, and Phaser in the other ways", "a=new PIXI.BitmapText('Dark Mountain',s);"
+             "b=new Phaser.GameObjects.BitmapText(this,1,2,'Desert Font','Blue Sky');"
+             "this.make.bitmapText({text:'Gold: '+n,font:'f'});" + others,
+             ("PARTIAL", automatic.LEFT_IN_LETTERS)),
+            ("many, but the other texts are more than a few", "".join(
+                "this.add.bitmapText(9,9,'f','The sign of the %s road');" % w for w in itertools.islice(
+                    map("".join, itertools.product("abcdefgh", repeat=2)), 60)) + others + "".join(
+                "this.add.text(9,9,%s);" % json.dumps("The road goes to the %s." % p) for p in PLACES[:6]),
+             ("PARTIAL", automatic.LEFT_IN_LETTERS)),
+            ("only one of them: nothing to say", "this.add.bitmapText(1,2,'f','Blue Sky');" + others, ("OK", "")),
+            ("Phaser's own functions: nothing to say", others, ("OK", "")),
+            ("no text but the title: said", "start()", ("NOT_SUPPORTED", title))]):
+        game = os.path.join(base, "pictures-%d" % n, "Game")
+        write(game, {**RUNTIME, "index.html": page("game.js"), "game.js": (scene % code).encode()})
+        before = fingerprints(game)
+        outcome, _, _ = translate(game)
+        found = dictionary(game) if outcome.written else {}
+        check("pictures of the letters: %s" % name, (outcome.code, outcome.reason) == expected and
+              not {*drawn, "Dark Mountain", "Blue Sky" if expected[0] != "OK" else "", "Desert Font"} & set(found) and
+              (outcome.code == "NOT_SUPPORTED" or "Options and sounds" in found) and
+              (outcome.code != "NOT_SUPPORTED" or fingerprints(game) == before))
+    game = os.path.join(base, "pictures-update", "Game")
+    write(game, {**RUNTIME, "index.html": page("game.js"), "game.js": others.encode()})
+    before = fingerprints(game)
+    translate(game)
+    write(game, {"game.js": b"start()"})
+    outcome, _, _ = translate(game)
+    write(game, {"game.js": others.encode()})
+    check("a translated game that no longer has texts: it can go back to the original",
+          outcome.code == "NOT_SUPPORTED" and "restore" in outcome.actions and restored(game, before))
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
     project.DATA_ROOT = os.path.join(base, "data_folder")
     automatic.PROFILES_FOLDER = os.path.join(project.DATA_ROOT, "profiles")
     for test in (test_commands, test_names, test_names_outside, test_ink, test_construct, test_line_ends, test_large,
-                 test_drawn):
+                 test_drawn, test_pictures):
         test(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

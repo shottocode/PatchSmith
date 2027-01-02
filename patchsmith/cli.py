@@ -199,7 +199,9 @@ def cmd_status(a):
     path = _profile(a.profile)
     unity = _unity_profile(path)
     if unity:
-        adapter_unity.state(unity["game_folder"], unity["name"], unity["target_language"], _log)
+        from . import checks
+        adapter_unity.state(unity["game_folder"], unity["name"], unity["target_language"], _log,
+                            checks.played_without_bepinex(path))
         return 0
     unreal = _unreal_profile(path)
     if unreal:

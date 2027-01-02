@@ -44,6 +44,55 @@ def read_file(path):
         return f.read()
 
 
+# --- a game translated only in part ---------------------------------------------------------------------
+
+JAPANESE = ["昔、この村に%d人の勇者がいた。", "洞窟の%d番目の鍵は老人が持っている。", "薬草%d", "%d日後に港へ着くぞ！"]
+ENGLISH = ["Long ago there were %d heroes in this village.", "The old man has the key number %d of the cave.",
+           "Herb %d", "We will reach the harbor in %d days!"]
+SPANISH = ["Hace mucho había %d héroes en este pueblo.", "El viejo tiene la llave número %d de la cueva.", "Hierba %d",
+           "¡Llegaremos al puerto en %d días, no te preocupes!"]
+RUSSIAN = ["Давным-давно в этой деревне было %d героев.", "У старика есть ключ номер %d от пещеры.", "Трава %d",
+           "Мы будем в порту через %d дня!"]
+
+
+def lines(language_lines, n, start=0):
+    return [language_lines[i % 4] % i for i in range(start, start + n)]
+
+
+def translated_in_part():
+    def left(texts, dest):
+        return language.left_in(texts, language.detect(texts)[0], dest)
+
+    long_game = lines(ENGLISH, 9000) + lines(JAPANESE, 14000, 9000)
+    check("the game's language comes from all its texts, not from the first ones", len("".join(long_game[:9000])) > 2e5
+          and language.detect(long_game)[0] == "ja" and language.detect(lines(ENGLISH, 9000))[0] == "en")
+    half = lines(ENGLISH, 300) + lines(JAPANESE, 100, 300)
+    check("English with a quarter in Japanese: what is left is known", language.detect(half)[0] == "en"
+          and left(half, "en") == "ja" and left(lines(SPANISH, 300) + lines(RUSSIAN, 100, 300), "es") == "ru")
+    check("... its labels too, not the texts in English", [language.still_in(t, "ja", "en") for t in (
+        "薬草", "\\C[2]薬草\\C[0]", "HPを回復", "Herb", "HP", "Talk to 勇者 in the village.", "日本語")] == [
+            True, True, True, False, False, False, False])
+    few = {"a few texts": lines(JAPANESE, 12), "the names of the languages": ["日本語", "简体中文", "한국어"] * 9,
+           "the credits": ["田中%d" % i for i in range(40)], "a song": ["遠い空に%d" % i for i in range(20)],
+           "all the languages": lines(JAPANESE, 90) + lines(RUSSIAN, 90)}
+    wrong = {k: left(lines(ENGLISH, 300) + more, "en") for k, more in few.items()}
+    check("a game in English with something else in other alphabets is all in English (%s)" % wrong,
+          not any(wrong.values()))
+    check("most of it still in Japanese: the English sentences are recognized",
+          left(lines(ENGLISH, 100) + lines(JAPANESE, 200, 100), "en") == "ja"
+          and left(lines(ENGLISH, 3) + lines(JAPANESE, 200, 3), "en") is None
+          and left(lines(ENGLISH, 100) + lines(JAPANESE, 200, 100), "it") is None)
+    half = lines(ENGLISH, 200) + lines(SPANISH, 160, 200)
+    check("the same alphabet: only with many sentences, and only the sure ones", left(half, "en") == "es"
+          and left(lines(ENGLISH, 200) + lines(SPANISH, 40, 200), "en") is None
+          and language.still_in(SPANISH[1] % 1, "es", "en") and not language.still_in("Hierba 2", "es", "en"))
+    check("Traditional Chinese is not a part to translate into Simplified Chinese",
+          left(["從前，這個村子裡有%d位英雄。" % i for i in range(90)], "zh-CN") is None)
+    check("letters of one language only", [language.own_letters(t) for t in (
+        "设置", "設定", "はじめる", "Меч", "Їжа", "Мы", "Ўсё і ты")] == [
+            ["zh"], [], ["ja"], [], ["uk"], ["ru"], ["ru", "uk"]])
+
+
 # --- pak with a mount point -------------------------------------------------------------------------
 
 def pak_v9(mount, file):
@@ -126,6 +175,7 @@ def main(base):
     wrong = {code: language.detect(texts) for code, texts in sentences.items() if language.detect(texts)[0] != code}
     check("the game's language is recognized from its words, also the less common ones%s"
           % (": %s" % wrong if wrong else ""), not wrong)
+    translated_in_part()
 
     # === Steam ==========================================================================================
     steam_root = os.path.join(base, "Steam")

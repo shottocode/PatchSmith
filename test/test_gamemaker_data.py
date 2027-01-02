@@ -462,6 +462,40 @@ def told():
     check("... and not those that are names of something else", texts(menu, signs, signs).uncertain() == [])
 
 
+def languages():
+    """A label alone says little of its language: it is in the one of the game, unless its letters can't be."""
+    def read(shown, others=()):
+        """(the texts translated, all that was read). others: where they go is not known."""
+        code = [("gml_Object_obj_a_Draw_0", [x for t in shown for x in draw(text(t))] + [("exit",)]),
+                ("gml_Object_obj_a_Create_0", [x for t in others for x in let("line", text(t))] + [("exit",)])]
+        found = gamemaker_code.CodeTexts(Game(code=code).build())
+        return [t for _, t in found.units], found
+
+    japanese = ["設定", "終了", "攻撃力", "はじめから", "魔王を倒しに行こう！", "戦闘開始"]
+    chinese = ["开始游戏", "设置", "进入战斗", "选择地图"]
+    ukrainian = ["Нова гра", "Меч", "Їжа", "Старий дав мені ключ."]
+    russian = ["Выход из игры", "Это мы", "Щиты", "Наши корабли"]
+    belarusian = ["Мы ў лесе і бачым яго", "Ты", "Стары ключ і меч", "Меч", "Выхад"]
+    check("a Japanese game: the labels of only ideograms are Japanese too", read(japanese)[0] == japanese)
+    check("... not the one in Chinese of its language menu", read(japanese + chinese[1:2])[0] == japanese)
+    found = read(japanese * 2 + chinese)[1]
+    check("... and if the game has Chinese too, they are left and counted", "设置" not in dict(
+        map(reversed, found.units)) and "設定" not in dict(map(reversed, found.units))
+        and list(found.kept.values()).count(gamemaker_code.OTHER_LANGUAGE) == 8 and not found.some_stay())
+    check("a Chinese game", read(chinese)[0] == chinese)
+    check("a Ukrainian game: also the texts with the letters of Russian too", read(ukrainian)[0] == ukrainian
+          and read(ukrainian + russian[:1])[0] == ukrainian)
+    check("a Russian game, one in Belarusian", read(russian)[0] == russian and read(belarusian)[0] == belarusian)
+    sentences = ["昔、ある村に勇者がいました。", "从前，村子里有一位英雄。", "옛날 이 마을에 용사가 살았습니다."]
+    check("a whole sentence is for the player also without spaces or capitals, wherever it goes",
+          all(read([], [t])[0] == [t] for t in sentences))
+    nothing = ["設定", "魔王の城", "画像/魔王の城.png", "はい！", "魔王の城の地下の地図", "map_魔王の城の地図。", "file not found.", "용사 이름"]
+    check("... not a name, a file, or words without the signs of a sentence", read([], nothing)[0] == [])
+    victory = "魔王討伐成功！"
+    check("the languages written in the code: not Chinese for a sentence that can be Japanese",
+          gamemaker_code.sentence(victory) and not read([victory] + japanese)[1].languages().get("zh-CN"))
+
+
 def details():
     lines = [("gml_Object_obj_a_Create_0", draw(text("New game#Continue")) +
               draw(text("Item \\#1 found")) + [("exit",)])]
@@ -906,6 +940,7 @@ def main(base):
     analysis()
     lowercase()
     told()
+    languages()
     details()
     refusals()
     writing()

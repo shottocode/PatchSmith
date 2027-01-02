@@ -86,6 +86,13 @@ def test_languages():
           and not language.same_variety("pt-BR", "pt") and not language.same_variety("es", "es-419")
           and language.same_language("pt-BR", "pt") and language.same_variety("en-GB", "en")
           and not language.same_variety("zh-TW", "zh-CN"))
+    check("two codes of the same language: Norwegian 'nb', the old ones of Hebrew and Indonesian, Filipino",
+          all(language.same_language(a, b) and language.same_variety(a, b) for a, b in (
+              ("nb", "no"), ("nb_NO", "no"), ("iw", "he"), ("iw-IL", "he"), ("in", "id"), ("tl", "fil")))
+          and language.best(["en", "nb-NO"], "no") == "nb-NO" and language.best(["no", "nb"], "no") == "no"
+          and language.known_label("nb") == language.label("no")
+          and not any(language.same_language(a, b) for a, b in (
+              ("da", "no"), ("sv", "no"), ("it", "id"), ("hi", "he"))))
     check("the best among the game's languages: same variety first, then the other one",
           language.best(["pt-BR", "pt-PT"], "pt") == "pt-PT" and language.best(["pt-PT", "pt-BR"], "pt-BR") == "pt-BR"
           and language.best(["es-419", "es-ES"], "es") == "es-ES"

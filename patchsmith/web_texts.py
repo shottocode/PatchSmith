@@ -5,6 +5,7 @@
     t("{0} hits left", hits);                      "{0} hits left"
     "You are " + (rich ? "rich" : "poor");         "You are rich", "You are poor"
     box.innerHTML = "<h2>Rules</h2><p>Draw</p>";   "Rules", "Draw"
+    children: [n, " coin", n > 1 ? "s" : ""]       "{0} coins", "{0} coin"
 
 None of these is on the screen as it is written in the code. A text with values goes to the translator whole, with {0},
 {1}... in their place; the script in the page (injector.js) recognizes it while the game runs, by the expressions made
@@ -12,14 +13,17 @@ here (see rules), and puts the values in the translation. A text read by mistake
 """
 import collections
 import html as html_lib
+import math
 import re
 
 from . import adapter_webui as web
+from .adapter_webjson import technical_key
 
 VALUE = "\0"  # in a text just read: what is known only while playing
 MAX_TEXT = 600  # characters of a text that is not HTML
 MAX_VARIANTS = 8  # of a text with words chosen on the spot; beyond it, they count as values
 MAX_BRANCHES = 12  # expressions kept waiting, in a parenthesis, for the one that closes it
+MAX_CHILDREN, MAX_JOINED = 30, 400  # pieces and characters of a text in the children (see MAX_RUN in injector.js)
 
 # --- the expressions of the JavaScript -----------------------------------------------------------------------------
 
@@ -29,41 +33,73 @@ _UI_KEYS = web._UI_KEYS | {"children", "innerHTML", "textContent", "innerText"}
 _CODE_NAMES = {"className", "class", "id", "src", "href", "cssText", "style", "transform", "filter", "background",
                "font", "cursor", "type", "key", "d", "viewBox", "path", "url", "fontFamily", "animation", "transition",
                "border"}
+_IN_PAGE = {"children", "innerHTML", "textContent", "innerText"}  # the page shows them: no game draws them line by line
 _CONSOLE = {"log", "warn", "error", "info", "debug", "assert", "trace", "group"}
 _ERROR = re.compile(r"[A-Z]\w*Error$|Error$")  # (showError("Not enough gold") is for the player)
 _BEFORE_EXPRESSION = web._WORDS_BEFORE_REGEX | {"const", "let", "var", "extends", "default", "if", "while", "for"}
 _CLOSED_BY = {")": "(", "]": "[", "}": "{"}
+# the tags whose text a function receives after their name: h("button", {class: "big"}, "PLAY")
+_TEXT_TAGS = {"a", "b", "button", "caption", "dd", "div", "dt", "em", "figcaption", "h1", "h2", "h3", "h4", "h5", "h6",
+              "i", "label", "legend", "li", "option", "p", "small", "span", "strong", "summary", "td", "th"}
 
 _START, _INSIDE, _DONE = range(3)  # an operand has to start, goes on (after "." or "*"), is complete
 
 
 class _Level:
     """An open bracket: the operands of the expression being read in it, and what its strings are for."""
-    __slots__ = ("opened", "use", "operands", "state", "context", "carried", "waiting", "sign")
+    __slots__ = ("opened", "use", "operands", "state", "context", "carried", "waiting", "sign", "name", "at", "key",
+                 "table", "children", "objects")
 
-    def __init__(self, opened, use=None, grouped=False):
+    def __init__(self, opened, use=None, grouped=False, name=None, table=None, children=False):
         self.opened, self.use = opened, use  # use: "ui", "hidden" or "never" for the arguments of certain functions
+        self.name, self.at = name, 0  # of a call: the function, and the place of the argument being read
+        self.table, self.key = table, None  # of an object: see _Table; key: that of the value being read
+        self.children = [] if children else None  # [(what 'waiting' has for each, objects)]: see _sentences
+        self.objects = False  # True if there is a {...} in it
         self.operands, self.state = [], _START
         self.context = self.carried = False  # see _context; carried: the one of "x = a ? ... : ..."
         self.waiting = [] if grouped else None  # [(sign before, operands, context)] of a parenthesis inside a text
         self.sign = None  # what comes before the expression: "?", ":"...
 
 
+class _Table:
+    """The values of an object and of its sections, which may be a language table (see _table_words)."""
+    __slots__ = ("values", "strings")
+
+    def __init__(self):
+        self.values, self.strings = 0, []  # how many values; of the texts, [(key, place in the list of the texts)]
+
+
+class _Found(list):
+    """The texts read from a source: see expressions."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = {}  # {(function, which argument): places here of the words in capitals that it receives}
+
+
 def _context(history, level):
-    """What the text that starts here is for: True if it is certainly shown, None if it certainly is not, "never" for
-    a message to who writes the game, "code" for a style or a name, False if it can't be told."""
+    """What the text that starts here is for: True if it is certainly shown, "page" if by the page itself, None if it
+    certainly is not, "never" for a message to who writes the game, "code" for a style or a name, "tag" for the argument
+    next to the name of a tag, False if it can't be told."""
     recent = [None] * (4 - len(history)) + list(history)
     if recent[3] == ("punct", "=") and recent[2] == ("punct", "+"):  # el.innerHTML += "..."
         recent = [None] + recent[:2] + recent[3:]
     name = recent[2][1] if recent[2] and recent[2][0] in ("word", "string") else None
     if recent[3] == ("punct", "=") and name:
-        return True if recent[1] == ("punct", ".") and name in web._UI_PROPERTIES else \
-            "code" if name in _CODE_NAMES else False
+        if recent[1] == ("punct", ".") and name in web._UI_PROPERTIES:
+            return "page" if name in _IN_PAGE else True
+        return "code" if name in _CODE_NAMES else False
     if recent[3] == ("punct", ":") and name:
-        return True if name in _UI_KEYS else "code" if name in _CODE_NAMES else False
+        return "page" if name in _IN_PAGE else _key_use(name)
     if level.use and recent[3] in (("punct", "("), ("punct", ","), ("punct", "[")):
-        return {"ui": True, "hidden": None}.get(level.use, level.use)
+        return {"ui": True, "hidden": None, "createElement": None}.get(level.use, level.use)
     return False
+
+
+def _key_use(name):
+    """What the value of this key of an object is for (see _context)."""
+    return True if name in _UI_KEYS else "code" if name in _CODE_NAMES else False
 
 
 def _use(history):
@@ -75,14 +111,27 @@ def _use(history):
         return "never"
     if word in _CONSOLE and list(history)[-3:-1] == [("word", "console"), ("punct", ".")]:
         return "never"
+    if word == "createElement":
+        return word
     return None if word in _CONSOLE else web._bracket(word, _UI_FUNCTIONS)  # (log(...) may be the story of the game)
+
+
+def _next_argument(level, history):
+    """After the comma of a call: after the name of a tag there are its attributes and its texts."""
+    level.at += 1
+    if level.use in ("createElement", "tag"):
+        level.use = "ui"
+    elif level.at == 1 and not level.use and len(history) > 1 and history[-2] == ("punct", "(") \
+            and history[-1][0] == "string" and history[-1][1] in _TEXT_TAGS:
+        level.use = "tag"  # (el("div", "panel", "PLAY"): next to the name there may be a class)
 
 
 def expressions(code):
     """(text, use, lines) of the strings of a JavaScript source, with those joined by "+" or inside `...` put together
     and VALUE where something is known only while playing. use: see _context; lines: see _give."""
-    found = []
+    found = _Found()
     _read(code, found)
+    _helper_words(code, found)
     return found
 
 
@@ -98,11 +147,14 @@ def _read(code, found, inside=None):
             if level.state != _START:  # a new line without ";", or a template with a function: html`<p>...</p>`
                 _end(level, None, found)
             _begin(level, history)
-            if kind == "string":
+            data, value = web.imported_json(code, i, j), None
+            if data is not None:
+                _imported(data, found)
+                level.operands.append(VALUE)
+            elif kind == "string":
                 value = code[i + 1:j - 1]
                 level.operands.append(_decoded(value))
             else:
-                value = None
                 _template(code[i + 1:j - 1], level, found)
             level.state = _DONE
             history.append(("string", value))
@@ -130,19 +182,33 @@ def _read(code, found, inside=None):
             elif c == "{":
                 _end(level, None, found)
             use = _use(history) if c == "(" and calls else \
-                "ui" if part and c == "[" and level.context is True else None  # (children: ["You have ", n])
-            stack.append(_Level(c, use, grouped=part and c == "("))
+                "ui" if part and c == "[" and level.context in (True, "page", "tag") else None  # (["You have ", n])
+            children = part and c == "[" and _is_children(history) or calls and history[-1] == ("word", "createElement")
+            name = history[-1][1] if c == "(" and calls and history[-1][0] == "word" else None
+            table = None
+            if c == "{":
+                section = part and level.key is not None  # {menu: {play: "PLAY"}}
+                table = level.table if section else _Table()
+                table.values -= section
+            stack.append(_Level(c, use, part and c == "(" or children, name, table, children))
             level.state = _DONE
         elif c in ")]}":
             _end(level, None, found)
             if len(stack) > 1:
                 stack.pop()
-                if level.opened != _CLOSED_BY[c]:  # code read wrongly: what was waiting is no longer a part of a text
+                stack[-1].objects |= level.objects or level.opened == "{" or \
+                    level.opened == "(" and level.children is not None
+                if level.children is not None:
+                    _next_child(level)
+                    _sentences(level, found)
+                elif level.opened != _CLOSED_BY[c]:  # code read wrongly: what was waiting is no longer a part of a text
                     _give(level.waiting or (), found)
                 elif level.waiting:
                     choice = _choice(level.waiting, found)
                     if choice and stack[-1].operands:
                         stack[-1].operands[-1] = choice
+                elif level.table and level.table is not stack[-1].table:
+                    _table_words(level.table, found)
         elif c == "+" and j == i + 1 or c in "-*%/^~." and j == i + 1:
             if level.state != _START:
                 level.state = _START if c == "+" else _INSIDE
@@ -152,11 +218,22 @@ def _read(code, found, inside=None):
             continue  # a?.b: the "." comes next
         else:
             _end(level, c, found)
+            if c == "," and level.opened == "(":
+                _next_argument(level, history)
+            elif c == ":" and level.table and len(history) > 1 and history[-1][0] in ("word", "string") \
+                    and history[-2] in (("punct", "{"), ("punct", ",")):
+                level.key = history[-1][1] or ""
+                level.table.values += 1
+            if c == "," and level.children is not None:
+                _next_child(level)
         history.append(("punct", code[i:j]))
     while stack:
         level = stack.pop()
         _end(level, None, found)
-        if level.waiting and level is not top:
+        if level.children is not None:
+            _next_child(level)
+            _sentences(level, found)
+        elif level.waiting and level is not top:
             _give(level.waiting, found)
 
 
@@ -171,6 +248,12 @@ def _end(level, sign, found):
     if level.operands:
         item = (level.sign, level.operands, level.context)
         if level.waiting is None:
+            if len(level.operands) == 1 and level.operands[0] != VALUE and isinstance(level.operands[0], str):
+                if level.key is not None:
+                    level.table.strings.append((level.key, len(found)))
+                elif level.name and level.context is False and level.operands[0].isupper() \
+                        and web._UI_WORD.match(level.operands[0]):
+                    found.calls.setdefault((level.name, level.at), []).append(len(found))
             _give([item], found)
         else:
             level.waiting.append(item)
@@ -185,12 +268,13 @@ def _end(level, sign, found):
         level.carried = False
     elif level.operands:
         level.carried = level.context
-    level.operands, level.state, level.sign = [], _START, sign
+    level.operands, level.state, level.sign, level.key = [], _START, sign, None
 
 
 def _give(items, found):
     """Adds to 'found' the texts of these expressions; with its lines, if the pieces of a text are its lines
-    ("Arrows: move\\n" + "Space: jump"): a game on canvas draws them one by one."""
+    ("Arrows: move\\n" + "Space: jump") or each has its own text (see _own_lines): a game on canvas draws them one by
+    one."""
     for _, operands, context in items:
         if len(operands) == 1 and isinstance(operands[0], list):  # only a choice, not a part of a text
             for branch, use in operands[0]:
@@ -198,8 +282,194 @@ def _give(items, found):
         elif any(o != VALUE for o in operands):
             divided = len(operands) > 1 and any("\n" in (o[:1], o[-1:]) for o in operands)
             for text in _variants(operands):
-                lines = [line for line in text.split("\n") if line.strip(VALUE + " \t")] if divided else ()
+                lines = [line for line in text.split("\n") if line.strip(VALUE + " \t")] \
+                    if divided or "\n" in text and _own_lines(text, context) else ()
                 found.append((text, context, lines if len(lines) > 1 else ()))
+
+
+_ENDS = re.compile("[.!?:\u2026\u3002\uff01\uff1f\uff1a][\\W_]*$")
+
+
+def _own_lines(text, context):
+    """True if the lines of a text are texts of their own ("GAME OVER\\nPress SPACE"), not a sentence that the author
+    went on writing on the next line: in pieces, it would be translated badly. With letters that have no capitals, if
+    a line has a final mark the others without one go on."""
+    if len(text) > MAX_TEXT or _HTML.search(text) or source(text, context in (True, "page")) is None:
+        return False
+    lines = [line for line in map(str.strip, text.split("\n")) if line]
+    small, marks = lines and lines[0][0].islower(), any(map(_ENDS.search, lines))
+    for one, other in zip(lines, lines[1:]):
+        first = other[0]
+        if first.isalpha() and not _ENDS.search(one) and (
+                first.islower() and not small or marks and not first.isupper() and not first.islower()):
+            return False
+    return True
+
+
+def _imported(data, found):
+    """Adds to 'found' the texts of a .json that the code imports, for what they would be in an object of the code."""
+    waiting, tables = [(data, False, None, None)], []
+    while waiting:
+        node, use, key, table = waiting.pop()
+        if isinstance(node, str):
+            if table:
+                table.strings.append((key, len(found)))
+            _give([(None, [web.paired(node).replace(VALUE, " ")], use)], found)
+        elif isinstance(node, list):
+            message = _message(node)
+            if message:
+                _give([(None, message, use)], found)
+                continue
+            if table and all(isinstance(x, str) for x in node):  # (Lingui writes {"play": ["PLAY"]})
+                table.values += len(node) - 1
+            else:
+                table = None
+            waiting += [(x, use is True, key, table) for x in reversed(node)]
+        elif isinstance(node, dict):
+            if table is None:
+                table = _Table()
+                tables.append(table)
+            table.values += sum(not isinstance(v, dict) for v in node.values())
+            waiting += [(v, _key_use(k), k, table) for k, v in reversed(node.items())]
+    for table in tables:
+        _table_words(table, found)
+
+
+def _message(pieces):
+    """The pieces of a text with values as Lingui writes it in its catalogues, ["You have ", ["n"], " coins"], or
+    None. ("#" is the number of a plural.)"""
+    values = [p == "#" or isinstance(p, list) and len(p) == 1 and isinstance(p[0], str) and
+              bool(re.fullmatch(r"\w+", p[0])) for p in pieces]
+    if not any(values) or not all(v or isinstance(p, str) for p, v in zip(pieces, values)) or \
+            not any(p != p.strip() for p, v in zip(pieces, values) if not v):  # (only a part of a text has such spaces)
+        return None
+    return [VALUE if v else web.paired(p).replace(VALUE, " ") for p, v in zip(pieces, values)]
+
+
+# --- the single words -----------------------------------------------------------------------------------------------
+# Alone, PLAY and crew may be names of something: they count only where everything around them is for the player.
+
+MIN_TABLE, TABLE_SHARE = 6, 0.4  # texts of a language table, and how many of them must be readable (as in scan.py)
+MIN_WORDS = 3  # different words that a function receives
+# keys and functions of what a game does, not of what it says
+_STATE = re.compile(r"(?:state|status|mode|anim|animation|pose|tag|layer|scene|team|slot|skin|rarity|effect|sound|"
+                    r"music|sfx|trigger|next|target)s?$", re.I)
+_NAMES_THINGS = re.compile(r"state|status|mode|anim|event|sound|music|audio|sfx|key|class|scene|sprite|textur|image|"
+                           r"tile|layer|attr|tag|type|spawn|enem|emit|dispatch|trigger|play|"
+                           r"^(?:on|once|off|get|has|is)(?![a-z])", re.I)
+_SHOWS = re.compile(r"button|btn|label|text|title|caption|heading|menu|option|message|tooltip", re.I)
+_NAMED = re.compile(r"[\"'`]([^\W\d_]{2,})[\"'`]|[.{,]\s*([^\W\d_]{2,})(?=\s*[:=.,;)\]}&|])")
+
+
+def _table_words(table, found):
+    """Marks as shown the single words of a language table: almost only texts, and enough of them are texts also by
+    themselves. In small letters only if the key says the same: {crew: "crew"}. An object with names among its values
+    ({name: "Iron Sword", state: "idle"}) is not a table."""
+    strings = table.strings
+    if len(strings) < MIN_TABLE or len(strings) < 0.8 * table.values:
+        return
+    words = [(key, k) for key, k in strings if found[k][1] is False and web._UI_WORD.match(found[k][0])
+             and (found[k][0].isupper() or found[k][0].islower())]
+    if not words or sum(web.is_ui_text(found[k][0]) for _, k in strings) < TABLE_SHARE * len(strings):
+        return
+    shown = []
+    for key, k in words:
+        text = found[k][0]
+        same = text.rstrip("!?.:\u2026").lower() in key.lower()
+        if same or text.isupper() and not (technical_key(key) or _STATE.search(key)):
+            shown.append(k)
+        elif text.islower() and (technical_key(key) or _STATE.search(key)):
+            return
+    for k in shown:
+        found[k] = (found[k][0], True, ())
+
+
+def _helper_words(code, found):
+    """Marks as shown the words in capitals that a function of the game draws: makeButton(x, y, "PLAY"), called with at
+    least MIN_WORDS of them. Not those of a function that receives names: its own name says so, or they are also in
+    other places of the code ("IDLE": [...], state === "IDLE")."""
+    named = None
+    for (name, at), places in found.calls.items():
+        words = collections.Counter(found[k][0] for k in places)
+        if len(words) < MIN_WORDS or _NAMES_THINGS.search(name) or at < 2 and not _SHOWS.search(name):
+            continue
+        if named is None:
+            named = collections.Counter(a or b for a, b in _NAMED.findall(code))
+        alone = {w for w, n in words.items() if named[w.rstrip("!?.:\u2026")] <= n}
+        if len(alone) >= MIN_WORDS and 3 * len(alone) >= 2 * len(words):
+            for k in places:
+                if found[k][0] in alone:
+                    found[k] = (found[k][0], True, ())
+
+
+# --- the children of an element, in React and the like: <p>You have {n} coin{n > 1 && "s"}</p>
+
+def _is_children(history):
+    """True if the value that starts here is the one of "children"."""
+    return list(history)[-2:] in ([("word", "children"), ("punct", ":")], [("string", "children"), ("punct", ":")])
+
+
+def _next_child(level):
+    level.children.append((level.waiting or [], level.objects))
+    level.waiting, level.objects = [], False
+
+
+def _sentences(level, found):
+    """Adds to 'found' the texts of the children of an element: the page shows together those that are not in an element
+    of their own. {...} is in the code of an element, or of something that makes one: it ends a text."""
+    children = level.children
+    if level.opened == "(":  # createElement(type, properties, ...children)
+        for items, _ in children[:2]:
+            _give(items, found)
+        children = children[2:]
+    run = []
+    for items, objects in children + [([], True)]:
+        if items and not objects:
+            run.append(_child(items, found))
+            continue
+        _sentence(run, found)
+        _give(items, found)
+        run = []
+
+
+def _child(items, found):
+    """What a child puts in the text, as operands."""
+    if len(items) == 1:
+        return items[0][1]
+    *condition, (sign, operands, context) = items
+    if sign == "&" and any(o != VALUE for o in operands):  # n > 1 && "s"
+        _give(condition, found)
+        return [[([""], context), (operands, context)]]
+    return [_choice(items, found) or VALUE]
+
+
+def _sentence(run, found):
+    """Adds to 'found' the text that these children make together, or each of them if it is not one: too long, only
+    signs beside a word, words without a space between them (a list of something else, in the data of the game), or too
+    many that are there or not (sick && "You are sick. ")."""
+    joined = [o for operands in run for o in operands]
+    words = ["".join(o for o in operands if isinstance(o, str)) for operands in run]
+    is_list = all(isinstance(o, str) and o != VALUE for o in joined) and any(
+        a[-1:].isalnum() and b[:1].isalnum() for a, b in zip(words, words[1:]))
+    choices = [o for o in joined if isinstance(o, list)]
+    if is_list or len(run) > MAX_CHILDREN or sum(map(len, words)) > MAX_JOINED or \
+            math.prod(len(_variants([o])) for o in choices) > MAX_VARIANTS or not any(
+                source(text, True) for text in _variants(joined)):
+        _give([(None, operands, "page") for operands in run], found)
+        return
+    _give([(None, joined, "page")], found)
+    whole = [text for text in _variants(joined) if source(text, True)]
+    # alone: what makes no text with the rest ("Press a key" "Hello"), and what is beside a value that may be nothing
+    # and leaves its space ("Attack " + null)
+    alone = [text for o in choices for text in _variants([o]) if not any(text in w for w in whole)]
+    for text in whole:
+        rest = text.strip(VALUE + " \n")
+        goes_on = rest[:1].islower() and text.lstrip()[:1] == VALUE  # n + " days"
+        if VALUE not in rest and not goes_on and re.search(r"\0\s|\s\0", text):
+            alone.append(rest)
+    for text in alone:
+        if source(text, True):
+            _give([(None, [text], "page")], found)
 
 
 def _choice(items, found):
@@ -326,20 +596,23 @@ def source(text, shown):
 
 def in_code(code, ink=False):
     """(text to translate, how the code writes it) of a JavaScript source, in its order. Of a piece of HTML, every text
-    in it, and nothing: the page shows it, no game draws it line by line. ink: "^" is before those of a story."""
+    in it, and nothing, as for what is given to the page: no game draws it line by line. ink: "^" is before those of a
+    story."""
     for text, use, lines in expressions(code):
         if ink and text[:1] == "^":
             text, use = text[1:], True
         if use == "never" or use == "code" and VALUE in text:
             continue
+        in_page = use == "page"
         if "<" in text and _HTML.search(text):
             for found in filter(None, (source(node, True) for node in nodes(text))):
                 yield found, ""
         else:
             for piece in (text, *lines):
-                found = source(piece, use is True) if len(piece) <= MAX_TEXT else None
+                shown = use is True or in_page or use == "tag" and piece.isupper()
+                found = source(piece, shown) if len(piece) <= MAX_TEXT else None
                 if found:
-                    yield found, "" if lines and piece is text else piece.replace(VALUE, "0")
+                    yield found, "" if in_page or lines and piece is text else piece.replace(VALUE, "0")
 
 
 _SCRIPT = re.compile(r"<!--.*?(?:-->|$)|\0|<script\b([^>]*)>(.*?)(?:</script\s*>|$)", re.S | re.I)  # or a comment

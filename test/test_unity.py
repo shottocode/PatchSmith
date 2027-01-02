@@ -584,6 +584,20 @@ def main(base):
               and loaded.startswith(b"\xef\xbb\xbf"))
     check("cache: language names unchanged", "English=English" in text
               and "Português - Brasil=Português - Brasil\n" in text)
+    soft = {"Dear friend,\x0bthe bridge is closed.": "Caro amico,\x0bil ponte è chiuso.",
+            "Night falls\u2028on the valley": "Cala la notte\u2028sulla valle", "Load\x85now": "Carica\x85ora"}
+    adapter_unity.write_xunity_cache(game5, "it", soft, silent)
+    counts = {}
+    adapter_unity.write_xunity_cache(game5, "it", {"Options": "Opzioni"}, silent, counts=counts)
+    entries = adapter_unity.xunity_cache_entries(game5, "it")
+    lines = open(cache, "rb").read().decode("utf-8-sig").split("\n")
+    check("cache: a text with a soft line break stays in one line, also when the file is written again",
+          all(entries.get(t) == v for t, v in soft.items()) and len(entries) == 5 + 3 + 1
+          and counts == {"additions": 1, "replaced": 0} and len(lines) == 5 + 3 + 1 + 1 and lines[-1] == "")
+    open(cache, "wb").write(b"Play=Gioca\r\n\r\nQuit=Esci")  # (by hand, with Windows' line ends)
+    adapter_unity.write_xunity_cache(game5, "it", {"Save": "Salva"}, silent)
+    check("cache: Windows' line ends, an empty line and no end of line at the end",
+          open(cache, "rb").read() == b"Play=Gioca\n\nQuit=Esci\nSave=Salva\n")
 
     # 10) wrong fingerprint: the component is rejected
     import pathlib

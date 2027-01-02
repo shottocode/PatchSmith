@@ -521,7 +521,7 @@ def settle(code, characters, speaking, texts, common):
     """(texts to translate, variables whose value is translated, number of texts put together while playing) of a whole
     game. code: its Collector; characters: {variable: name} (see adapter_renpy.Texts); speaking: the names written on
     the spot ("Stranger" "Hello"); texts: what the game shows, to know the variables inside; common: the words in
-    lowercase of its dialogues."""
+    lowercase of its dialogues, and those for people without a name."""
     drawn, inserted = set(code.drawn), set(code.inserted)
     for t in texts:
         inserted |= inside(t)

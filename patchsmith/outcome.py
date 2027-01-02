@@ -5,10 +5,12 @@ windows the interface shows at the end, one per code, with the buttons for the n
 The functions of automatic still return the same values as before (the command line and the tests use them): the
 outcome is in outcome["outcome"], in the engine detection dictionary (or in the one passed to reapply/restore).
 """
+import errno
 from dataclasses import asdict, dataclass, field
 
 CODES = ("OK", "PARTIAL", "NOTHING_TO_DO", "OFFICIAL", "NOT_SUPPORTED", "ANTICHEAT", "GAME_OPEN",
-          "TRANSLATOR_BLOCKED", "TRANSLATOR_MISSING", "ALREADY_ORIGINAL", "PERMISSIONS", "WRONG_FOLDER", "ERROR")
+          "TRANSLATOR_BLOCKED", "TRANSLATOR_MISSING", "ALREADY_ORIGINAL", "NO_ORIGINALS", "PERMISSIONS",
+          "WRONG_FOLDER", "ERROR")
 # actions proposed after an outcome (each becomes a button, except choose_language which is an instruction)
 ACTIONS = ("close_game", "use_local", "install_local", "show_remaining", "create_report", "reapply",
           "choose_language", "translate_anyway", "experimental", "restore", "translate", "retranslate", "fix",
@@ -110,6 +112,9 @@ def from_exception(error):
         return Outcome("TRANSLATOR_BLOCKED", message, actions=["use_local"])
     if isinstance(error, SysError):
         return Outcome("GAME_OPEN", message, actions=["close_game"])
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:  # (Windows' error 112 too)
+        return Outcome("ERROR", "The disk is full: free up some space and press the button again. The translations "
+                                "already made are saved.")
     if isinstance(error, PermissionError):
         return Outcome("PERMISSIONS", "Windows doesn't allow me to modify %s (%s)." % (
             error.filename or "a game file", error.strerror or "access denied"),
@@ -166,7 +171,7 @@ TITLES = {
     "ANTICHEAT": "Game with anti-cheat", "GAME_OPEN": "The game is open",
     "TRANSLATOR_BLOCKED": "Translation interrupted", "TRANSLATOR_MISSING": "Translator not ready",
     "ALREADY_ORIGINAL": "Game already original", "PERMISSIONS": "Locked files", "WRONG_FOLDER": "Wrong folder",
-    "ERROR": "Operation failed",
+    "NO_ORIGINALS": "Original files missing", "ERROR": "Operation failed",
 }
 OPERATION_TITLES = {("reapply", "OK"): "Translation reapplied", ("retranslate", "OK"): "Translations redone",
                      ("restore", "OK"): "Originals restored",
@@ -179,7 +184,7 @@ STATE = {
     "ANTICHEAT": "game with anti-cheat, nothing changed.", "GAME_OPEN": "the game is open.",
     "TRANSLATOR_BLOCKED": "translator stopped.", "TRANSLATOR_MISSING": "translator not ready yet.",
     "ALREADY_ORIGINAL": "the game already has its original files.", "PERMISSIONS": "files locked.",
-    "WRONG_FOLDER": "folder to change.", "ERROR": "failed.",
+    "WRONG_FOLDER": "folder to change.", "NO_ORIGINALS": "the original files are missing.", "ERROR": "failed.",
 }
 KINDS = {"OK": "info", "PARTIAL": "warning", "NOTHING_TO_DO": "info", "OFFICIAL": "info", "ALREADY_ORIGINAL": "info",
         "ERROR": "error"}

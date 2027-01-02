@@ -32,7 +32,9 @@ MAX_FILE = 1536 * 1024 * 1024  # a larger file is not rewritten: it is held in m
 MAX_DEPTH = 40
 BLOCK = 128 * 1024  # size of UnityFS blocks
 MIN_TEXTS = 50  # fewer texts than this: not the game's texts, only a part (e.g. the achievements)
-WHOLE_GAME = 300  # from this many on, the tables are those of the whole game (see adapter_unity.whole_game_tables)
+# from this many on, the tables are those of the whole game (see adapter_unity.whole_game_tables), unless the game's
+# files have many sentences outside them (see auto._many_beside_tables)
+WHOLE_GAME = 300
 MAX_INNER_BLOCK = 64 * 1024 * 1024  # a larger compressed block is not kept in memory only to look for tables
 _KNOWN_FLAGS = 0x3FF  # of UnityFS: others mean an archive encrypted by the developers
 

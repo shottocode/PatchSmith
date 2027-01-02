@@ -473,6 +473,7 @@ def test_exceptions():
          "TRANSLATOR_MISSING"),
         (backend.BackendError("Google is unavailable"), "TRANSLATOR_BLOCKED"),
         (PermissionError(13, "Accesso negato", "D:/game/file.json"), "PERMISSIONS"),
+        (OSError(errno.ENOSPC, "No space left on device", "D:/game/file.json"), "ERROR"),
         (system.SysError("I'm having trouble checking if the game is open"), "GAME_OPEN"),
         (RuntimeError("The backup doesn't match"), "ERROR"),
         (KeyError("game_folder"), "ERROR"),
@@ -480,6 +481,9 @@ def test_exceptions():
     codes = [outcome.from_exception(err).code for err, _ in cases]
     check("errors -> outcomes: game open, translator missing/stopped, permissions, known and unexpected errors",
               codes == [c for _, c in cases])
+    f = outcome.window(outcome.from_exception(cases[4][0]), "translate")
+    check("full disk: said in plain words, with nothing to report", "The disk is full" in f["text"]
+          and "No space left" not in f["text"] and not any(a == "create_report" for _, a in f["buttons"]))
     unexpected = outcome.from_exception(KeyError("game_folder"))
     f = outcome.window(unexpected, "translate")
     check("unexpected error: 'Unexpected error (KeyError)' and 'Create report'",

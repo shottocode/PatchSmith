@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import struct
 import sys
 import zlib
@@ -474,6 +475,19 @@ def check_interrupted(base):
         check("installation stopped halfway (%s), then restored or repeated: folder identical (%s)" % (
             "with the game's override.cfg" if own else "no override.cfg of the game", wrong or "every point"),
             not wrong)
+
+    folder = os.path.join(base, "read-only")
+    game(folder, override="[display]\nwindow/size/mode=3\n")
+    before = fingerprints(folder)
+    for n in before:
+        os.chmod(os.path.join(folder, n), stat.S_IREAD)
+    adapter_godot.install(folder, "en", texts, "it", silent)
+    adapter_godot.uninstall(folder, silent)
+    check("a game with every file marked as read-only, its override.cfg too: restored, and still read-only",
+          fingerprints(folder) == before and not any(
+              os.stat(os.path.join(folder, n)).st_mode & stat.S_IWRITE for n in before))
+    for n in before:
+        os.chmod(os.path.join(folder, n), stat.S_IREAD | stat.S_IWRITE)
 
     # an update of the game brings its own new override.cfg: PatchSmith's old copy must not take its place
     override = os.path.join(base, "own-new", "override.cfg")

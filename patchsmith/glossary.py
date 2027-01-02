@@ -20,6 +20,7 @@ import re
 import unicodedata
 
 from . import shared_file
+from .language import upper
 from .text import _CJK
 
 TAIL = ".glossary.json"
@@ -107,10 +108,10 @@ def signature(terms, names):
 class Glossary:
     """The terms of a game, ready to be looked for in its texts."""
 
-    def __init__(self, terms=None, names=None):
+    def __init__(self, terms=None, names=None, dest=""):
         """names: a function that gives the names inside a text whose translation the user fixed by hand, {name:
         translation} (see same_names). They count as terms inside the sentences only."""
-        self._names = names
+        self._names, self._dest = names, dest
         self.terms = {tidy(k): tidy(v) for k, v in (terms or {}).items() if tidy(k) and tidy(v)}
         self.kept = tuple(k for k, v in self.terms.items() if k == v)
         self._exact = {}
@@ -135,9 +136,9 @@ class Glossary:
             if term == translated:  # stays as it is, also as the game writes it here ('hope' is not the name 'Hope')
                 return text if core.isupper() or term.islower() else None
             if len(core) > 1 and core.isupper():
-                translated = translated.upper()
+                translated = upper(translated, self._dest)
             elif core[:1].isupper():
-                translated = translated[:1].upper() + translated[1:]
+                translated = upper(translated[:1], self._dest) + translated[1:]
         start = len(text) - len(text.lstrip())
         return text[:start] + translated + text[start + len(core):]
 

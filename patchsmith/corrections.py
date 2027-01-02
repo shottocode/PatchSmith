@@ -26,7 +26,7 @@ import random
 import re
 
 from . import adapter_gamemaker, adapter_unity, same_names, shared_file, shared_translation, language, legacy
-from .backend import _numbers, _numbers_in_words, _unchanged, numbers_difference
+from .backend import _unchanged, numbers_difference, same_numbers
 from .characters import adapt_without
 from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
 from .text import protect
@@ -268,7 +268,8 @@ def _problems_of(x, problem, dest, pattern, protected, references, machine, prov
         x.problems.setdefault("suspicious", "translated while you were playing, without all the checks")
     # numbers and placeholders: the filter has all the texts that contain them (to look at), with the reason if they
     # do not match
-    marker_warnings = [a for a in warnings(t, tr, protected) if a.startswith(("missing", "extra", "different numbers"))]
+    marker_warnings = [a for a in warnings(t, tr, protected, dest)
+                       if a.startswith(("missing", "extra", "different numbers"))]
     if marker_warnings:
         x.problems["placeholders"] = "; ".join(marker_warnings)
     elif protect(t, protected)[1] or _NUMBERS.search(t):
@@ -302,7 +303,7 @@ def _imperative(infinitive):
     return infinitive[:-3] + ("a" if lowercase.endswith("are") else "i")
 
 
-def warnings(original, translated, protected=()):
+def warnings(original, translated, protected=(), dest="it"):
     """What is wrong in a translation written by hand, in words for the player (empty: it is fine): placeholders and
     game codes that are missing or extra (they must be copied as they are), different numbers, different lines."""
     if not translated.strip():
@@ -317,7 +318,7 @@ def warnings(original, translated, protected=()):
     if additional:
         output.append("extra: %s" % ", ".join(sorted(additional)))
     without_o, without_t = re.sub(r"\[\[\d+\]\]", " ", so), re.sub(r"\[\[\d+\]\]", " ", st)
-    if _numbers(without_o) != _numbers(without_t) and not _numbers_in_words(without_o, without_t, "it"):
+    if not same_numbers(without_o, without_t, dest):
         absent, additional = numbers_difference(without_o, without_t)
         details = (["missing %s" % ", ".join(absent)] if absent else []) + \
             (["extra %s" % ", ".join(additional)] if additional else [])

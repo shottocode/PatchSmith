@@ -442,6 +442,87 @@ def test_il2cpp_not_started(base):
     adapter_unity.uninstall(game, name, silent)
 
 
+def test_bepinex_not_loaded(base):
+    """The game was played from this folder, but nothing loaded BepInEx (e.g. the antivirus blocks winhttp.dll): there
+    is only Unity's log. The check, "Something wrong?" and the command line say it."""
+    from patchsmith import symptoms
+    for kind in ("Mono", "IL2CPP"):
+        name, title = "not-loaded-" + kind.lower(), "Lantern " + kind
+        game = os.path.join(base, "games", title)
+        create_unity_game(game, title, "2022.3.10f1", "Moth Studio", title)
+        if kind == "IL2CPP":
+            shutil.rmtree(os.path.join(game, title + "_Data", "Managed"))
+            write(os.path.join(game, "GameAssembly.dll"), "MZ")
+            metadata = os.path.join(game, title + "_Data", "il2cpp_data", "Metadata", "global-metadata.dat")
+            os.makedirs(os.path.dirname(metadata))
+            open(metadata, "wb").write(b"\xaf\x1b\xb1\xfa" + (31).to_bytes(4, "little") + b"\x00" * 64)
+        path = unity_profile(name, game, backend="fake")
+        adapter_unity.install(game, "en", "it", name, silent, local=path)
+        before, after = time.time() - 600, time.time() - 120
+        for rel in (adapter_unity.MANIFEST, adapter_unity.SERVICE_PLUGIN, adapter_unity.SERVICE_CONFIG):
+            os.utime(os.path.join(game, *rel.split("/")), (before, before))
+        config = os.path.join(game, *adapter_unity.CONFIG_BEPINEX.split("/"))
+        log = os.path.join(game, *adapter_unity.BEPINEX_LOG.split("/"))
+        state = os.path.join(game, *adapter_unity.SERVICE_STATE.split("/"))
+        player = os.path.join(base, "user", "AppData", "LocalLow", "Moth Studio", title, "Player.log")
+
+        def session(folder, date):
+            data = "%s/%s_Data" % (folder.replace(os.sep, "/"), title)
+            write(player, ("Mono path[0] = '%s/Managed'\n" % data if kind == "Mono" else "") +
+                  "Discovering subsystems at path %s/UnitySubsystems\nScene MainMenu loaded\n" % data, date)
+
+        def said():
+            p = by_code(checks.check(path, apply=False, log=silent, events=[]), "BEPINEX_NOT_STARTED")
+            assert (p.message if p else None) == checks.played_without_bepinex(path)
+            return p
+
+        check("%s, BepInEx: not played yet -> nothing to say" % kind, not said())
+        session(game + " (copy)", after)
+        check("%s, BepInEx: played from another copy -> nothing to say" % kind, not said())
+        session(game, before + 3)
+        check("%s, BepInEx: a log of a few seconds after the installation -> nothing to say" % kind, not said())
+        session(game, after)
+        p = said()
+        check("%s, BepInEx: played without it -> an error, with what to do (%s)" % (kind, p and p.message),
+              p and p.severity == "error" and p.action == "create_report" and "antivirus" in p.message
+              and title + ".exe" in p.message)
+        write(log, "[Message:   BepInEx] Chainloader startup complete\n", before - 300)
+        check("%s, BepInEx: its log is of before the installation -> said all the same" % kind, said())
+        e = symptoms.look(game, "original", silent, test=True)
+        check("%s, 'Something wrong?': the cause, not 'found nothing wrong' (%s)" % (kind, e.code),
+              e.code == "PARTIAL" and e.extra["operation"] == "check" and
+              [d["code"] for d in e.extra["checks"]].count("BEPINEX_NOT_STARTED") == 1 and "note" not in e.extra)
+        r = subprocess.run([sys.executable, "-I", "-X", "utf8", SMITH, "status", name], capture_output=True,
+                           env=dict(os.environ), timeout=600)
+        output = r.stdout.decode("utf-8", "replace")
+        check("%s, command line 'status': the same sentence" % kind, r.returncode == 0 and p and p.message in output
+              and "hasn't been started" not in output and "BepInEx has been launched" not in output)
+        # what says that BepInEx did start, or that it can't be known
+        for what, file, text in (("its log", log, "[Message:   BepInEx] Chainloader startup complete\n"),
+                                 ("its second log", log + ".1", "[Message:   BepInEx] BepInEx 5\n"),
+                                 ("PatchSmith's plugin", state, "Outcome=started\n"),
+                                 ("the sentences translated while playing", xunity_service.journal_path(name), "")):
+            old = read_file(file) if os.path.exists(file) else None
+            write(file, text, after - 60)
+            check("%s, BepInEx: %s came after the installation -> it started" % (kind, what), not said())
+            if old is None:
+                os.remove(file)
+            else:
+                write(file, old, before - 300)
+        old = read_file(config)
+        write(config, "[Logging.Disk]\nEnabled = false\n", before)
+        off = said()
+        write(config, old, before)
+        check("%s, BepInEx: its log is turned off -> nothing to say" % kind, not off and said())
+        proxy = os.path.join(game, "winhttp.dll")
+        os.rename(proxy, proxy + ".away")
+        found = codes(checks.check(path, apply=False, log=silent, events=[]))
+        os.rename(proxy + ".away", proxy)
+        check("%s, BepInEx: a file is missing -> that one is the cause" % kind, "MISSING_FILES" in found
+              and "BEPINEX_NOT_STARTED" not in found)
+        adapter_unity.uninstall(game, name, silent)
+
+
 def test_old_version(base):
     """Like Rubinite: installed by an old version (no version in the manifest, no PatchSmith translator, XUnity
     with Google) and Google paused."""
@@ -1082,6 +1163,7 @@ def main(base):
     test_unity(base)
     test_crash_only(base)
     test_il2cpp_not_started(base)
+    test_bepinex_not_loaded(base)
     test_old_version(base)
     test_states(base)
     test_file(base)

@@ -227,4 +227,4 @@ def changes(items, rows, translation_of):
 
 def with_problems(items, new):
     """The originals of 'new' whose translation has something wrong (see corrections.warnings)."""
-    return [t for t, v in new.items() if corrections.warnings(t, v, items.protected)]
+    return [t for t, v in new.items() if corrections.warnings(t, v, items.protected, items.dest)]

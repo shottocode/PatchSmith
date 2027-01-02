@@ -159,6 +159,47 @@ def found_in(code, characters=None, speaking=(), texts=(), common=(), screens=()
     return renpy_code.settle(c, characters or {}, speaking, texts, set(common))
 
 
+def speakers(base):
+    """Who speaks, in games written in other languages than English; and a game translated only in part."""
+    def left(name, who, lines, dest="it"):
+        folder = game(os.path.join(base, name), {"script.rpy": "".join(
+            'define c%d = Character("%s")\n' % x for x in enumerate(who)) + "label start:\n" + "".join(
+                '    c%d "%s"\n' % (i % len(who), t) for i, t in enumerate(lines)) + "    return\n"})
+        _path, _completed, outcome = automatic.analyze_and_translate(folder, "auto", dest, "fake", lambda _m: None)
+        written = "".join(open(os.path.join(f, n), encoding="utf-8").read() for f, _, names_ in os.walk(
+            os.path.join(folder, "game")) for n in names_ if n.endswith(".rpy") and n != "script.rpy")
+        return [t for t in [*who, *lines] if 'old "%s"' % t not in written], outcome["outcome"]
+
+    games = {
+        "de": (["Mutter", "Wächter", "Alter Mann", "Bäcker", "Lena", "Anna"], [
+            "Guten Morgen, mein Schatz. Hast du gut geschlafen?", "Halt! Der Bäcker ist nicht in der Stadt.",
+            "Ich kenne dich, und ich war mit der Anna auf dem Markt.", "Ich habe nicht viel Zeit für Anna.",
+            "Ist das nicht die Frau, die Lena kennt?", "Ich weiß nicht, was ich sagen soll."]),
+        "fr": (["Mère", "Garde", "Marchand", "Vieil homme", "Léna"], [
+            "Bonjour, mon chéri. Tu as bien dormi ?", "Halte ! Vous ne pouvez pas entrer dans la ville.",
+            "J'ai les meilleurs produits de tout le marché.", "Je te connais, et je connaissais ton père.",
+            "Je ne sais pas quoi dire."]),
+        "es": (["Madre", "Guardia", "Anciano", "Guerrero", "Lena"], [
+            "Buenos días. ¿Has dormido bien?", "Nadie entra en la ciudad sin un pase.",
+            "Te conozco, y conocía a tu padre.", "No es para ti, pero lo puedes ver.", "No sé qué decir."]),
+        "pt": (["Mãe", "Guarda", "Velho", "Lena"], [
+            "Bom dia, querido. Você dormiu bem?", "Ninguém entra na cidade sem um passe.",
+            "Eu te conheço, e não é para você.", "Não sei o que dizer."])}
+    stay = {code: left(code, *texts)[0] for code, texts in games.items()}
+    check("who speaks is translated in the other languages too, people's names and surnames are not (%r)" % stay,
+          stay == {"de": ["Lena", "Anna"], "fr": ["Marchand", "Léna"], "es": ["Guerrero", "Lena"], "pt": ["Lena"]})
+    english = ["I do not know what to say.", "Is that the key of the tower?", "You have to go with all of them."]
+    check("... only the words of the language of the game",
+          left("en", ["Guardia", "Servant", "Baker", "Lena"], english)[0] == ["Guardia", "Baker", "Lena"])
+    japanese = ["昔、この村に勇者がいた。", "魔王を倒してくれ！"]
+    half = [t[:-1] + " %s" % w + t[-1] for t in english for w in ("today", "tonight", "tomorrow")]
+    rest = [w + t for t in japanese for w in ("母、", "父、", "兄、")]
+    stay, outcome = left("half", ["Lena"], half + rest, "en")
+    check("a game half in English: only what is in Japanese is translated, and nothing is left (%r)" % stay,
+          stay == ["Lena"] + half and outcome.code == "OK" and outcome.remaining == 0
+          and left("few", ["Lena"], half + rest[:2], "en")[1].code == "NOTHING_TO_DO")
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -202,6 +243,7 @@ def main(base):
     check("a name is translated only if it is made of ordinary words, or in another alphabet (%r)" % persons,
           [n for n, yes in persons.items() if not yes] == ["Eileen", "Rose", "Will", "Kate the Great", "Dr. May", "???",
                                                          "[player]", "Sylvie"])
+    speakers(os.path.join(base, "speakers"))
     known = {"title", "mood"}
     values = {t: renpy_code.with_values(t, known) for t in (
         "[mood]", "I feel [mood].", "[quests[0].title]: [name]", "[[mood]", "[mood!u]", "[mood!t]", "No", "[title:>9]")}

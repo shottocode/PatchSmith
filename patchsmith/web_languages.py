@@ -66,6 +66,7 @@ def menus(code):
 
 def _files(root):
     """(path, source) of the pages and scripts of the game, without the libraries."""
+    reader = adapter_webui.Reader(root)
     for path in adapter_webui.web_files(root):
         interruption.check()
         if _LIBRARY.search(os.path.basename(path)):
@@ -75,7 +76,7 @@ def _files(root):
         except OSError:
             continue
         if data is not None:
-            yield path, adapter_webui.source(data)
+            yield path, reader.text(path, data)
 
 
 def _sentences(root, sources):
@@ -109,18 +110,23 @@ def _sentences(root, sources):
 def in_menu(folder, roots, dest_lang):
     """(language, file with the menu, certain) if the game with its pages in these folders has the language 'dest_lang'
     in its menu, or None. certain: the game also has texts in it, and in most of the languages of the menu (a build for
-    one language only may keep the whole menu in its code)."""
+    one language only may keep the whole menu in its code). Another menu may be that of a library."""
+    first = None
     for root in dict.fromkeys(os.path.join(folder, *r.split("/")) if r else folder for r in roots):
-        sources = list(_files(root))
-        for path, languages in [(p, m) for p, code in sources for m in menus(code) if m]:
+        sources, counts = list(_files(root)), None
+        for path, languages in [(p, m) for p, code in sources for text in (code, *adapter_webui.json_sources(code))
+                                for m in menus(text) if m]:
             found = language.best(languages, dest_lang)
             if not found:
                 continue
-            counts = _sentences(root, sources)
+            counts = _sentences(root, sources) if counts is None else counts
             least = max(MIN_SENTENCES, SHARE * max(counts.values(), default=0))
             keys = {language.comparison_key(x) for x in languages}
             there = {k for k in keys if counts.get(k, 0) >= (least if k == language.comparison_key(found) else
                                                             MIN_SENTENCES)}
-            return found, os.path.relpath(path, folder).replace(os.sep, "/"), \
-                language.comparison_key(found) in there and 2 * len(there) >= len(keys)
-    return None
+            certain = language.comparison_key(found) in there and 2 * len(there) >= len(keys)
+            result = found, os.path.relpath(path, folder).replace(os.sep, "/"), certain
+            if certain:
+                return result
+            first = first or result
+    return first

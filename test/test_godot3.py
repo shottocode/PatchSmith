@@ -805,7 +805,16 @@ def check_flow(base):
     def problems(path):
         return checks.check(path, log=lines.append, translator="fake", events=[])
 
+    def asked(folder, language):
+        return [p.code for p in automatic.preflight_checks(folder, "fake", "translate", "auto", language)
+                if p.code == "WRITING"]
+
     lines = []
+    folder = drill(os.path.join(base, "Arabic"))
+    result = automatic.analyze_and_translate(folder, "auto", "ar", "fake", lines.append)[2]["outcome"]
+    check("Godot 3 can't write Arabic: asked before, and said at the end",
+          asked(folder, "ar") == asked(folder, "he") == asked(folder, "hi") == ["WRITING"] and not asked(folder, "ja")
+          and "one letter at a time" in result.extra.get("writing", ""))
     folder = drill(os.path.join(base, "Drill"))
     before = godot.fingerprints(folder)
     path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "it", "fake", lines.append)

@@ -1425,6 +1425,128 @@ def test_language_menu(base):
     check("names without their code are not a menu", web_languages.menus(words) == [])
 
 
+BIRDS = ["Heron", "Magpie", "Kestrel", "Wagtail", "Nightjar", "Curlew", "Lapwing", "Dunlin", "Goshawk", "Redstart"]
+
+
+def birds(**more):
+    """A data file of a game: its records, and the fields that an update adds to them."""
+    return {"birds": [dict({"id": "bird_%d" % i, "sprite": "img/%s.png" % n.lower(), "name": "Grey %s of the lake" % n,
+                            "text": "The %s comes back to the lake every spring." % n.lower()},
+                           **{k: v % n.lower() for k, v in more.items()}) for i, n in enumerate(BIRDS)]}
+
+
+def test_after_an_update(base):
+    """New fields and new lists in a data file that is already translated."""
+    game = web_game(os.path.join(base, "update", "mill"), {"data/birds.json": birds()})
+    first, entries, _ = translate(game)
+    fields = set(entries[-1]["include"])
+    second = dict(birds(song="You can hear the %s sing at night."), ending={"title": "The last day of the season",
+                                                                            "body": "The lake is quiet again."})
+    write_bytes(os.path.join(game, "data", "birds.json"), json.dumps(second).encode("utf-8"))
+    result, entries, lines = translate(game)
+    now = read_json(game, "data/birds.json")
+    check("an update with new fields in a file already translated: their texts are translated too (%s)" % result.code,
+          first.code == result.code == "OK" and all(
+              n["song"] != b["song"] and n["text"] != b["text"] and n["sprite"] == b["sprite"]
+              for n, b in zip(now["birds"], second["birds"])) and now["ending"]["body"] != second["ending"]["body"])
+    check("...and the log says so", any("New texts in the files already translated" in r for r in lines)
+          and fields < set(entries[-1]["include"]))
+    path = automatic.find_profile(game)
+    profile = json.loads(read_bytes(path))
+    entry = profile["file"][-1]
+    song = next(k for k in entry["include"] if k.endswith("song"))
+    entry["include"].remove(song)
+    entry["exclude"] = entry.get("exclude", []) + [song]
+    write_bytes(path, json.dumps(profile).encode("utf-8"))
+    translate(game)
+    now = read_json(game, "data/birds.json")
+    check("a field taken out by hand stays out at the next translation",
+          all(n["song"] == b["song"] and n["text"] != b["text"] for n, b in zip(now["birds"], second["birds"])))
+
+    # a language file where the update adds data: as a language file, its single words would be translated too
+    words = {"text_%d" % i: t for i, t in enumerate(SPOKEN["en"] * 2)}
+    game = web_game(os.path.join(base, "update", "things"), {"data/words.json": words})
+    _, entries, _ = translate(game)
+    things = [{"id": "thing_%d" % i, "kind": k, "text": "An old thing of the mill, number %d." % i}
+              for i, k in enumerate(["iron", "Old wood", "gold", "stone", "silver", "clay"] * 8)]
+    write_bytes(os.path.join(game, "data", "words.json"), json.dumps(dict(words, things=things)).encode("utf-8"))
+    translate(game)
+    now = read_json(game, "data/words.json")
+    check("a language file where an update adds data: the names in the data stay as they are",
+          entries[-1].get("localization") and [t["kind"] for t in now["things"]] == [t["kind"] for t in things]
+          and now["text_0"] != words["text_0"])
+
+
+def test_without_originals(base):
+    """The files of a translated game in another folder, without the originals that PatchSmith keeps next to them."""
+    def restored(folder):
+        outcome = {}
+        return automatic.restore(folder, silent, outcome), outcome["outcome"].code
+
+    old, new = (os.path.join(base, "moved", n, "mill") for n in ("one", "two"))
+    web_game(old, {"data/birds.json": birds()})
+    names = list(fingerprints(old))
+    check("the game is translated in its first folder", translate(old)[0].code == "OK")
+    for n in names:
+        write_bytes(os.path.join(new, n), read_bytes(os.path.join(old, n)))
+    before = fingerprints(new)
+    check("Restore originals: it says that the originals are missing, not that the game is original",
+          restored(new) == (False, "NO_ORIGINALS"))
+    result, entries, _ = translate(new)
+    check("Analyze and translate: it says so too, and touches nothing",
+          result.code == "NO_ORIGINALS" and entries is None and fingerprints(new) == before)
+    web_game(new, {"data/birds.json": birds()})
+    check("with the original files back (the store's check) the game is translated",
+          restored(new) == (False, "ALREADY_ORIGINAL") and translate(new)[0].code == "OK"
+          and restored(new) == (True, "OK"))
+    for n in names:
+        os.remove(os.path.join(old, n))
+    kept = sorted(n for _, _, fs in os.walk(old) for n in fs)
+    check("the game's files are gone and only the originals are left: they are not deleted",
+          kept and restored(old) == (False, "NO_ORIGINALS")
+          and sorted(n for _, _, fs in os.walk(old) for n in fs) == kept)
+
+    # a page much larger than the texts does not hide them
+    old, new = (os.path.join(base, "moved", n, "large page") for n in ("one", "two"))
+    web_game(old, {"data/birds.json": birds()}, PAGE % "" + "<!--%s-->" % ("-" * 60000))
+    names = list(fingerprints(old))
+    translate(old)
+    for n in names:
+        write_bytes(os.path.join(new, n), read_bytes(os.path.join(old, n)))
+    check("the originals are missing, with a page larger than the texts", translate(new)[0].code == "NO_ORIGINALS")
+
+    # a game translated from English into Russian, then in the same folder its edition in Japanese: all its texts have
+    # no Latin letters, like the translations
+    game = web_game(os.path.join(base, "moved", "russian"), {"data/birds.json": birds()})
+    translate(game, "ru")
+    path = automatic.find_profile(game)
+    with open(project.memory_path(automatic._read_profile(path)), "w", encoding="utf-8") as f:
+        json.dump({b[k]: "Серая птица озера" for b in birds()["birds"] for k in ("name", "text")}, f)
+    automatic.restore(game, silent)
+    japanese = "その鳥は毎年春になると湖に戻ってきます"
+    write_bytes(os.path.join(game, "data", "birds.json"), json.dumps({"birds": [
+        dict(b, name=japanese[:6] + japanese[i], text=japanese + japanese[i]) for i, b in enumerate(birds()["birds"])]})
+        .encode("utf-8"))
+    check("another edition of a game translated into Russian is not taken for its translation",
+          not automatic.without_originals(game) and restored(game) == (False, "ALREADY_ORIGINAL"))
+
+    # translated into English, and now the official English edition: some names are the same as in the translation
+    def room_of(i, n):
+        return {"items": [{"name": t} for t in ("Old lamp", "Rusty key", "Silver sword")] if i == n else [], "lines": [
+            {"text": "The room number %d is dark and nobody has been here, they say: %d." % (i, k)} for k in range(4)]}
+    game = web_game(os.path.join(base, "moved", "official"), {
+        "data/room%d.json" % i: room_of(i, 5) for i in range(6)})
+    translate(game)
+    path = automatic.find_profile(game)
+    with open(project.memory_path(dict(automatic._read_profile(path), target_language="en")), "w",
+              encoding="utf-8") as f:
+        json.dump({"ランプ": "Old lamp", "鍵": "Rusty key", "剣": "Silver sword"}, f, ensure_ascii=False)
+    automatic.restore(game, silent)
+    check("a few names as in the translation, in one file of many: these are the game's own files",
+          len(automatic._read_profile(path)["file"]) == 7 and not automatic.without_originals(game)
+          and translate(game)[0].code == "OK")
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -1445,6 +1567,8 @@ def main(base):
     test_small_files(base)
     test_names_in_small_files(base)
     test_language_menu(base)
+    test_after_an_update(base)
+    test_without_originals(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

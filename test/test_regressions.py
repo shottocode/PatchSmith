@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -484,6 +485,196 @@ def test_decimals():
           not accepted)
 
 
+def _refused(pairs):
+    """The pairs 'original|translation|language' refused because of their numbers."""
+    lines = [x.strip() for x in pairs.strip().split("\n")]
+    return [x for x in lines if "different numbers" in backend.translation_problems(*x.split("|"))], lines
+
+
+def test_numbers():
+    """The same number written in another way is right: ideograms, words, millions."""
+    from patchsmith import corrections
+    refused, _ = _refused("""第五章　月の神殿|Capitolo 5: Il tempio della luna|it
+        第三章　砂漠の都|Chapter 3: The Desert City|en
+        一日目|Giorno 1|it
+        体力を五十回復する。|Ripristina 50 punti vita.|it
+        恢复五十点体力。|Restore 50 points of stamina.|en
+        宿代は一泊百円です。|The lodging costs 100 yen per night.|en
+        千枚の金貨|1.000 monete d'oro|it
+        十二個のリンゴ|12 mele|it
+        二〇二七年|Anno 2027|it
+        二三日待て|Aspetta 2 o 3 giorni|it
+        今天是两点|Sono le 2|it
+        세 개의 열쇠|3 chiavi|it
+        Три ключа|3 chiavi|it
+        Ten thousand soldiers|1万人の兵士|ja
+        Twenty years ago|20年前|ja
+        One hundred and five coins|105 monete|it""")
+    check("a number in words or ideograms in the original: in digits in the translation (refused: %s)" % refused,
+          not refused)
+    refused, _ = _refused("""一緒に行こう。|Andiamo insieme.|it
+        十分だ。|È abbastanza.|it
+        三日月の夜|Notte di luna crescente|it
+        千夏と話す|Parla con Chinatsu|it
+        万里の長城|La Grande Muraglia|it
+        三日後に戻ってこい。|Torna tra tre giorni.|it""")
+    check("ideograms of numbers that are not numbers: never required (refused: %s)" % refused, not refused)
+    refused, _ = _refused("""船は1万円で買える。|La nave costa 10.000 yen.|it
+        船は1万円で買える。|La nave costa diecimila yen.|it
+        船は1万円で買える。|La nave costa 10mila yen.|it
+        報酬は300万ゴールドだ。|La ricompensa è di 3 milioni d'oro.|it
+        奖励是300万金币。|The reward is 3,000,000 gold.|en
+        敌人超过2万。|I nemici sono più di ventimila.|it
+        賞金：5万G|Prize money: 50K G|en
+        1万5千円|15.000 yen|it
+        1.5万円|15.000 yen|it
+        １０万円|100.000 yen|it
+        1億2345万6789人|123.456.789 persone|it
+        3億円|300 millions de yens|fr
+        3千万円|30 Millionen Yen|de
+        5만 골드|50,000 gold|en
+        10,000 gold|1만 골드|ko
+        3 million gold|300万金币|zh-CN
+        3 million gold|3 миллиона золотых|ru
+        3 billion stars|3 mil millones de estrellas|es
+        10,000 gold|10 тысяч золотых|ru
+        10,000 gold|десять тысяч золотых|ru
+        50k gold|50 mila monete|it
+        1,000,000 gold|un milione di monete|it
+        2.3M gold|2.300.000 monete|it
+        1000 coins|Mille monete|it
+        30兆円|30兆日元|zh-CN
+        3조|Team 3|en""")
+    check("thousands, 万, 억 and millions are worked out on both sides (refused: %s)" % refused, not refused)
+    refused, _ = _refused("""Chapter 4|第四章|zh-CN
+        Chapter 12|第十二章|ja
+        Day 1: a new start|第一天：新的开始|zh-CN
+        Day 1|初日|ja
+        We met 2 years ago|我们两年前见过面|zh-CN
+        Find 10 herbs|薬草を十個見つけろ|ja
+        Collect 3 keys|鍵をみっつ集めろ|ja
+        10,000 gold|一万金币|zh-CN
+        Collect 3 keys|열쇠 세 개를 모으세요|ko
+        Collect 3 keys|Собери три ключа|ru
+        Find 2 torches|Знайди два смолоскипи|uk
+        Collect 3 keys|Zbierz trzy klucze|pl
+        Collect 3 keys|Seber tři klíče|cs
+        Collect 3 keys|Üç anahtar topla|tr
+        Find 2 torches|Zoek twee fakkels|nl
+        Find 2 torches|ابحث عن مشعلين|ar
+        1 or more mods|un ou plusieurs mods|fr""")
+    check("a small number in digits: in words in every language (refused: %s)" % refused, not refused)
+    refused, _ = _refused("""Day 1|Primo giorno|it
+        Chapter 4: The Fall|Capitolo quarto: la caduta|it
+        Level 7 reached!|Settimo livello raggiunto!|it
+        Day 1|День первый|ru
+        Day 2|Другий день|uk
+        Day 3|Dzień trzeci|pl
+        Day 2|Druhý den|cs
+        Day 3|Üçüncü gün|tr
+        2階の鍵|Chiave del secondo piano|it
+        第1章|Chapter One|en
+        First day|Giorno 1|it
+        Third floor|Piano 3|it""")
+    check("places in a sequence: 'Day 1' -> 'Primo giorno' and the other way round (refused: %s)" % refused,
+          not refused)
+    refused, pairs = _refused("""1万円|Costa 1 yen|it
+        1万円|Costa 1.000 yen|it
+        300万円|300 yen|it
+        5만 골드|5 gold|en
+        10,000 gold|1千金币|zh-CN
+        10,000 gold|dieci monete|it
+        3 million gold|3 monete d'oro|it
+        3 million gold|3万金币|zh-CN
+        3 million gold|3 миллиарда золотых|ru
+        1000 coins|100 monete|it
+        1000 coins|Monete|it
+        Ten thousand soldiers|1.000 soldati|it
+        Twenty-five coins|20 monete|it
+        第五章|Capitolo 6|it
+        五十回復|Ripristina 15|it
+        五十回復|Ripristina 5|it
+        三日後|Tra 4 giorni|it
+        一緒に行こう。|Andiamo in 2.|it
+        Chapter 12|第二章|zh-CN
+        Chapter 4|第五章|zh-CN
+        Collect 3 keys|收集钥匙|zh-CN
+        Only 1 left|我们一起走|zh-CN
+        Collect 3 keys|Собери два ключа|ru
+        Collect 3 keys|Собери ключи|ru
+        20 keys|Два ключа|ru
+        Two keys and 2 doors|Due chiavi e porte|it
+        Turn 2 knobs|Gira la seconda manopola|it
+        Level 5-3|Quinto livello|it""")
+    accepted = [x for x in pairs if x not in refused]
+    check("a number changed, lost or invented is still refused (accepted: %s)" % accepted, not accepted)
+    refused, pairs = _refused("""Deal 5 damage|Richt 50 schade aan|nl
+        Deal 15 damage|Richt schade aan|nl
+        2 keys and 3 doors|Sleutels en deuren|nl
+        2 keys|4 sleutels|nl
+        Pay $5|Betaal|nl
+        5% more damage|Meer schade|nl
+        +5 damage|Schade|nl
+        Version 1.5|Versie|nl
+        Open until 5:30|Open tot laat|nl
+        Meet at 23:10|Ci vediamo alle 23:50|it
+        v1.0.2|v1.0.3|it
+        01/02/2027|01/03/2027|it
+        Price: 9.99|Prezzo: 9|it
+        Code 4521|Codice 4512|it""")
+    accepted = [x for x in pairs if x not in refused]
+    check("prices, percentages, versions, times, dates and codes, also in a language whose words are not known "
+          "(accepted: %s)" % accepted, not accepted)
+    refused, _ = _refused("""Seit 2019 bin ich hier.|Sono qui dal 2019.|it
+        Ich weiß, dass ich erst 18 bin.|I know that I'm only 18.|en
+        5 bin altın|5.000 monete d'oro|it""")
+    check("the German 'bin' after a number is not the Turkish thousand (refused: %s)" % refused, not refused
+          and _refused("5 bin altın|5 monete d'oro|it")[0]
+          and corrections.warnings("Seit 2019 bin ich 2 Jahre hier.", "Sono qui dal 2019.")
+          == ["different numbers from the original (missing 2)"])
+    refused, _ = _refused("""The cave is 5 km away|洞穴在5千米外|zh-CN
+        It weighs 50 kg|重50千克|zh-CN
+        时速100千米|100 km/h|it
+        功率3千瓦|Potenza: 3 kW|it
+        5千米ドル|5.000 dollari|it
+        3千克拉|3.000 carati|it
+        3千人|3.000 persone|it""")
+    check("the Chinese kilometers and kilograms are not thousands (refused: %s)" % refused, not refused
+          and _refused("重50千克|Pesa 500 kg|it")[0])
+    refused, _ = _refused("""Chapter 2 Mila's Secret|Capitolo 2: Il segreto di Mila|it
+        Chapter 2 Mio's Secret|第2章 澪の秘密|ja
+        It is worth 5 mil!|Vale 5 milioni!|it
+        Cuesta 5 mil|Costa 5.000 monete|it""")
+    check("people called Mila and Mio, and the English 'mil' (refused: %s)" % refused, not refused
+          and _refused("It is worth 5 mil!|Vale 5!|it")[0])
+    start = time.time()
+    _refused("You have 3 keys|Hai 3 chiavi %s|it\nNo 1 万|%s|it\n%s|1|ru" % ("1" * 3000, "012" * 1000, "9" * 5000))
+    check("a translator stuck on a digit does not stop the check (%.1f s)" % (time.time() - start),
+          time.time() - start < 5)
+    check("'Fix translations' agrees with the check, and says which number is missing",
+          not corrections.warnings("Collect 3 keys", "Собери три ключа", (), "ru")
+          and not corrections.warnings("1万円", "10.000 yen")
+          and corrections.warnings("1万円", "1 yen") == ["different numbers from the original (missing 1万; extra 1)"]
+          and corrections.warnings("3 million gold", "3 monete")
+          == ["different numbers from the original (missing 3 million; extra 3)"])
+
+
+def test_turkish_capitals():
+    from patchsmith import glossary
+    check("Turkish: the capital of 'i' is 'İ', and the small one of 'I' is 'ı', only in Turkish and Azerbaijani",
+          project.capitalize_like("Cancel", "iptal", "tr") == "İptal"
+          and project.capitalize_like("Cancel", "iptal", "az") == "İptal"
+          and project.capitalize_like("Island", "isola", "it") == "Isola"
+          and project.capitalize_like("Light", "ışık", "tr") == "Işık"
+          and project.capitalize_like("iPhone", "iPhone", "tr", ("iPhone",)) == "iPhone"
+          and backend.Local._clean(None, "İptal et", "cancel it", "tr") == "iptal et"
+          and backend.Local._clean(None, "Işığı aç", "light it", "tr") == "ışığı aç"
+          and backend.Local._clean(None, "Il mare", "the sea", "it") == "il mare")
+    terms = glossary.Glossary({"cancel": "iptal"}, dest="tr")
+    check("Turkish: also for the terms of the glossary", terms.exact("Cancel") == "İptal"
+          and terms.exact("CANCEL") == "İPTAL" and glossary.Glossary({"island": "isola"}).exact("ISLAND") == "ISOLA")
+
+
 # --- web games: key names -----------------------------------------------------------------------------
 
 def _js_function(source, name):
@@ -517,10 +708,12 @@ def test_keys(base):
     check("injector: key classes 'key' and 'kbd'",
               classes and {"key", "kbd"} <= set(json.loads(classes.group(1))))
     context = _js_function(source, "keyContext")
-    tree_node = _js_function(source, "textNode")
+    tree_node = "\n".join(_js_function(source, name) for name in (
+        "textNode", "oneNode", "gameText", "writeNode", "fixed", "runOf", "textBeside"))
     check("injector: <kbd> and key classes up to the grandparent",
               'nodeName === "KBD"' in context and "KEY_CLASSES" in context and "i < 3" in context)
-    check("injector: a text inside a key stays in the original", "keyContext(p)" in tree_node)
+    check("injector: a text inside a key stays in the original", "keyContext(p)" in tree_node and
+          "!fixed(n.parentNode)" in tree_node and "fixed(p) ? []" in tree_node)
     check("Delete, Enter, Space, Home stay translatable (elsewhere they are interface words)",
               all(adapter_webui.is_ui_text(t) for t in ("Delete", "Enter", "Space", "Home")))
     check("Esc, Ctrl, Shift, F5: never translated",
@@ -533,7 +726,7 @@ def test_keys(base):
     ignore = re.search(r"var IGNORE = \{[^}]*\};", source).group(0)
     script = "\n".join([
         'var map = new Map([["Delete", "Elimina"], ["Start Game", "Inizia partita"]]);',
-        "var writtenText = new WeakMap(), RPGMAKER = false;", ignore, classes.group(0),
+        "var writtenText = new WeakMap(), RPGMAKER = false, MAX_RUN = 40;", ignore, classes.group(0),
         _js_function(source, "translate"), context, tree_node,
         "function el(name, classes, parent) { return {nodeType: 1, nodeName: name, parentNode: parent || null,",
         "  isContentEditable: false, hasAttribute: function () { return true; },",
@@ -669,6 +862,8 @@ def main(base):
     test_config_values(base)
     test_crc(base)
     test_decimals()
+    test_numbers()
+    test_turkish_capitals()
     test_keys(base)
     test_signals()
     test_https(base)

@@ -60,6 +60,7 @@ WRITING_SOURCES = [os.path.join(PROJECT_FOLDER, "components", "plugin", n)
                    for n in ("PatchsmithWriting.cs", "PatchsmithShaping.cs", "PatchsmithTyping.cs")]
 WRITING_READY_WORDS = "Patchsmith writing: ready"  # (in BepInEx's log, at every start of the game)
 BEPINEX_LOG = "BepInEx/LogOutput.log"
+LOG_KEY_WORDS = "Enabled"  # (the key of BepInEx.cfg that turns its log on and off, in [Logging.Disk])
 # Presence of another mod loader: better not to install a second one.
 CONFLICTS = ["BepInEx", "MelonLoader", "winhttp.dll", "version.dll", "doorstop_config.ini", ".doorstop_version"]
 # Package files that are not needed (and might already exist in the game).
@@ -467,6 +468,11 @@ def unity_log_enabled(folder):
     return (value_ or "").strip().lower() == "true"
 
 
+def log_turned_off(folder):
+    """True if BepInEx does not write its log (BEPINEX_LOG), because somebody chose so in BepInEx.cfg."""
+    return read_ini(_path(folder, CONFIG_BEPINEX)).get("Logging.Disk", {}).get(LOG_KEY_WORDS, "").lower() == "false"
+
+
 def enable_unity_log(folder):
     """Switches on [Logging.Disk] WriteUnityLog in BepInEx.cfg (off by default): this way the after-play check sees
     the letters the game's fonts cannot draw even in games without a Player.log. True if changed."""
@@ -868,6 +874,13 @@ def extract_texts(folder, info, origin, log=print):
     return game_texts(info, log).texts(origin, log)
 
 
+def _xunity_lines(raw):
+    """The lines of a file of XUnity, divided as XUnity does: a text can have inside the other characters that
+    str.splitlines takes for the end of a line (vertical tab, U+2028...)."""
+    lines = re.split(r"\r\n|\r|\n", raw.decode("utf-8-sig", "replace"))
+    return lines if lines[-1] else lines[:-1]
+
+
 def _encode_xunity(s):
     """Format of XUnity's files: \\ -> \\\\, = -> \\=, line break -> \\n, // -> \\/\\/."""
     s = s.replace("\\", "\\\\").replace("=", "\\=").replace("\n", "\\n").replace("\r", "\\r")
@@ -944,7 +957,7 @@ def write_xunity_cache(folder, a, translations, log=print, substitute=None, coun
         with open(path, "rb") as f:
             raw = f.read()
         bom = raw.startswith(b"\xef\xbb\xbf")
-        lines = raw.decode("utf-8-sig", "replace").splitlines()
+        lines = _xunity_lines(raw)
     present, output, replaced = set(), [], 0
     for line in lines:
         key = _xunity_key(line)
@@ -985,7 +998,7 @@ def xunity_cache_entries(folder, a, path=None):
     one, saved_cache_path). Read only."""
     try:
         with open(path or _cache_path(folder, a), "rb") as f:
-            lines = f.read().decode("utf-8-sig", "replace").splitlines()
+            lines = _xunity_lines(f.read())
     except OSError:
         return {}
     entries = {}
@@ -1464,8 +1477,9 @@ def uninstall(folder, profile_name, log=print):
 
 # --- status and verification --------------------------------------------------------------------
 
-def state(folder, profile_name, a, log=print):
-    """Checks the installation and the first start (BepInEx/LogOutput.log) and counts the translations."""
+def state(folder, profile_name, a, log=print, not_started=None):
+    """Checks the installation and the first start (BepInEx/LogOutput.log) and counts the translations. not_started:
+    what the check after playing says if the game was played without BepInEx (checks.played_without_bepinex)."""
     info = analyze(folder)
     manifest = read_manifest(folder)
     log(DETAIL + "  Unity %s, %s, %s" % (info["unity_version"] or "?", info["backend"], info["architecture"]))
@@ -1476,7 +1490,9 @@ def state(folder, profile_name, a, log=print):
     log("  Installed %s: %d files%s" % (manifest.get("date", "?"), len(manifest["file"]),
                                             ", MISSING %d (antivirus?)" % len(missing) if missing else ""))
     log_file = _path(folder, BEPINEX_LOG)
-    if not os.path.exists(log_file):
+    if not_started:
+        log("  NO  " + not_started)
+    elif not os.path.exists(log_file):
         log("  The game hasn't been started with the translation yet (BepInEx/LogOutput.log is missing).")
     else:
         with open(log_file, encoding="utf-8", errors="replace") as f:

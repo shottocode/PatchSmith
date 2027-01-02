@@ -2,6 +2,38 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.18.0
+
+**Numbers: fewer lines left in the original language**
+- PatchSmith discards a translation when a number changes, but it also discarded right ones: "第五章" translated "Chapter 5", "1万円" translated "10,000 yen". In a test with the local translator, 22 lines out of 80 from Japanese and Chinese stayed in the original for this reason; now none does.
+- A wrong number that used to pass ("1万円" translated "1 yen") is now refused.
+
+**Web games**
+- Sentences made of pieces, as in games written with React ("You have 5 coins"), are translated whole, with the right plural. Before, a game could show a mix of two languages.
+- The texts of files that the game keeps inside its code, the single words of more buttons and menus, and the texts of more lines are now translated. In one real game, 620 more texts.
+- Games in old encodings (Shift-JIS, GBK, windows-1251...) are read correctly.
+- If a game draws its texts with pictures of the letters, or only its title can be read, PatchSmith says so instead of "done".
+
+**Games translated only in part**
+- If someone translated only a part of a game (RPG Maker, TyranoScript, Ren'Py, games with text files), PatchSmith now translates the rest. Before, it stopped saying that the game was already in your language.
+
+**Unity**
+- If you played but the translation didn't load at all, PatchSmith tells you when you come back, and what to try.
+- Games with a big text table and many other texts outside it: now the other texts are translated too, while you play.
+- When one file holds the tables of several languages, the official translations are no longer touched. In the games already translated, **Analyze and translate** puts them back.
+
+**Names and menus**
+- The names that are roles ("Mutter", "Marchande", "Guardia") are translated in games written in German, French, Spanish, Portuguese, Italian, Polish and Turkish too, not only in English.
+- GameMaker: more texts of the games in Japanese, Chinese, Korean and Ukrainian.
+
+**Clearer messages**
+- After a game update that adds texts to a file already translated, the new texts are translated too.
+- If a translated game was moved or copied without its original files, PatchSmith stops and explains how to get them back, instead of translating the translation.
+- Before translating into Arabic, Hebrew or Hindi a game whose engine can't write them properly (RPG Maker up to MV, Godot 3), it tells you.
+- Full disk and Godot files that are read only: a clear message, and **Restore originals** works.
+
+In the games already translated, press **Analyze and translate** again: only what is missing or wrong is translated, and your corrections stay.
+
 ## 0.17.0
 
 **Web games: the sentences put together while you play**

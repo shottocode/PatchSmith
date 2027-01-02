@@ -33,7 +33,7 @@ import struct
 import zlib
 
 from . import gettext_files, legacy
-from .adapter_webjson import write_atomic
+from .adapter_webjson import writable, write_atomic
 
 MANIFEST = "patchsmith-godot.json"
 OVERRIDE = "override.cfg"
@@ -916,14 +916,20 @@ def uninstall(folder, log=print):
     if manifest is None:
         return False
     fingerprints, original = manifest.get("file", {}), manifest.get("original_override")
-    for name in (SCRIPT, DICTIONARY, OVERRIDE):
+    for name in (OVERRIDE, SCRIPT, DICTIONARY):  # (first the line that loads the script, then the script)
         p = os.path.join(folder, name)
+        if name == SCRIPT and original is not None:
+            write_atomic(os.path.join(folder, OVERRIDE), base64.b64decode(original))
+            log("  game's override.cfg restored as it was")
         if not os.path.exists(p):
             continue
         ours = name != OVERRIDE or _is_ours(p)
         # (an installation that stopped halfway: the manifest does not list all the files yet)
         if _sha256(p) == fingerprints.get(name) or ours and manifest.get("in_progress"):
-            os.remove(p)
+            if name == OVERRIDE and original is not None:
+                continue  # (the game's own takes its place)
+            with writable(p):
+                os.remove(p)
         elif name == OVERRIDE and not ours:  # the game's own: a new one that came with an update of the game
             original = None
             log("  ! %s has been changed after the translation: I'm leaving it as is" % name)
@@ -934,9 +940,6 @@ def uninstall(folder, log=print):
             log("  ! %s has been changed after the translation: I'm only removing PatchSmith's line" % name)
         elif name != OVERRIDE:
             log("  ! %s has been changed after the translation: I'm leaving it as is" % name)
-    if original is not None:
-        write_atomic(os.path.join(folder, OVERRIDE), base64.b64decode(original))
-        log("  game's override.cfg restored as it was")
     for name in (SEEN, MANIFEST):
         if os.path.exists(os.path.join(folder, name)):
             os.remove(os.path.join(folder, name))

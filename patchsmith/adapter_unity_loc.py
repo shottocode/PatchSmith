@@ -8,7 +8,9 @@ stays selected. The rewritten bundle is not compressed (Unity reads it all the s
 
 A bundle's language is recognized from its name when the code is in parentheses ("english(en)"), otherwise from its
 contents (the m_LocaleId code of its tables: "localization-string-tables-english_assets_all",
-"localization_en_assets_all", "chinese(simplified)") and, if they cannot be read, from the language name.
+"localization_en_assets_all", "chinese(simplified)") and, if they cannot be read, from the language name. A bundle can
+also have the tables of several languages ("localization-string-tables_assets_all"): only those of the source language
+are translated.
 
 Fingerprint (CRC): if the Addressables catalog (catalog.json) checks the bundle's fingerprint, a rewritten bundle
 would not be loaded. So in the catalog the CRC of that bundle only is set to 0 (same length, the rest of the file
@@ -44,7 +46,7 @@ _LANGUAGE_NAMES = {
     "vietnamese": "vi", "indonesian": "id", "arabic": "ar", "hebrew": "he", "bulgarian": "bg", "slovak": "sk",
 }
 MAX_CONTENT_BUNDLE = 64 * 1024 * 1024  # larger bundles are not opened to recognize their language
-_CACHE = {}  # (path, size, date) -> language code (or None): a bundle is read only once
+_CACHE = {}  # (path, size, date) -> language codes: a bundle is read only once
 
 
 def _skipped_folders(name):
@@ -82,10 +84,10 @@ def _table_texts(s, o):
     return code, texts
 
 
-def _content_language(path_or_data):
-    """(readable, code): the language code (m_LocaleId) of the bundle's text tables, or None if it has no tables
-    with texts (asset tables, the Locales, tables without the field trees); readable=False if the bundle cannot be
-    opened (too large, damaged, not UnityFS)."""
+def _content_languages(path_or_data):
+    """(readable, codes): the language codes (m_LocaleId) of the bundle's text tables, [] if it has no tables with
+    texts (asset tables, the Locales, tables without the field trees); readable=False if the bundle cannot be opened
+    (too large, damaged, not UnityFS)."""
     try:
         if isinstance(path_or_data, (bytes, bytearray)):
             data = bytes(path_or_data)
@@ -93,10 +95,11 @@ def _content_language(path_or_data):
             with open(path_or_data, "rb") as f:
                 data = f.read(MAX_CONTENT_BUNDLE + 1)
             if len(data) > MAX_CONTENT_BUNDLE:
-                return False, None
+                return False, []
         bundle = unityfs.Bundle(data)
     except (OSError, ValueError, IndexError):
-        return False, None
+        return False, []
+    codes = {}
     for name, _ in bundle.nodes:
         if name.endswith((".resS", ".resource")):
             continue
@@ -108,15 +111,10 @@ def _content_language(path_or_data):
                     continue
                 code, texts = _table_texts(s, o)
                 if code and texts and _CODE.match(code):
-                    return True, code
+                    codes[code.lower()] = None
         except (ValueError, IndexError, struct.error):
             continue
-    return True, None
-
-
-def bundle_language(path_or_data):
-    """The language code (m_LocaleId) of the bundle's text tables, or None (see _content_language)."""
-    return _content_language(path_or_data)[1]
+    return True, list(codes)
 
 
 def _language_from_name(name):
@@ -132,34 +130,42 @@ def _language_from_name(name):
     return part if _CODE.match(part) and part not in ("all", "assets", "shared", "locales") else None
 
 
-def _language(path):
+def _languages(path):
+    """The language codes of a bundle's text tables."""
     name = os.path.basename(path)
     m = _TABLE.match(name)
     if m:
-        return m.group(1).lower()
+        return [m.group(1).lower()]
     try:
         st = os.stat(path)
         key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
     except OSError:
-        return None
+        return []
     if key not in _CACHE:
-        readable, code = _content_language(path)
+        readable, codes = _content_languages(path)
         if not readable:  # the language name in the file name counts; a bundle that can be read and has no text
             code = _language_from_name(name)  # tables (e.g. the Locales, the shared data) is not a language
-        _CACHE[key] = code.lower() if code else None
+            codes = [code.lower()] if code else []
+        _CACHE[key] = codes
     return _CACHE[key]
 
 
 def table_bundles(folder):
     """{language code: [relative paths]} of all the bundles with text tables (Unity Localization), including
-    several bundles for the same language (tables packed separately)."""
+    several bundles for the same language (tables packed separately). A bundle with several languages is under each of
+    them."""
     matches = {}
     for path in _localization_bundle(folder):
-        code = _language(path)
-        if code:
+        for code in _languages(path):
             rel = os.path.relpath(path, folder).replace(os.sep, "/")
             matches.setdefault(code, []).append(rel)
     return matches
+
+
+def bundles_of(bundles, code):
+    """[(relative path, language for TablesFile)] of the bundles of a language (bundles: see table_bundles). The
+    language is None if the bundle has only that one: the name of the bundle may write its code another way."""
+    return [(rel, code if sum(rel in paths for paths in bundles.values()) > 1 else None) for rel in bundles[code]]
 
 
 def tables_by_content(folder):
@@ -366,9 +372,11 @@ def checked_crc(bundle_path):
 
 class TablesFile:
     """A bundle's text tables: texts() to translate and serialize(translations) to rewrite it. The asset tables
-    (entries that are references, not texts) stay as they are."""
+    (entries that are references, not texts) stay as they are, and so do the tables of the other languages if
+    'language' (a code of table_bundles) is given."""
 
-    def __init__(self, path_or_data):
+    def __init__(self, path_or_data, language=None):
+        self.language = language
         if isinstance(path_or_data, (bytes, bytearray)):
             data = bytes(path_or_data)
         else:
@@ -389,6 +397,8 @@ class TablesFile:
                 tree = s.kinds[o.kind]["tree"]
                 if tree is None or not any(f.name == "m_TableData" for f in tree.children):
                     continue
+                if language and (_table_texts(s, o)[0] or "").lower() != language:
+                    continue
                 d = s.object_data(o)
                 units, references = [], 0
                 for path, start, end in s.strings(o):
@@ -408,7 +418,7 @@ class TablesFile:
 
     def reread(self, data):
         """The texts of the rewritten bundle, to be compared with the expected ones."""
-        return [t for _, t in TablesFile(data).texts()]
+        return [t for _, t in TablesFile(data, self.language).texts()]
 
     def serialize(self, translations):
         """The bundle with the translated texts ({position: text}), not compressed."""

@@ -894,6 +894,14 @@ def test_folders(base):
     automatic.restore(folder, lambda _m: None, outcome={})
     check("and restored identical", fingerprints(folder) == before)
 
+    # the engine of MV draws the messages one letter at a time, the one of MZ does not
+    folders = [os.path.join(base, n) for n in ("Letters MV", "Letters MZ")]
+    mv_game(folders[0])
+    mz_game(folders[1])
+    asked = [[p.code for p in automatic.preflight_checks(f, "fake", "translate", "auto", a) if p.code == "WRITING"]
+             for f in folders for a in ("he", "it")]
+    check("Hebrew in MV: asked before starting; not in MZ, nor for Italian", asked == [["WRITING"], [], [], []])
+
     # a copy of www/ made by the player is not another game
     folder = os.path.join(base, "Harbor Copy")
     mv_game(folder)
@@ -1017,6 +1025,87 @@ def test_typed(base):
     check("... and Restore originals gives back the game as it was", fingerprints(folder) == before)
 
 
+def test_in_part(base):
+    """A game that someone has already translated into the chosen language, but not all of it."""
+    pairs = [("昔、この村に一人の勇者がいた。", "Long ago, there was a hero in this village."),
+             ("こんにちは、旅の人。", "Hello there, traveler."), ("宿屋はあっちだよ。", "The inn is over there."),
+             ("今夜は嵐になりそうだ。", "It looks like there will be a storm tonight."),
+             ("洞窟の鍵は老人が持っている。", "The old man has the key to the cave."),
+             ("妹を助けてくれてありがとう。", "Thank you for saving my sister."),
+             ("もう少しで港に着くぞ。", "We will reach the harbor soon."),
+             ("誰かが扉をたたいている。", "Someone is knocking at the door."),
+             ("地図をなくしてしまった。", "I have lost my map."),
+             ("昔のことは忘れてくれ。", "Please forget about the past.")]
+
+    def game(name, english, left=0):
+        folder = os.path.join(base, name)
+        lines = [en if i < english else ja for i, (ja, en) in enumerate(pairs)]
+        mv_game(folder, [None, event(1, "a", [c for t in lines for c in message(t)] + END)])
+        write(folder, {"www/data/Items.json": records([None] + [item(
+            i + 1, name if i >= left else "Herb %s" % "ABCDEFGHIJKL"[i]) for i, name in enumerate(
+                "薬草 毒消し 聖水 木の剣 鉄の剣 革の盾 銀の鍵 古い地図 赤い宝石 魔法の杖 黒い羽 手紙".split())])})
+        return folder
+
+    def shown(folder):
+        return [c["parameters"][0] for c in data_of(folder, "www/data/Map001.json")["events"][1]["pages"][0]["list"]
+                if c["code"] == 401] + [i["name"] for i in data_of(folder, "www/data/Items.json")[1:]]
+
+    folder, log = game("Half", 7), []
+    before, texts = fingerprints(folder), shown(folder)
+    wanted = [t if t.isascii() else "[en] " + t for t in texts]
+    path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "en", "fake", log.append)
+    e = outcome["outcome"]
+    check("a game half in English: only what is in Japanese is translated", completed and shown(folder) == wanted)
+    check("... the log says it, and the English texts are not counted as left", e.code == "OK" and e.remaining == 0
+          and any("already in English (en): I only translate the " in r and "still in Japanese (ja)" in r for r in log)
+          and "English" not in " ".join(e.remaining_examples))
+    check("... nor are they in \"Fix translations\"", "Hello there, traveler." not in {
+        x.text for x in corrections.load(path, test=True).entries} and corrections.load(path, test=True).orig == "ja")
+    fixed = pairs[8][0]
+    project.Project(path, lambda _m: None, test=True).fix({fixed: "I can't find my map."})
+    wanted[8] = "I can't find my map."
+    outcome = {}
+    automatic.reapply(folder, lambda _m: None, test=True, outcome=outcome)
+    check("Reapply does the same, with the correction", shown(folder) == wanted
+          and outcome["outcome"].code == "OK" and outcome["outcome"].remaining == 0)
+    _path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "en", "fake", lambda _m: None)
+    check("... and so does translating it again", shown(folder) == wanted and outcome["outcome"].code == "OK")
+    automatic.restore(folder, lambda _m: None, outcome={})
+    check("... and Restore originals gives back the game as it was", fingerprints(folder) == before)
+    folder = game("Whole", 7)
+    automatic.analyze_and_translate(folder, "ja", "en", "fake", lambda _m: None)
+    now = shown(folder)
+    automatic.analyze_and_translate(folder, "auto", "en", "fake", lambda _m: None)
+    check("a game translated before from Japanese keeps all its translations", shown(folder) == now
+          and now[1] == "[en] Hello there, traveler.")
+    folder, places = os.path.join(base, "Spanish"), "village castle river tower forest harbor bridge inn".split()
+    english = ["You have to go to the %s %s." % (p, t) for p in places for t in ("now", "today", "at night", "with me")]
+    spanish = ["No es para ti, pero lo puedes ver en la %s %s." % (p, t) for p in ("torre", "casa", "cueva", "plaza")
+               for t in ("ahora", "hoy", "de noche", "conmigo", "mañana", "también")]
+    mv_game(folder, [None, event(1, "a", [c for t in [*english, *spanish, "Hola"] for c in message(t)] + END)])
+    _path, completed, outcome = automatic.analyze_and_translate(folder, "auto", "en", "fake", log.append)
+    e, now = outcome["outcome"], shown(folder)
+    check("partly in English, partly in Spanish: only the sentences surely in Spanish are translated, and the player "
+          "is told", completed and "[en] You" not in " ".join(now) and "Hola" in now
+          and " ".join(now).count("[en] No es para ti") == len(spanish) == e.translated_items
+          and e.code == "PARTIAL" and e.remaining == 0 and log[-1] == "Partly done. " + e.reason
+          and e.reason == automatic.LEFT_IN_PART % ("English (en)", "Spanish (es)"))
+    folder, says = os.path.join(base, "German"), [
+        "\\n<Mutter>Guten Morgen! Hast du nicht gut geschlafen?", "\\n<Anna>Ich war mit dem Bäcker auf dem Markt.",
+        "\\n<Bäcker>Das ist nicht für dich, und sie weiß es."] + [
+            "Ich weiß es nicht, und du bist %s auch nicht der König." % t for t in ("heute", "morgen", "jetzt", "hier")]
+    mv_game(folder, [None, event(1, "a", [c for t in says for c in message(t)] + END)])
+    automatic.analyze_and_translate(folder, "de", "it", "fake", lambda _m: None)
+    names = re.findall(r"n<([^>]*)>", " ".join(shown(folder)))
+    check("the names in the messages of a game in German: the ordinary words, not the people (%s)" % names,
+          [n.startswith("[it] ") for n in names] == [True, False, True])
+    folder = game("Few", 10, 9)
+    texts = shown(folder)
+    _path, _completed, outcome = automatic.analyze_and_translate(folder, "auto", "en", "fake", lambda _m: None)
+    check("a game in English with three Japanese texts: nothing to do, and they stay as they are",
+          outcome["outcome"].code == "NOTHING_TO_DO" and shown(folder) == texts)
+
+
 def main(base):
     base = os.path.abspath(base)
     os.makedirs(base)
@@ -1032,6 +1121,7 @@ def main(base):
     test_refused(os.path.join(base, "refused"))
     test_folders(os.path.join(base, "folders"))
     test_typed(os.path.join(base, "typed"))
+    test_in_part(os.path.join(base, "in part"))
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return 1 if failed else 0

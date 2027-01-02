@@ -73,7 +73,7 @@ def _one(folder, source, dest, backend, log):
     for p in automatic.preflight_checks(folder, backend, "translate", source, dest):
         if p.action == "reuse":  # (the same game, translated in another folder)
             reuse = p.data.get("profile")
-        elif p.code == "MAY_BE_IGNORED":
+        elif p.code in ("MAY_BE_IGNORED", "WRITING"):
             log("  ! " + p.message)
         else:
             code = {"GAME_OPEN": "GAME_OPEN", "READ_ONLY": "PERMISSIONS",

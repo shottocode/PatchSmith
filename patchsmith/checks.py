@@ -59,6 +59,7 @@ STATES = ("found", "fixed", "failed", "already_tried", "postponed", "to_do", "to
 MAX_BYTES = 2 * 1024 * 1024  # at most this much of each log is read (the start and the end)
 MAX_HEAD = 256 * 1024  # the start of a large log (startup of Unity and BepInEx)
 MAX_SAVED_ATTEMPTS = 20  # attempts kept for each fix
+CLOSE_TIMES = 10  # seconds: files written so close to PatchSmith's last write don't say which came first
 MAX_SENTENCES = 200  # journal lines re-translated per check ("Analyze and translate" retries the others)
 EVENT_DAYS = 30  # crashes in the Windows log: at most from these last days
 XUNITY_SIGNALS = (  # (expression, what it means) in the Unity and BepInEx logs
@@ -525,6 +526,42 @@ def _entrypoint(c):
     return "BepInEx now starts when the game is ready (at the first MonoBehaviour)"
 
 
+def _played_without_bepinex(c, manifest):
+    """When the game was last played if BepInEx didn't start with it, otherwise None: Unity's log has a session of
+    this copy, and nothing that is written with BepInEx came after PatchSmith's last write."""
+    played = max((_mtime(p) or 0 for p in _player_logs(c)), default=0)
+    if played < c.reference + CLOSE_TIMES:
+        return None
+    if any(not os.path.exists(os.path.join(c.folder, *rel.split("/"))) for rel in manifest["file"]):
+        return None  # (MISSING_FILES says it)
+    if adapter_unity.log_turned_off(c.folder):
+        return None
+    from .xunity_service import journal_path
+    # (if its log is in use, BepInEx writes another one next to it: LogOutput.log.1)
+    traces = glob.glob(os.path.join(glob.escape(os.path.join(c.folder, "BepInEx")), "LogOutput*")) + [
+        os.path.join(c.folder, *adapter_unity.SERVICE_STATE.split("/")), journal_path(c.name)]
+    if any((_mtime(p) or 0) > c.reference - CLOSE_TIMES for p in traces) or c.is_open():
+        return None
+    return played
+
+
+def _not_started_message(c, manifest, played):
+    return ("You played on %s, but BepInEx, the program that loads the translation, didn't start: the game stayed in "
+            "its original language. Allow the game's folder in your antivirus, then start the game by opening %s in "
+            "that folder. If nothing changes, create a report." % (_when(played), manifest.get("exe")))
+
+
+def played_without_bepinex(profile_path):
+    """What the check says if a Unity game was played but BepInEx didn't start (message, or None). Read only."""
+    c = _Context(profile_path, _read_profile(profile_path), read_state(profile_path), None, False, None)
+    manifest = adapter_unity.read_manifest(c.folder)
+    if not manifest or manifest.get("in_progress"):
+        return None
+    c.reference = reference(c)
+    played = _played_without_bepinex(c, manifest)
+    return _not_started_message(c, manifest, played) if played else None
+
+
 def _verify_unity(c):
     problems = []
     folder = c.folder
@@ -563,6 +600,10 @@ def _verify_unity(c):
                                                 '"Restore originals" to remove it and create a report.' % why,
                 signal="bepinex-il2cpp:%d" % int(t_log), action="restore"))
         log_text = ""  # not a crash: the game started without it
+    played = _played_without_bepinex(c, manifest)
+    if played:  # (the same for Mono games: nothing loaded it)
+        problems.append(Problem("BEPINEX_NOT_STARTED", "error", _not_started_message(c, manifest, played),
+                                signal="bepinex-none:%d" % int(played), action="create_report"))
 
     # 1) crashes after PatchSmith's last write (only those of this copy of the game)
     recent = []

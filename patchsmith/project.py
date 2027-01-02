@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import unicodedata
 
 from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
@@ -64,6 +65,8 @@ MAX_FINGERPRINTS = 50
 MAX_ATTEMPTS = 6
 FAST_SUFFIX = ".fast.json"  # next to the translation memory: see Project.fast_texts
 OTHER_NAME = "it says a name differently from your correction"  # why a translation is redone: see Glossary.names
+# a game translated only in part by someone else
+IN_PART = "Part of the game is already in %s: I only translate the %d texts that are still in %s."
 PREVIOUS_SUFFIX = ".previous.json"  # the translations replaced in "Fix translations": see corrections.previous
 
 
@@ -163,20 +166,22 @@ def _move(src_lang, a):
         return False
 
 
-def capitalize_like(original, translated, kept=()):
+def capitalize_like(original, translated, dest, kept=()):
     """If the original starts with a capital letter, so does the translation (Google writes 'francese' for 'French').
     kept: the codes, names and words to type of the original (text.protect), which stay as they are also at the
     start."""
     if original[:1].isupper() and translated[:1].islower() and not any(
             translated.startswith(p) and not translated[len(p):len(p) + 1].isalpha() for p in kept if p):
-        return translated[:1].upper() + translated[1:]
+        return language.upper(translated[:1], dest) + translated[1:]
     return translated
 
 
 def _text_fingerprint(text):
-    """The text reduced to lowercase letters and digits without accents (to recognize an adapted translation)."""
-    simplified = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[\W_]+", "", simplified).casefold()
+    """The text reduced to lowercase letters and digits without accents (to recognize an adapted translation). The
+    letters of every alphabet stay: without them all the texts in Russian or in Japanese would be the same one."""
+    if not text.isascii():
+        text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", "", text).casefold()
 
 
 _WORD = re.compile(r"[^\W\d_]{3,}")
@@ -654,6 +659,7 @@ class Project:
         self._glossary = glossary.Glossary()  # the user's terms for this game (_prepare_names reads them)
         self._typed = None  # the words to type, in the texts that say them (typed_in)
         self.origin = None  # the language of the game, once it is known (translate)
+        self.still_in = self.profile.get("still_in")  # that of what is left, in a game translated in part (_in_part)
         self._same = {}  # the names of the game that the next lines must say as elsewhere (see same_names.settle)
         self.same_names = set()  # the texts redone for them, and those that came from the memory of all the games
         self._from_shared, self._names_notes, self._live_names, self._user_chose = set(), None, None, False
@@ -802,7 +808,8 @@ class Project:
     # --- originals and updates ----------------------------------------------------------------
 
     def _looks_translated(self, path, entry):
-        """True if the file mostly contains our translations (that is, it is the translated file, changed by hand)."""
+        """True if the file mostly contains our translations (that is, it is the translated file, changed by hand); None
+        if it has too few texts to tell."""
         if not entry or entry.get("format") == "web-ui":
             return False
         share = 0.3
@@ -813,7 +820,7 @@ class Project:
                 f = adapter_csv.read_file(path)
                 texts = [t for _, t in f.texts(self._column(f, entry))]
             elif entry.get("format") == "unity-tables":
-                texts = [t for _, t in adapter_unity_loc.TablesFile(path).texts()]
+                texts = [t for _, t in adapter_unity_loc.TablesFile(path, entry.get("language")).texts()]
             elif entry.get("format") == "unity-assets":
                 texts = [t for _, t in adapter_unity_assets.AssetsFile(path, entry["language"]).texts()]
             elif entry.get("format") == "rpgmaker":
@@ -834,16 +841,17 @@ class Project:
                 texts = [t for e in found.entries if e.strings != before.get(e.key) for t in e.strings]
             else:
                 texts = [t for _, t in self._extract_json(adapter_webjson.JSONFile(path).data, entry)]
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, LookupError, RecursionError, struct.error):  # (damaged, or no longer like that)
             return False
         # in the file the translations may be adapted to the game (lowercase, font characters, line breaks): only
         # letters and digits are compared, without accents and capitals
         texts = [_text_fingerprint(t) for t in texts]
+        if len(texts) < 3:
+            return None
         for memory in self._memories():
             translated_items = {_text_fingerprint(v) for v in memory.values() if isinstance(v, str)}
             originals = {_text_fingerprint(k) for k in memory}
-            if len(texts) >= 3 and sum(t in translated_items and t not in originals for t in texts) >= \
-                    share * len(texts):
+            if sum(t in translated_items and t not in originals for t in texts) >= share * len(texts):
                 return True
         return False
 
@@ -911,7 +919,28 @@ class Project:
                     self.log("  ! %s" % e)
 
     def _load(self, entry, update=True):
-        """(object, [(position, text)]) for the entry; (None, None) if the file no longer exists."""
+        """(object, [(position, text)]) for the entry; (None, None) if the file no longer exists. Of a game that is
+        already partly in the chosen language, only the texts of the rest."""
+        f, units = self._load_all(entry, update)
+        return f, [u for u in units if self.to_do(u[1])] if units and self.still_in else units
+
+    def to_do(self, text):
+        """False for a text that someone had already translated before PatchSmith (see language.left_in)."""
+        return not self.still_in or text in self.memory or \
+            language.still_in(text, self.still_in, self.profile["target_language"])
+
+    def _in_part(self, code):
+        """Notes in the profile the language of what is left of a game translated only in part (None: it is not one),
+        for "Reapply" and "Fix translations"."""
+        self.still_in = code
+        if self.profile.get("still_in") != code:
+            self.profile["still_in"] = code
+            if code is None:
+                del self.profile["still_in"]
+            adapter_webjson.write_atomic(self.profile_path, json.dumps(
+                self.profile, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    def _load_all(self, entry, update=True):
         path = self._game_path(entry["path"])
         source = self._original(path, update, entry)
         if source is None:
@@ -930,7 +959,7 @@ class Project:
             f = adapter_csv.read_file(source)
             return f, f.texts(self._column(f, entry))
         if entry.get("format") == "unity-tables":
-            f = adapter_unity_loc.TablesFile(source)
+            f = adapter_unity_loc.TablesFile(source, entry.get("language"))
             return f, f.texts()
         if entry.get("format") == "unity-assets":
             f = adapter_unity_assets.AssetsFile(source, entry["language"])
@@ -1022,12 +1051,12 @@ class Project:
         names.py). A one-word name that also appears in lowercase in the game's texts ('Control') is an ordinary word
         and is translated: the texts to translate and those already in the translation memory are looked at. The terms
         of the user's glossary (read here) that stay as they are, are names too."""
-        names_in = same_names.fixed_names(self)
+        names_in, dest = same_names.fixed_names(self), self.profile["target_language"]
         try:
-            self._glossary = glossary.Glossary(glossary.read(glossary.path(self.profile, self.test)), names_in)
+            self._glossary = glossary.Glossary(glossary.read(glossary.path(self.profile, self.test)), names_in, dest)
         except (OSError, ValueError) as e:
             self.log("  ! I can't read this game's glossary (%s): translating without it" % e)
-            self._glossary = glossary.Glossary(names=names_in)
+            self._glossary = glossary.Glossary(names=names_in, dest=dest)
         items = self.profile.get("do_not_translate") or []
         names = ()
         if items:
@@ -1419,6 +1448,7 @@ class Project:
         orig = self.profile.get("source_language", language.AUTO)
         dest = self.profile["target_language"]
         texts, contexts, said, actors = [], {}, [], {}
+        self.still_in = None
         for entry in self.profile["file"]:
             f, units = self._load(entry, update=not trial.running())
             texts += [t for _, t in units or []]
@@ -1441,6 +1471,12 @@ class Project:
             orig, reason = language.detect(texts)
             self.log("Game language detected: %s" % language.label(orig))
             self.log(DETAIL + "  (language detected from: %s)" % reason)
+            self._in_part(language.left_in(texts, orig, dest))
+            if self.still_in:
+                orig, texts = self.still_in, [t for t in texts if self.to_do(t)]
+                self.log(IN_PART % (language.label(dest), len(set(texts)), language.label(orig)))
+        else:
+            self._in_part(None)
         self.origin = orig
         if orig.split("-")[0] == dest.split("-")[0]:
             name = language.already_label(orig, dest)
@@ -1494,6 +1530,8 @@ class Project:
         """The game's language: that of the game profile, or detected from the texts (those given or those in the
         translation memory)."""
         orig = self.profile.get("source_language") or language.AUTO
+        if orig == language.AUTO and self.still_in:
+            return self.still_in
         if orig == language.AUTO:
             sample = list(texts) if texts is not None else list(self.memory)
             orig = language.detect(sample[:5000])[0] if sample else "en"
@@ -2175,7 +2213,7 @@ class Project:
             for t, response in zip(group, responses):
                 old_folder = self.memory[t]
                 new_value = restore_placeholders(response, protected[t][1], protected[t][0]) if response else None
-                new_value = capitalize_like(t, new_value, protected[t][1]) if new_value else None
+                new_value = capitalize_like(t, new_value, dest, protected[t][1]) if new_value else None
                 references = list((((contexts or {}).get(t) or {}).get("references") or {}).values())
                 if new_value and new_value.strip() and not _unchanged(t, new_value) \
                         and _weight(new_value) < _weight(old_folder) \
@@ -2429,11 +2467,11 @@ class Project:
         except BaseException as e:  # block, quota used up or "Stop" halfway: what arrived is saved
             partials = getattr(e, "partials", None)
             if partials and len(partials) == len(to_ask):
-                mapping, _ = self._mapping(to_ask, protected, partials)
+                mapping, _ = self._mapping(to_ask, protected, partials, dest)
                 mapping.update(unchanged)
                 self._in_memory(split_parts, mapping)
             raise
-        mapping, to_fall_back = self._mapping(to_ask, protected, translated_items)
+        mapping, to_fall_back = self._mapping(to_ask, protected, translated_items, dest)
         mapping.update(unchanged)
         if to_fall_back:  # the pieces between the placeholders of the whole group, in a single request
             try:
@@ -2444,13 +2482,13 @@ class Project:
                 raise
             for n, restored_text in fallback.items():
                 if restored_text:
-                    mapping[n] = capitalize_like(n, restored_text, protected[n][1])
+                    mapping[n] = capitalize_like(n, restored_text, dest, protected[n][1])
         self.last_group = {"split": split_parts, "protected": protected, "mapping": mapping,
                            "fallen_back": to_fall_back}
         return self._in_memory(split_parts, mapping)
 
     @staticmethod
-    def _mapping(cores, protected, translated_items):
+    def _mapping(cores, protected, translated_items, dest):
         """({core: valid translation}, [cores with damaged placeholders to re-translate in pieces])."""
         mapping, to_fall_back = {}, []
         for n, t in zip(cores, translated_items):
@@ -2458,7 +2496,7 @@ class Project:
             if restored_text is None and protected[n][1] and t:
                 to_fall_back.append(n)
             elif restored_text:
-                mapping[n] = capitalize_like(n, restored_text, protected[n][1])
+                mapping[n] = capitalize_like(n, restored_text, dest, protected[n][1])
         return mapping, to_fall_back
 
     def _in_memory(self, split_parts, mapping):
@@ -2511,7 +2549,7 @@ class Project:
             except Exception as e:  # noqa: BLE001 - the new rounds are an extra: the translations made are written
                 self.log("  ! new pass failed (%s: %s)" % (type(e).__name__, e))
                 self.last_error = e
-            self._cores_ok.update({n: capitalize_like(n, r, protect(n, self._protected(n))[1])
+            self._cores_ok.update({n: capitalize_like(n, r, dest, protect(n, self._protected(n))[1])
                                    for n, r in fallback.items() if r})
             remaining += self._in_memory(split_parts, {})
             self._save_memory()
