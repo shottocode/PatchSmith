@@ -1334,7 +1334,7 @@ def main(base):
     check("the macOS copy (*.app) is left alone", renpy.find_games(os.path.dirname(folder)) == [folder]
           and renpy.find_games(os.path.join(folder, "game")) == [folder])
     game(os.path.join(base, "Mac", "Second"), "rpy")
-    check("two games in the folder: one must be chosen", refused_whole(os.path.join(base, "Mac"), "2 Ren'Py games",
+    check("two games in the folder: one must be chosen", refused_whole(os.path.join(base, "Mac"), "2 games",
                                                                        "WRONG_FOLDER"))
 
     passed = sum(ok for _, ok in OUTCOMES)

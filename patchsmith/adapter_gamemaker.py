@@ -20,7 +20,7 @@ import os
 import re
 import struct
 
-from . import adapter_lines, gamemaker, gamemaker_code, language
+from . import adapter_lines, font_unity, gamemaker, gamemaker_code, language
 from .characters import ASCII
 
 # full language names (valid anywhere in the path) and short codes (valid only in safe positions)
@@ -371,6 +371,21 @@ def font_chars(folder, log=None, officials=None, source=None):
             log("  ! None of the game's fonts (data.win) seem to match the text: for safety, I only use ASCII "
                 "characters")
     return common
+
+
+def all_font_chars(folder):
+    """The characters that at least one of the game's fonts has, or None if not known (a font that can't be read, no
+    font for texts). font_chars, for the texts to write, is stricter."""
+    path = data_file(folder)
+    try:
+        items, unreadable = gamemaker.font(gamemaker.read_file(path)) if path else ([], 0)
+    except (gamemaker.GameMakerError, OSError, ValueError, IndexError, struct.error):
+        return None
+    loose = font_unity.loose_fonts(os.path.dirname(path)) if path else None
+    for_texts = any(sum(c.isascii() and c.isalpha() for c in f["chars"]) >= 20 for f in items)
+    if unreadable or loose is None or not for_texts:
+        return None
+    return loose.union(sprite_font_chars(folder) or (), *(f["chars"] for f in items))
 
 
 # --- JSON localization files (e.g. Forager: local/english.json, local/french.json...) -------------

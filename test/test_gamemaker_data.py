@@ -12,8 +12,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from patchsmith import (adapter_gamemaker, auto as automatic, characters as chars, checks, gamemaker, gamemaker_code,
-                        project)  # noqa: E402
+from patchsmith import (adapter_gamemaker, auto as automatic, backend, characters as chars, checks, gamemaker,
+                        gamemaker_code, project)  # noqa: E402
 from patchsmith.outcome import window  # noqa: E402
 
 OUTCOMES = []
@@ -769,6 +769,111 @@ MENU = ["New Game", "Continue", "Settings menu", "Quit the game", "Master volume
         "Are you sure?", "Difficulty level", "Load a saved game", "Back to the menu", "Show the tutorial"]
 
 
+def letters(base):
+    """The letters that the game's font lacks: replaced, or, for another alphabet, said before translating."""
+    texts = {"Who locked the cellar door?": {"es": "¿Quién cerró la puerta?", "pl": "Kto zamknął drzwi? ★",
+                                             "ru": "Кто запер дверь?", "it": "Chi ha chiuso la «cantina»?",
+                                             "de": "Wer hat die Tür verschlossen?"},
+             "The big ship leaves at dawn.": {"es": "¡El barco zarpa!", "pl": "Wielki statek odpływa.",
+                                              "ru": "Корабль уходит.", "it": "La nave parte.",
+                                              "de": "Das große Schiff fährt früh ab."}}
+    asked = []
+
+    class Translator(backend.Backend):
+        name = "mymemory"
+
+        def translate_lines(self, lines, origin, dest_lang, **_):
+            asked.extend(lines)
+            return [texts.get(x, {}).get(dest_lang, x) for x in lines]
+    real, automatic.create_backend = automatic.create_backend, lambda *_a, **_k: Translator()
+
+    def create(name, fonts, shown=texts):
+        code = [("gml_Object_obj_talk_Draw_0", sum((draw(text(t)) for t in shown), []) + [("exit",)])]
+        folder = os.path.join(base, name)
+        os.makedirs(folder, exist_ok=True)
+        for file, data in (("data.win", Game(code=code, fonts=fonts).build()), ("Mill.exe", b"MZ")):
+            with open(os.path.join(folder, file), "wb") as f:
+                f.write(data)
+        return folder
+
+    def translate(folder, dest):
+        asked.clear()
+        path, _, d = automatic.analyze_and_translate(folder, "en", dest, "mymemory", silent)
+        with open(os.path.join(folder, "data.win"), "rb") as f:
+            return path, d["outcome"], {t for _, t in reread(f.read())[1]}
+    plain = {chr(c) for c in range(32, 127)}
+    try:
+        folder = create("spanish", {"fnt_main": plain})
+        before = fingerprints(folder)
+        path, e, shown = translate(folder, "es")
+        check("Spanish, a font with plain letters only: every text is written, without ¿ and ¡ (%s)" % e, e.code == "OK"
+              and {"Quien cerro la puerta?", "El barco zarpa!"} <= shown)
+        now, profile = fingerprints(folder), open(path, encoding="utf-8").read()
+        _, e, _ = translate(folder, "ja")
+        said = window(e)
+        check("then Japanese: it is said at once, nothing is asked and nothing changes (%s)" % e,
+              e.code == "NOT_SUPPORTED" and "don't have the letters of this language (Japanese (ja))" in said["text"]
+              and ("Restore originals", "restore") in said["buttons"] and not asked
+              and fingerprints(folder) == now and open(path, encoding="utf-8").read() == profile)
+        automatic.restore(folder, silent)
+        check("restored, folder as before", fingerprints(folder) == before)
+        folder = create("polish", {"fnt_main": plain})
+        path, e, shown = translate(folder, "pl")
+        check("Polish: ł -> l, a symbol leaves the original (%s)" % e, (e.code, e.extra["discarded"]) == ("PARTIAL", 1)
+              and {"Who locked the cellar door?", "Wielki statek odplywa."} <= shown)
+        kana = {chr(c) for c in [*range(0x3040, 0x3100), *map(ord, "日本語")]}
+        folder = create("two fonts", {"fnt_main": plain, "fnt_japanese": plain | kana})
+        check("Japanese, one of the fonts has its letters: it is not refused",
+              translate(folder, "ja")[1].code != "NOT_SUPPORTED" and asked)
+        capitals = {c for c in plain if not c.islower()} | {chr(c) for c in range(0x410, 0x430)}
+        _, e, shown = translate(create("capitals", {"fnt_main": capitals}), "ru")
+        check("Russian, a font with capitals only, as the game writes: it is not refused (%s)" % e,
+              e.code == "OK" and {"Кто запер дверь?", "Корабль уходит."} <= shown)
+        folder = create("quotes", {"fnt_main": plain - set("\"'")})
+        translate(folder, "it")
+        again = asked.count("Who locked the cellar door?")
+        translate(folder, "it")
+        check("a font without quotes of any kind: the sentence is asked again without them, as always (%d, %s)" % (
+            again, asked), again == 2 and "Who locked the cellar door?" in asked)
+        Translator.free, lines = False, []
+        automatic.analyze_and_translate(create("paid", {"fnt_main": plain}), "en", "pl", "mymemory", lines.append)
+        check("a translator that costs money: not asked again, and the log doesn't say so",
+              not any("redo" in x for x in lines) and any("stay in the original" in x for x in lines))
+        Translator.free = True
+
+        # the translated file changed by hand is still the translation, not a new original
+        texts["Nobody has seen the key."] = {"de": "Niemand hat den Schlüssel gesehen."}
+        folder = create("german", {"fnt_main": plain})
+        before = fingerprints(folder)
+        shown = translate(folder, "de")[2]
+        written = ["Wer hat die Tuer verschlossen?", "Das grosse Schiff faehrt frueh ab.",
+                   "Niemand hat den Schluessel gesehen."]
+        create("german", {"fnt_main": plain}, [*written, "Changed by hand."])
+        translate(folder, "de")
+        automatic.restore(folder, silent)
+        check("German without its letters, changed by hand, translated again and restored: folder as before",
+              set(written) <= shown and fingerprints(folder) == before)
+    finally:
+        automatic.create_backend = real
+
+    # thousands of translations that the game could not show, left by an earlier version
+    path = os.path.join(base, "many.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"name": "many", "game_folder": base, "source_language": "en", "target_language": "ru",
+                   "file": []}, f)
+    p, sentence = project.Project(path, silent), "Старая мельница сегодня закрыта"
+    noted = {"reason": "characters that the game's fonts can't draw: С", "where": "game", "attempts": 1,
+             "do_not_use": "".join(dict.fromkeys(sentence.replace(" ", "")))}
+    for i in range(3000):
+        t = "The old mill number %d is closed" % i
+        p.memory[t] = p._read_machine()[t] = "%s %d" % (sentence, i)
+        p._problems[t] = dict(noted, value=p.memory[t])
+    start = time.perf_counter()
+    redo, seconds = p._to_redo(list(p.memory), "ru"), time.perf_counter() - start
+    check("that asking thousands of them again is useless is known at once (%.1f s)" % seconds,
+          not redo and seconds < 10)
+
+
 def small_files(base):
     """Text files with only a few of the game's texts (a menu, some tips), and the others in the code."""
     def make(name, files, story=STORY, **options):
@@ -945,6 +1050,7 @@ def main(base):
     refusals()
     writing()
     full_flow(base)
+    letters(os.path.join(base, "letters"))
     small_files(os.path.join(base, "small files"))
     story_files(os.path.join(base, "story files"))
     failed = [n for n, ok in OUTCOMES if not ok]

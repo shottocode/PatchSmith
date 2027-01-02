@@ -2,6 +2,25 @@
 
 What changes in each version of PatchSmith. To update, press **Update** in PatchSmith (from 0.2.1) or extract the new zip over the old folder: translations, settings and downloaded components stay where they are.
 
+## 0.19.1
+
+**Long translations with the local translator**
+- Ollama kept the requests already answered in the PC's memory, up to 8 GB in a long game. Now it doesn't: in a test with 700 texts the memory stays the same, in the same time. Its log on disk, which could pass 1 GB, now stays small.
+- After **Stop**, what is ready is again the first part of the game, for all the characters. In 0.19.0 the sentences of the women were left for last.
+- If Windows or the antivirus doesn't let the local translator start, PatchSmith says so.
+
+**Letters that the game's font doesn't have**
+- In Unreal games the letters of Polish, Turkish, Russian, Japanese and the other languages with letters of their own are now written. Before, the sentences that had them stayed in the original.
+- In GameMaker, XNA/MonoGame and some Unity games, a missing letter is replaced with the plain one ("ł" with "l", "ß" with "ss", "ä" with "ae" in German), instead of leaving the whole sentence in the original.
+- If none of the game's fonts has the alphabet of your language (for example Russian), PatchSmith says so at once, and not after translating everything.
+
+**The wrong folder**
+- If you choose a folder inside the game, PatchSmith finds the game. If you choose one with several games, it asks you for just one.
+- If there is no game in the folder, it says what to do: choose the one with the .exe, extract the archive or install the game.
+
+**Fix translations**
+- When you correct "Preset 1", the "Preset 2" of a translation shared by someone else follows too, if they all used the same words.
+
 ## 0.19.0
 
 **Ren'Py: the sentences put together while you play**

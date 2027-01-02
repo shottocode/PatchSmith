@@ -8,9 +8,11 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from patchsmith import (adapter_gamemaker, adapter_lines, auto as automatic, characters as chars,
+from fake_unity import ttf  # noqa: E402
+from patchsmith import (adapter_gamemaker, adapter_lines, adapter_renpy, auto as automatic, characters as chars,
                         gamemaker, project)  # noqa: E402
 
 OUTCOMES = []
@@ -157,8 +159,51 @@ def main(base):
     for name, fonts, expected in cases:
         open(os.path.join(tests, "data.win"), "wb").write(data_win(fonts))
         check("font: " + name, expected(adapter_gamemaker.font_chars(tests) or set()))
+    # the alphabet of a language is missing only if none of the fonts has it, and all of them could be read
+    cyrillic = set(chr(c) for c in range(0x410, 0x452))
+    plain = set(chars.ASCII)
+    for name, fonts, expected in (("none", [("a", latin), ("b", plain)], False),
+                                  ("one of two", [("a", plain), ("b", plain | cyrillic)], True),
+                                  ("no font for texts", [("a", set("0123456789"))], True)):
+        open(os.path.join(tests, "data.win"), "wb").write(data_win(fonts))
+        check("the Russian letters, fonts that have them: " + name, adapter_renpy.draws(
+            adapter_gamemaker.all_font_chars(tests), "ru") is expected)
+    open(os.path.join(tests, "data.win"), "wb").write(data_win([("a", plain)]))
+    open(os.path.join(tests, "story.ttf"), "wb").write(ttf("".join(plain | cyrillic)))
+    check("the Russian letters are in a font next to the game",
+          adapter_renpy.draws(adapter_gamemaker.all_font_chars(tests), "ru"))
+    open(os.path.join(tests, "story.ttf"), "wb").write(b"not a font")
+    check("a font that can't be read: it is not known", adapter_gamemaker.all_font_chars(tests) is None)
+    os.remove(os.path.join(tests, "story.ttf"))
     open(os.path.join(tests, "data.win"), "wb").write(b"FORM\x10\x00\x00\x00FONT")
-    check("truncated data.win: ASCII only, no error", adapter_gamemaker.font_chars(tests) == set(chars.ASCII))
+    check("truncated data.win: ASCII only, no error", adapter_gamemaker.font_chars(tests) == set(chars.ASCII)
+          and adapter_gamemaker.all_font_chars(tests) is None)
+
+    # letters that the font lacks, in the other languages
+    for lang, t, expected in (
+            ("es", "¿Dónde está? ¡Aquí!", "Donde esta? Aqui!"),
+            ("de", "Schöne Grüße, Übung", "Schoene Gruesse, Uebung"),
+            ("de", "STÄRKE: %d, MENÜ, GRÜßE", "STAERKE: %d, MENUE, GRUESSE"),
+            ("pl", "Łódź się zamknęła", "Lodz sie zamknela"),
+            ("tr", "Işık İleri", "Isik Ileri"),
+            ("vi", "Đi đường này", "Di duong nay"),
+            ("fr", "Un œuf", "Un oeuf"), ("ru", "Да", None), ("it", "Sì ★", None)):
+        check("letters that the font lacks, %s: %r" % (lang, expected), chars.adapt_chars(t, plain, lang) == expected)
+    check("ö and ß stay if the font has them, also next to a letter that it lacks", chars.adapt_chars(
+        "Größe ł", plain | set("öß"), "de") == "Größe l")
+    check("where the engine can draw the real letter with another font, ł, ß and ¿ count as missing",
+          chars.lacks_letters(plain, {"a": "ł"}, "pl") and chars.lacks_letters(plain, {"a": "ß"}, "de")
+          and chars.lacks_letters(plain, {"a": "¿"}, "es") and not chars.lacks_letters(plain, {"a": "éö…"}, "es"))
+    check("characters that the game said it lacks: written without them, and as the earlier versions did",
+          chars.adapt_without("¿Qué?", "¿é", "es") == "Que?"
+          and chars.written_forms("¿Qué?", "¿é", "es")[1:] == ("Que?", "¿Que?")
+          and chars.written_forms("schön", "ö", "de") == ("schön", "schoen", "schon")
+          and chars.written_forms("GRÖßE", "Öß", "de") == ("GRÖßE", "GROESSE", "GROssE"))
+    same = project._text_fingerprint
+    check("a text without the letters that the font lacks is recognized as the same one", all(
+        same(chars.adapt_chars(t, plain, lang)) == same(t) for lang, t in (
+            ("de", "Häuser, Mühe, Böe, GRÖßE"), ("pl", "Łódź"), ("tr", "Işık"), ("vi", "Đi đường này"),
+            ("es", "¿Qué?"))))
 
     # full flow with the test translator; game profiles and translation memories in the test folder
     os.makedirs(os.path.join(base, "patchsmith", "profiles"))

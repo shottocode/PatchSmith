@@ -4,8 +4,10 @@ The versions before 0.8.0 used the TranslateGemma models (Gemma Terms of Use): w
 Everything is in PatchSmith's folder (components/ollama: program and models), nothing is installed in the system:
 - the server starts only during a translation, on a local port of its own (127.0.0.1, 11435-11444), and is
   closed at the end; a Windows "Job Object" closes it anyway if PatchSmith stops abruptly;
-- the user's OLLAMA_* variables are removed from the server's environment and PatchSmith's are set
+- the user's OLLAMA_* and LLAMA_ARG_* variables are removed from the server's environment and PatchSmith's are set
   (models on D:, no cloud features);
+- the server does not keep the requests already answered: by default it does, up to 8 GB of memory, and writes the list
+  of them all in its log at every new one (1.4 GB after 7,900 texts), while here no text is asked twice;
 - calls to the local server never go through a system proxy.
 On C: Ollama writes only a small key in %USERPROFILE%\\.ollama, and PatchSmith remembers where the local translator
 is in %LOCALAPPDATA%\\PatchSmith\\local-translator.json: another copy of PatchSmith on the same PC (or the next version,
@@ -486,6 +488,28 @@ def _free_port():
 _LOG_LIMIT = 5 * 1024 * 1024
 
 
+def _shorten_log():
+    """Of a large log only the last part stays. Nothing happens if another PatchSmith is writing in it."""
+    path = os.path.join(folder(), "server.log")
+    try:
+        if os.path.getsize(path) > _LOG_LIMIT:
+            with open(path, "rb") as f:
+                f.seek(-_LOG_LIMIT // 5, os.SEEK_END)
+                last = f.read().partition(b"\n")[2]
+            with open(path + ".tmp", "wb") as f:
+                f.write(last)
+            os.replace(path + ".tmp", path)
+        for rest in (path + ".tmp", path + ".1"):  # (.1: up to 0.19.0, also gigabytes)
+            if os.path.exists(rest):
+                os.remove(rest)
+    except OSError:
+        pass
+
+
+BLOCKED = ("Windows or the antivirus did not let the local translator start (%s: %s). Allow PatchSmith's folder in the "
+           "antivirus, or choose another translator.")
+
+
 class Server:
     """PatchSmith's Ollama server: started with launch(), closed with close() (or with 'with')."""
 
@@ -526,28 +550,29 @@ class Server:
         os.makedirs(temp_path, exist_ok=True)
         remember()
         self.port = _free_port()
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("OLLAMA_") and k.upper() != "HTTP_PROXY"}
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("OLLAMA_", "LLAMA_ARG_")) and k.upper() != "HTTP_PROXY"}
         env.update(OLLAMA_HOST="127.0.0.1:%d" % self.port, OLLAMA_MODELS=models_folder(), OLLAMA_NO_CLOUD="1",
                    OLLAMA_KEEP_ALIVE="30m", OLLAMA_NUM_PARALLEL=str(self.parallel), OLLAMA_MAX_LOADED_MODELS="1",
-                   OLLAMA_CONTEXT_LENGTH="2048", OLLAMA_NOPRUNE="1", TEMP=temp_path, TMP=temp_path)
+                   OLLAMA_CONTEXT_LENGTH="2048", OLLAMA_NOPRUNE="1", LLAMA_ARG_CACHE_RAM="0",
+                   TEMP=temp_path, TMP=temp_path)
         if not any(k.upper() == "HTTPS_PROXY" for k in env):
             # proxy set only in Windows (registry): Ollama, written in Go, reads only the variables
             proxy = urllib.request.getproxies().get("https")
             if proxy:
                 env["HTTPS_PROXY"] = proxy
         env["NO_PROXY"] = ",".join(x for x in (env.pop("NO_PROXY", ""), "127.0.0.1,localhost") if x)
-        log_file = os.path.join(folder(), "server.log")
-        try:
-            if os.path.getsize(log_file) > _LOG_LIMIT:
-                os.replace(log_file, log_file + ".1")
-        except OSError:
-            pass
-        self._log_file = open(log_file, "ab")
+        _shorten_log()
+        self._log_file = open(os.path.join(folder(), "server.log"), "ab")
         self._log_start = self._log_file.tell()
-        self.process = subprocess.Popen(
-            self.command + ["serve"], env=env, cwd=os.path.dirname(self.command[0]), stdin=subprocess.DEVNULL,
-            stdout=self._log_file, stderr=subprocess.STDOUT,
-            creationflags=(0x08000000 | 0x00000200) if sys.platform.startswith("win") else 0)
+        try:
+            self.process = subprocess.Popen(
+                self.command + ["serve"], env=env, cwd=os.path.dirname(self.command[0]), stdin=subprocess.DEVNULL,
+                stdout=self._log_file, stderr=subprocess.STDOUT,
+                creationflags=(0x08000000 | 0x00000200) if sys.platform.startswith("win") else 0)
+        except OSError as e:
+            self.close()
+            raise LocalError(BLOCKED % (os.path.basename(self.command[0]), e.strerror or type(e).__name__)) from None
         try:
             self._job = _bind_to_job(self.process.pid)
             limit = time.monotonic() + self.startup_wait
@@ -614,6 +639,7 @@ class Server:
         if self._log_file:
             self._log_file.close()
             self._log_file = None
+            _shorten_log()
 
 
 def _log_tail(from_pos=0, lines=15):

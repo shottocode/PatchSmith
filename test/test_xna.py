@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from patchsmith import adapter_xna, dotnet  # noqa: E402
+from patchsmith import adapter_xna, auto as automatic, backend, dotnet, outcome, project  # noqa: E402
 
 OUTCOMES = []
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -118,6 +118,78 @@ def fingerprints(folder):
             p = os.path.join(root, f)
             output[os.path.relpath(p, folder)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
     return output
+
+
+TEXTS = {"pl": {"Start the adventure": "Wyrusz w drogę do łodzi", "Quit game": "Wyjdź ★",
+                "{0} heroes": "{0} bohaterów"},
+         "ru": {"Start the adventure": "Начать игру", "Quit game": "Выйти",
+                "{0} heroes": "{0} героев"}}
+
+
+def letters(base):
+    """The letters that the game's font lacks: replaced, counted at the end if they can't be, or said before."""
+    project.DATA_ROOT = os.path.join(base, "data_folder")
+    automatic.PROFILES_FOLDER = None
+    for d in ("profiles", "memory"):
+        os.makedirs(os.path.join(project.DATA_ROOT, d))
+    asked = []
+
+    class Translator(backend.Backend):
+        name = "mymemory"
+
+        def translate_lines(self, lines, origin, dest_lang, **_):
+            asked.extend(lines)
+            return [TEXTS[dest_lang].get(x, x) for x in lines]
+
+    def translate(game, a):
+        asked.clear()
+        d = {"results": [], "main_engine": "XNA"}
+        path, _ = automatic._prepare_xna(game, automatic.find_profile(game), "en", a, d, silent, "mymemory")
+        if path:
+            automatic.xna_full(path, silent, backend="mymemory", outcome=d)
+        return path, d["outcome"], outcome.window(d["outcome"])["text"]
+    real, automatic._translator = automatic._translator, lambda *_a, **_k: Translator()
+    try:
+        game = os.path.join(base, "polish")
+        os.makedirs(os.path.join(base, "work-polish"))
+        create_game(game, os.path.join(base, "work-polish"))
+        before = fingerprints(game)
+        path, e, text = translate(game, "pl")
+        satellite = dotnet.Assembly(os.path.join(game, "pl", "Game.resources.dll"))
+        written = dotnet.resources_strings(dotnet.read_resources(satellite.read_resource("Game.Texts.pl.resources")))
+        check("letters: ł -> l; the symbol leaves the original (%s)" % written,
+              (written["Menu_Start"], written["Menu_Quit"]) == ("Wyrusz w droge do lodzi", "Quit game"))
+        noted = json.load(open(project.problems_path(automatic._read_profile(path), False), encoding="utf-8"))
+        check("letters: what stays is counted, said and in the list (%s, %s)" % (e, noted),
+              e.code == "PARTIAL" and e.written and e.extra["discarded"] == e.remaining == 1
+              and "One translation was not written" in text and "another translator" not in text
+              and noted["Quit game"]["where"] == "game" and noted["Quit game"]["do_not_use"] == "★")
+        automatic.restore(game, silent)
+        check("letters: restored, folder as before", fingerprints(game) == before)
+
+        profile = open(path, encoding="utf-8").read()
+        _, e, text = translate(game, "ru")
+        check("Russian, a font without its letters: said at once, nothing asked or changed (%s)" % e,
+              e.code == "NOT_SUPPORTED" and "don't have the letters of this language (Russian (ru))" in text
+              and not asked and fingerprints(game) == before and open(path, encoding="utf-8").read() == profile)
+        font = os.path.join(game, "Content", "Fonts", "Pixel.xnb")
+        data = bytearray(open(font, "rb").read())
+        open(os.path.join(game, "Content", "Fonts", "Title.xnb"), "wb").write(data[:5] + b"\x80" + data[6:])
+        _, e, text = translate(game, "ru")
+        check("Russian, a font that can't be read: it is tried, and at the end the reason is said (%s)" % e,
+              len(asked) >= 3 and (e.code, e.written, e.extra["discarded"]) == ("PARTIAL", False, e.remaining)
+              and "I haven't written anything in the game." in text and "characters its fonts don't have" in text
+              and "another translator" not in text)
+        translate(game, "ru")
+        check("... and nothing is asked again: no other translation would do", asked == [])
+        os.remove(os.path.join(game, "Content", "Fonts", "Title.xnb"))
+        russian = [chr(c) for c in [*range(32, 127), *range(0x410, 0x452)]]
+        open(font, "wb").write(font_xnb(russian))
+        _, e, _ = translate(game, "ru")
+        check("Russian, a font with its letters: written, without asking again (%s)" % e,
+              e.written and (e.code, e.remaining) == ("OK", 0) and asked == [])
+    finally:
+        automatic._translator = real
 
 
 def main(base):
@@ -346,6 +418,9 @@ def main(base):
     adapter_xna.state(game, lines.append)
     check("game updated: reported", any("has been updated" in r for r in lines))
     adapter_xna.uninstall(game, silent)
+
+    os.makedirs(os.path.join(base, "letters"))
+    letters(os.path.join(base, "letters"))
 
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))

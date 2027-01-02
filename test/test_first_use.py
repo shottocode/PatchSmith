@@ -8,7 +8,8 @@ Usage: python -I test/test_first_use.py <empty_temp_folder>
 - the window: its texts, the question after "Stop", the message of who closes it during the installation;
 - the progress of the download, the pace of this PC remembered for the next times, the PC kept awake;
 - the components: a lost connection is retried, then the message says how to download the file by hand;
-- the stories made with Twine: recognized and refused, untouched.
+- the stories made with Twine: recognized and refused, untouched;
+- a wrong folder: with several games, without any, inside a game; the last window starts the game that was translated.
 Fake games, translators and downloads: no network, no Ollama, no real game.
 """
 import ctypes
@@ -17,6 +18,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -30,11 +32,12 @@ import test_gettext  # noqa: E402
 import test_godot  # noqa: E402
 import test_paths as paths  # noqa: E402  (window with recorded dialogs, fake translators)
 import test_renpy  # noqa: E402
+import test_rpgmaker  # noqa: E402
 import test_unreal  # noqa: E402
 import test_web_live  # noqa: E402
 import test_xna  # noqa: E402
-from patchsmith import (adapter_unreal, auto as automatic, backend, components, detection, gui,  # noqa: E402
-                        gui_install, interruption, ollama, outcome, progress, project, system)
+from patchsmith import (adapter_unreal, auto as automatic, backend, chosen_folder, components,  # noqa: E402
+                        detection, gui, gui_install, interruption, ollama, outcome, progress, project, system)
 
 OUTCOMES = []
 
@@ -624,6 +627,268 @@ def test_twine(base):
     check("a web game that is not a story goes on as before", detection.twine_page(folder) is None)
 
 
+def put(folder, *files):
+    """A folder with these files, almost empty."""
+    for name in files:
+        path = os.path.join(folder, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"MZ")
+    return folder
+
+
+UNITY = ("%s.exe", "%s_Data/globalgamemanagers", "UnityCrashHandler64.exe")
+UNREAL = ("%s.exe", "%s/Content/Paks/pakchunk0.pak", "%s/Binaries/Win64/%s-Win64-Shipping.exe", "Engine/Extras/x.dll")
+GAMEMAKER = ("%s.exe", "data.win")
+
+
+def files(where, kind, name="Story"):
+    return tuple("%s/%s" % (where, f.replace("%s", name)) for f in kind)
+
+
+# folders of one game, with more programs than one: they go on as before
+ONE_GAME = {
+    "32 and 64-bit versions": files("Win32", UNITY) + files("Win64", UNITY),
+    "versions for more PCs": files("Story-1.2-win_x64", GAMEMAKER) + files("Story-1.2-win_x86", GAMEMAKER),
+    "versions made with Electron": files("Story-win32-ia32", UNITY) + files("Story-win32-x64", UNITY)
+    + files("Story-win32-arm64", UNITY),
+    "the copy for macOS": ("Story/Story.exe", "Story/resources/app.asar", "Story.app/Contents/Resources/app.asar"),
+    "a copy of the game next to it": files("Story", UNITY) + files("Story - Copy", UNITY),
+    "its demo, server, launcher, editor and mod tools": files("Story", UNITY) + tuple(
+        f for other in ("Story Demo", "Dedicated Server", "Launcher", "Level Editor", "Modding Kit", "Tools")
+        for f in files(other, UNITY, other)),
+    "a soundtrack made as a program": files("Story", GAMEMAKER) + ("Soundtrack/Player.exe", "Soundtrack/nw.dll"),
+    "a crack and the redistributables": files("Story", UNITY) + (
+        "Crack/Story.exe", "Crack/Story_Data/Plugins/steam_api64.dll", "Files/Story.exe",
+        "Files/Story_Data/Plugins/steam_api64.dll", "_Redist/vc_redist.x64.exe"),
+    "a launcher at the top, two games below": ("Collection.exe",) + files("One", UNITY) + files("Two", UNITY),
+    "a library of the program at the top": ("steam_api64.dll",) + files("One", UNITY) + files("Two", UNITY),
+    "a game of GOG": ("goggame-1207658924.info",) + files("One", UNITY) + files("Two", UNITY),
+    "Unreal without the small program at the top": files("Story", ("%s/x",)) + (
+        "Engine/Binaries/ThirdParty/x.dll", "Story/Content/Paks/a.pak", "Story/Binaries/Win64/Story.exe"),
+    "Unreal with its small program": tuple(f.replace("%s", "Story") for f in UNREAL),
+    "a BepInEx folder": ("Story.exe", "Story_Data/app.info", "BepInEx/core/x.dll", "BepInEx/Tools/Tool.exe"),
+    "Electron and its helpers": ("Story.exe", "resources/app.asar", "swiftshader/libEGL.dll", "bin/helper.exe"),
+    "an extracted zip": files("Story v1.2/Story", GAMEMAKER) + ("Story v1.2/readme.txt",),
+}
+
+
+def chosen(folder, dest_lang="it", **options):
+    """(profile's folder or None, outcome, log) of "Analyze and translate"."""
+    log = []
+    path, _done, d = automatic.analyze_and_translate(folder, "auto", dest_lang, "fake", log.append, **options)
+    return automatic._read_profile(path)["game_folder"] if path else None, d["outcome"], log
+
+
+def same(a, b):
+    return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def test_more_games(base):
+    base = os.path.join(base, "more")
+    libraries = {"three engines": {"Ruins": unreal_game, "Space": paths.create_unity, "Drill": test_godot.game},
+                 "two Unity": {"Space": paths.create_unity, "Space Two": paths.create_unity},
+                 "two Godot": {"Drill": test_godot.game, "Drill Two": test_godot.game},
+                 "one already in Italian": {"Harbor": test_rpgmaker.mv_game,
+                                            "Drill": lambda f: test_godot.game(f, with_italian=True)},
+                 "each in a folder of its own": {"a/Drill/Drill": test_godot.game, "b/Space": paths.create_unity}}
+    for name, library in libraries.items():
+        folder = os.path.join(base, name)
+        for game, create in library.items():
+            create(os.path.join(folder, *game.split("/")))
+        before = paths.fingerprints(folder)
+        made, e, _log = chosen(folder)
+        check("%s: choose the folder of just one, nothing written (%s)" % (name, e.reason), made is None
+              and e.code == "WRONG_FOLDER" and e.reason.startswith("The folder contains %d games" % len(library))
+              and not e.actions and paths.fingerprints(folder) == before)
+    check("...no question before saying it", automatic.preflight_checks(folder, "fake", "translate", "en", "it") == [])
+    drill = os.path.join(folder, "a", "Drill", "Drill")
+    check("...and the folder of one of them is translated", same(chosen(drill)[0], drill))
+    check("...afterwards the folder above is still refused", chosen(folder)[1].code == "WRONG_FOLDER")
+    automatic.restore(folder, silent)
+    check("...while 'Restore originals' works from there", paths.fingerprints(folder) == before)
+
+    for name, names in ONE_GAME.items():
+        found = chosen_folder.games(put(os.path.join(base, "one", name), *names))
+        check("one game, not refused: %s" % name, len(found) < 2)
+    steam = os.path.join(base, "SteamLibrary")
+    put(steam, "steam.dll", "steamapps/common/One/one.exe", "steamapps/common/Two/two.exe",
+        "steamapps/common/Steamworks Shared/x.txt",
+        *files("steamapps/common/Three/A", UNITY) + files("steamapps/common/Three/B", UNITY))
+    check("a library of Steam, from any of its folders", [len(chosen_folder.games(os.path.join(steam, *p))) for p in (
+        (), ("steamapps",), ("steamapps", "common"), ("steamapps", "common", "Three"))] == [3, 3, 3, 0])
+    real, apart = chosen_folder.stores.installed_games, put(os.path.join(base, "apart"), "A/a.exe", "B/b.exe", "C/x")
+    both = put(os.path.join(base, "of a store"), *files("One", UNITY) + files("Two", UNITY))
+    chosen_folder.stores.installed_games = lambda: [{"folder": f} for f in (
+        os.path.join(apart, "A"), os.path.join(apart, "B", "Content"), both)]
+    try:
+        check("what the stores installed: two games of unknown engines; one game with two programs",
+              len(chosen_folder.games(apart)) == 2 and chosen_folder.games(both) == [])
+    finally:
+        chosen_folder.stores.installed_games = real
+
+
+def test_no_game(base):
+    base = os.path.join(base, "nothing")
+    extract, install = "extract the archive first", "install the game first"
+    for name, names, words in (
+            ("empty", ("Other/",), "choose the one with the game's .exe"),
+            ("a zip", ("Night Train.zip",), extract), ("parts of a rar", ("t/a.part1.rar", "t/a.r00"), extract),
+            ("an installer", ("setup_night_train_1.0.exe", "setup_night_train_1.0-1.bin"), install),
+            ("what is left of a game", ("unins000.exe", "save/1.sav"), install),
+            ("saves", ("Studio/save1.sav", "Player.log"), "choose the one with the game's .exe"),
+            ("documents", ("letter.docx", "notes.json"), "choose the one with the game's .exe")):
+        folder = os.path.join(base, name)
+        os.makedirs(folder)
+        put(folder, *(n for n in names if not n.endswith("/")))
+        if "notes.json" in names:
+            with open(os.path.join(folder, "notes.json"), "w", encoding="utf-8") as f:
+                json.dump([{"title": "Shopping %d" % n, "text": "Remember to buy the milk, day %d." % n}
+                           for n in range(60)], f)
+        before = paths.fingerprints(folder)
+        made, e, _log = chosen(folder)
+        window = outcome.window(e)
+        check("no game, %s: what to do, without a report or an experiment (%s)" % (name, window["text"]),
+              made is None and e.code == "WRONG_FOLDER" and words in window["text"] and "report" not in window["text"]
+              and window["buttons"] == [("OK", None)] and paths.fingerprints(folder) == before)
+    made, e, _log = chosen(folder, any_folder=True)
+    check("...from the command line: as before, the files can be tried", e.code == "NOT_SUPPORTED"
+          and "experimental" in e.actions)
+    check("...and with a program next to them too", chosen(put(folder, "Story.exe"))[1].actions == e.actions)
+    for name, names in (("a page", ("index.html",)), ("a page of another name", ("Story/story.html",)),
+                        ("a launcher", ("Launcher.exe",)), ("a program inside", ("a/b/c/story.exe",)),
+                        ("its engine, without the program", ("Engine/Binaries/ThirdParty/Ogg/ogg.dll",))):
+        e = chosen(put(os.path.join(base, name), *names))[1]
+        check("there may be a game, %s: as before (%s)" % (name, e.code), e.code in ("NOT_SUPPORTED", "OK"))
+
+
+def test_inside(base):
+    """The folders inside a game: the game is translated, and "Restore originals" works from the same folder."""
+    base = os.path.join(base, "inside")
+    unity = paths.PRODUCT + "_Data"
+    for name, create, places in (
+            ("Unity", paths.create_unity, (unity, unity + "/Managed")),
+            ("Unreal", lambda f: unreal_game(f) or put(f, "Proj/Binaries/Win64/Proj.exe"),
+             ("Proj/Content", "Proj/Content/Paks", "Proj/Binaries/Win64")),
+            ("RenPy", lambda f: test_renpy.game(f, "rpy"), ("game",)),
+            ("RPG Maker MV", test_rpgmaker.mv_game, ("www/data",)),
+            ("RPG Maker MZ", test_rpgmaker.mz_game, ("data",))):
+        game = os.path.join(base, name)
+        create(game)
+        before = paths.fingerprints(game)
+        for place in places:
+            folder = os.path.join(game, *place.split("/"))
+            made, e, log = chosen(folder)
+            translated = paths.fingerprints(game)
+            check("%s from %s: the game above is translated, and the log says so" % (name, place), same(made, game)
+                  and e.written and translated != before and any(
+                      x.startswith("  Game folder: ") and same(x[15:], game) for x in log))
+            again, now = chosen(folder)[1], paths.fingerprints(game)
+            changed = [f for f in set(now) | set(translated) if now.get(f) != translated.get(f)]
+            check("...a second time nothing changes", again.code == e.code and all(
+                re.search(r"patchsmith-\w+\.json$", f) for f in changed))  # (they have the date of the last time)
+            if place == places[-1]:  # (without the profile, as with a new copy of PatchSmith)
+                os.remove(automatic.find_profile(folder))
+            d = {}
+            automatic.restore(folder, silent, outcome=d)
+            check("...'Restore originals' from there gives everything back (%s)" % d["outcome"].code,
+                  d["outcome"].code == "OK" and paths.fingerprints(game) == before)
+    nested = put(os.path.join(base, "two"), *(f.replace("%s", n) for n in ("One", "Two") for f in UNITY))
+    check("two games next to each other: it is not known whose folder it is",
+          chosen_folder.above(os.path.join(nested, "One_Data")) is None)
+    put(nested, "Other/Night Train.zip")
+    check("a folder that only is next to a game is not a part of it",
+          chosen_folder.above(os.path.join(nested, "Other")) is None
+          and chosen_folder.above(os.path.join(nested, "missing", "One_Data")) is None)
+
+
+    beside = os.path.join(base, "beside")  # (an archive extracted straight into the folder of the games)
+    unreal_game(beside)
+    put(beside, "Proj.exe", "Meadow/Meadow.exe", "Meadow/Content/Fonts/Title.xnb")
+    before = paths.fingerprints(beside)
+    made, e, _log = chosen(os.path.join(beside, "Meadow", "Content"))
+    check("the folder Content of another game, next to one of Unreal: that one is not touched (%s)" % e.code,
+          made is None and not e.written and paths.fingerprints(beside) == before)
+    check("...while its own is a part of it", same(chosen_folder.above(os.path.join(beside, "Proj", "Content")), beside)
+          and same(chosen_folder.above(os.path.join(beside, "Engine", "Binaries")), beside))
+
+
+def test_new_version(base):
+    """The folder above the game's is chosen again, and a new version of the game took the place of the one that was
+    translated."""
+    for name, create in (("Unity", paths.create_unity), ("RenPy", lambda f: test_renpy.game(f, "rpy"))):
+        folder = os.path.join(base, "version", name)
+        old, new = os.path.join(folder, "Story-1.0"), os.path.join(folder, "Story-1.1")
+        create(old)
+        check("%s: the first version is translated from the folder above" % name, same(chosen(folder)[0], old))
+        profile = automatic.find_profile(folder)
+        shutil.rmtree(old)
+        create(new)
+        before = paths.fingerprints(folder)
+        similar = automatic.same_games(folder, "it", test=True)
+        check("...the new one, in another folder: PatchSmith knows the game", [(x["profile"], x["moved"])
+              for x in similar] == [(profile, True)])
+        made, e, _log = chosen(folder, reuse=profile)
+        check("...and translates it with the same profile (%s, %s)" % (e.code, e.reason), same(made, new) and e.written
+              and automatic.find_profile(folder) == profile and not automatic.same_games(folder, "it", test=True))
+        automatic.restore(folder, silent)
+        check("...'Restore originals' works", paths.fingerprints(folder) == before)
+
+
+def test_which_game(app, root, base):
+    """The last window: it starts the game that was translated, and names it if it is in a folder inside the chosen
+    one."""
+    base = os.path.join(base, "which")
+    started, real = [], gui.launch.start
+    gui.launch.start = started.append
+    answers = {"Translation installed": "start_game", "Translation reapplied": "start_game",
+               "Same game already translated?": "start_over"}
+    paths.ANSWERS.update(answers)
+
+    def translate(folder, press=app._translate):
+        n = len(paths.WINDOWS)
+        del started[:]
+        app.folder.set(folder)
+        press()
+        paths.wait_for(app, root)
+        return paths.windows_from(n)[-1][2]
+    try:
+        games = os.path.join(base, "Games")  # a game that PatchSmith does not know, next to one that it translates
+        test_rpgmaker.mz_game(os.path.join(games, "Old Mill"))
+        put(games, "Old Mill/Game.exe", "Comet/Comet.exe")
+        text = translate(games)
+        mill = os.path.join(games, "Old Mill", "Game.exe")
+        check("a game inside the chosen folder: the window names it and starts it (%s)" % text[:40],
+              text.startswith("Translated game: Old Mill\n\n") and len(started) == 1 and same(started[0], mill))
+        text = translate(games, app._reapply)
+        check("...'Reapply' too", text.startswith("Translated game: Old Mill\n\n") and same(started[0], mill))
+        mixed = os.path.join(base, "Mixed")  # (only one of the two is recognized from its files: not this time)
+        fake_web_game.create(os.path.join(mixed, "Comet"))
+        put(mixed, "Old Mill/Mill.exe", "Old Mill/data.win")
+        text = translate(mixed)
+        made = automatic._read_profile(automatic.find_profile(mixed))["file"]
+        check("the texts are those of the other game: no name, and nothing starts", "Translated game" not in text
+              and not started and made and all(f["path"].startswith("Comet/") for f in made))
+        text = translate(os.path.dirname(mill))
+        check("...from its own folder it starts, and is not named", "Translated game" not in text
+              and same(started[0], mill))
+        outer = os.path.join(base, "Ruins v1")
+        unreal_game(os.path.join(outer, "Ruins"))
+        put(outer, "Ruins/Ruins.exe", "_CommonRedist/vc_redist.x64.exe")
+        text = translate(outer)
+        check("Unreal in a folder inside another, as from a zip: the same", text.startswith("Translated game: Ruins\n")
+              and len(started) == 1 and same(started[0], os.path.join(outer, "Ruins", "Ruins.exe")))
+        space = os.path.join(base, "Space")
+        paths.create_unity(space)
+        text = translate(os.path.join(space, paths.PRODUCT + "_Data"))
+        check("from a folder inside the game: its program starts, and it is not named", "Translated game" not in text
+              and len(started) == 1 and same(started[0], os.path.join(space, paths.PRODUCT + ".exe")))
+    finally:
+        gui.launch.start = real
+        for title in answers:
+            del paths.ANSWERS[title]
+
+
 def main(base):
     global RECOMMENDED
     base = os.path.abspath(base)
@@ -643,10 +908,15 @@ def main(base):
     root, app = paths.open_window()
     try:
         test_window(app, root, base)
+        test_which_game(app, root, base)
     finally:
         root.destroy()
     test_second_round(base)  # (after the window: the other games take its translations)
     test_twine(base)
+    test_more_games(base)
+    test_no_game(base)
+    test_inside(base)
+    test_new_version(base)
     failed = [n for n, ok in OUTCOMES if not ok]
     print("\nRESULT: %d/%d checks passed" % (len(OUTCOMES) - len(failed), len(OUTCOMES)))
     return not failed

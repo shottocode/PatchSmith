@@ -786,16 +786,35 @@ def test_tables(base):
                   then == ("OK", "unity-localization", False, False))
             automatic.restore(game, silent)
             check("%s: restored, folder as before" % name, test_unity.fingerprints(game) == before)
+        found, r, lines = translate(loc, "ru")
+        check("Russian, whose letters the game's font lacks: BepInEx is installed, for a font of Windows (%s)"
+              % (found,), found == ("OK", "unity", True, True) and any("with a font of Windows" in x for x in lines))
+        found, _, _ = translate(loc, "pl")
+        check("then Polish, whose letters can be replaced: only the tables (%s)" % (found,),
+              found == ("OK", "unity-localization", False, False))
+        automatic.restore(loc, silent)
+        before, saved = test_unity.fingerprints(loc), open(automatic.find_profile(loc), encoding="utf-8").read()
+        with open(os.path.join(own, "Game_Data", "il2cpp_data", "Metadata", "global-metadata.dat"), "wb") as f:
+            f.write(b"\xaf\x1b\xb1\xfa" + b"\x1f\x00\x00\x00" + b"\x00" * 64)
         entry = components.CATALOG["bepinex6_il2cpp_x64"]
         entry["metadata"] = (99, 106)
         try:
-            found, r, lines = translate(loc, "he")
+            found, r, lines = translate(own, "he")
+            refused = translate(loc, "ru")[1]
+            with open(os.path.join(own, "Game_Data", "sharedassets0.assets"), "wb") as f:
+                f.write(fake.font_file([("Texts SDF", string.printable, 0)], trees=False))
+            refused_own = translate(own, "ru")[1]
         finally:
             entry.pop("metadata")
         text = outcome.window(r)["text"]
         check("BepInEx cannot start in the game: only the tables, and it is said before and at the end (%s)" % (found,),
               found == ("OK", "unity-localization", False, False) and "backwards" in text
               and any("backwards" in x for x in lines[:-3]))
+        check("... and a language whose letters the game's font lacks is refused before translating (%s)" % refused,
+              refused.code == refused_own.code == "NOT_SUPPORTED" and refused.reason == refused_own.reason
+              and "don't have the letters of this language" in refused.reason
+              and test_unity.fingerprints(loc) == before
+              and open(automatic.find_profile(loc), encoding="utf-8").read() == saved)
     finally:
         automatic.create_backend = real
 

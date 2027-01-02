@@ -241,6 +241,7 @@ def different(project, dest, texts=None, contexts=None):
     for key, members in groups.items():
         examples = members if texts is None else {t: v for t, v in members.items() if t in texts}
         best = _best(project, examples, contexts) if len(members) > 1 and (keys or len(key) <= LABEL) else None
+        alike = None
         for t, v in members.items() if best else ():
             new = like(project, best, members[best], t, dest) if t != best else None
             if not new or new == v or not _place(split(t, project._protected)[1], v, project._protected(t)) or \
@@ -248,9 +249,21 @@ def different(project, dest, texts=None, contexts=None):
                 continue
             if received is None:  # (someone may have fixed it)
                 received = shared_translation.still_there(project.profile, project.memory, project.test)
-            if t not in received:
+            if alike is None:  # if they all have the same words nobody fixed one of them: they follow the user too
+                alike = texts is not None and _alike(project, {t: v for t, v in members.items() if t in received})
+            if t not in received or alike:
                 output[t] = new
     return output
+
+
+def _alike(project, members):
+    """True if the translations of these texts of a series have the same words."""
+    words = set()
+    for t, v in members.items():
+        number = split(t, project._protected)[1]
+        place = _place(number, v, project._protected(t))
+        words.add(_only_words((v[:place[1]], v[place[1] + len(number):])) if place else v)
+    return len(words) == 1
 
 
 def change(project, translations, contexts=None):

@@ -237,7 +237,7 @@ def _ask_cost(info, accepted=False):
 def cmd_auto(a):
     if a.trial:
         result = automatic.try_phrases(a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force,
-                                       translate_anyway=a.translate_anyway)
+                                       translate_anyway=a.translate_anyway, any_folder=True)
         if not isinstance(result, dict):
             _log(result.reason)
             return 2
@@ -247,7 +247,8 @@ def cmd_auto(a):
         return 0
     path, completed, outcome = automatic.analyze_and_translate(
         a.folder, a.src_lang, a.a, a.backend or default(), _log, force=a.force, regenerate=a.regenerate,
-        translate_anyway=a.translate_anyway, consent=a.modify_executables or None, shared=a.shared)
+        translate_anyway=a.translate_anyway, consent=a.modify_executables or None, shared=a.shared,
+        any_folder=True)
     if outcome.get("program_closed") or not path and outcome.get("program"):
         _log("To translate the texts inside the game's program: repeat with --modify-executables (the consent then "
              "stays valid for this game)")

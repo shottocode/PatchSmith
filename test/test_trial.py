@@ -291,7 +291,7 @@ def test_errors(base):
     os.makedirs(nothing)
     result = automatic.try_phrases(nothing, "auto", "it", "local", silent)
     check("a folder that is not a game: the reason", isinstance(result, outcome.Outcome)
-          and result.code == "NOT_SUPPORTED")
+          and result.code == "WRONG_FOLDER")
     window = outcome.window(outcome.Outcome("TRANSLATOR_BLOCKED", "Paused.", actions=["use_local"]), "try")
     check("the window of a paused translator does not speak of saved translations", window["text"] == "Paused.")
 

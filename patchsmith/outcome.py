@@ -384,6 +384,8 @@ def _written_text(e, op, other=True):
         return lines
     if e.code == "TRANSLATOR_BLOCKED":
         lines.append(e.reason)
+    if e.extra.get("inside"):  # (the game is in a folder inside the chosen one)
+        lines.append("Translated game: %s" % e.extra["inside"])
     lines.append(_how_to_see_it(e))
     lines.append(_counts(e))
     if e.live:

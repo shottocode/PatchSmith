@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_local import FakeServer  # noqa: E402
-from patchsmith import (auto as automatic, backend, corrections, glossary, main_character, people,  # noqa: E402
-                        project, shared_file, speakers)
+from patchsmith import (auto as automatic, backend, corrections, glossary, interruption,  # noqa: E402
+                        main_character, people, project, shared_file, speakers)
 from patchsmith.main_character import MAN, WOMAN, addressed, can_be_called, swap, swap_called  # noqa: E402
 from patchsmith.project import Project  # noqa: E402
 from patchsmith.text import protect  # noqa: E402
@@ -709,6 +709,30 @@ def test_series(base):
     check("a numbered series said by different people (wrong: %r)" % wrong, not wrong)
 
 
+def test_stop(base):
+    """Stopped halfway: the first part of the game is ready, also for the characters asked apart."""
+    lines = [("I am in the room with %s." % ("x" * (n + 1)), ("", "Mother", "Tom")[n % 3]) for n in range(900)]
+    SENTENCES.update({t: ("a", "b", "c") for t, _ in lines})
+    path, _ = profile_of(base, "stop")
+    p, t = Project(path, silent), Translator()
+    p.note_speakers(lines, texts=[x for x, _ in lines])
+    real, asked = t.translate_lines, []
+
+    def translate_lines(texts, *args, **kw):
+        if len(asked) >= 400:
+            raise interruption.Interrupted("stop")
+        asked.extend(texts)
+        return real(texts, *args, **kw)
+    t.translate_lines = translate_lines
+    try:
+        p.translate_texts([x for x, _ in lines], t, "en", "it")
+    except interruption.Interrupted:
+        pass
+    ready = [x in p.memory for x, _ in lines]
+    check("Stop: the first part of the game is ready for everyone (%d of %d, the first one missing is the %dth)" % (
+        sum(ready), len(ready), ready.index(False)), 300 <= ready.index(False) and sum(ready) < 600)
+
+
 def main(base):
     base = os.path.abspath(base)
     if os.path.exists(base) and os.listdir(base):
@@ -725,6 +749,7 @@ def main(base):
     test_other_model(base)
     test_people(base)
     test_series(base)
+    test_stop(base)
     passed = sum(e for _, e in OUTCOMES)
     print("\nRESULT: %d/%d checks passed" % (passed, len(OUTCOMES)))
     return 0 if passed == len(OUTCOMES) else 1

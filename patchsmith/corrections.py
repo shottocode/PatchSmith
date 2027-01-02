@@ -27,7 +27,7 @@ import re
 
 from . import adapter_gamemaker, adapter_unity, same_names, series, shared_file, shared_translation, language, legacy
 from .backend import _unchanged, numbers_difference, same_numbers
-from .characters import adapt_without
+from .characters import adapt_without, written_forms
 from .project import PREVIOUS_SUFFIX, Project, memory_path, entry_problems, protected_pattern
 from .text import protect
 
@@ -439,8 +439,7 @@ def _written_as(line, translated, dest):
     if line == translated or not isinstance(line, str) or not isinstance(translated, str):
         return line == translated
     letters, left = ({c for c in s if not c.isascii()} for s in (translated, line))
-    return left < letters and adapt_without(line, left, dest, partly=True) == adapt_without(
-        translated, letters, dest, partly=True)
+    return left < letters and adapt_without(line, left, dest, partly=True) in written_forms(translated, letters, dest)
 
 
 def _now_in(p, texts, shown):

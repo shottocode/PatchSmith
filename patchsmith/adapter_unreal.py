@@ -823,6 +823,25 @@ SUBSTITUTES = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u20
 _NON_LATIN_LANGS = {"ja", "zh", "ko", "ru", "uk", "be", "bg", "mk", "sr", "kk", "ky", "mn", "el", "ar", "he", "fa",
                     "ur", "th", "hi", "bn", "ta", "te", "ka", "hy", "km", "lo", "my"}
 _LATIN_1 = {chr(c) for c in range(0xA0, 0x100)}
+_LATIN_1_LANGS = {"it", "es", "pt", "de", "en", "nl", "sv", "da", "no", "fi", "id"}  # (no other letter of their own)
+
+
+def own_letter(c, dest_lang):
+    """True if the character can be one that the texts of the language are made of, and Latin-1 does not have it. What
+    the other languages of a game use says nothing about these letters (and for those that a font lacks the engine has
+    fonts of its own); it does for the symbols (\u2605, \u2192)."""
+    lang = dest_lang.split("-")[0].lower()
+    if lang in _NON_LATIN_LANGS:
+        return unicodedata.category(c)[0] != "S"
+    return bool(lang) and lang not in _LATIN_1_LANGS and c.isalpha() and (c < "\u0250" or "\u1e00" <= c < "\u1f00")
+
+
+class _WithOwnLetters(set):
+    """The characters of the set, and the letters of the language (see own_letter)."""
+    dest_lang = ""
+
+    def __contains__(self, c):
+        return super().__contains__(c) or own_letter(c, self.dest_lang)
 
 
 def culture_chars(folder, excluded_cultures=()):
@@ -853,9 +872,10 @@ def culture_chars(folder, excluded_cultures=()):
     return chars, sorted(cultures)
 
 
-def allowed_chars(folder, present, native=()):
+def allowed_chars(folder, present, native=(), dest_lang=""):
     """The characters that can be written in the translated .locres files, or None if unknown (no limit): ASCII,
-    those of the original texts ('present') and those of the official translations in Latin-script languages.
+    those of the original texts ('present'), those of the official translations in Latin-script languages and the
+    letters of the language of the translation (see own_letter).
     Unreal's fonts are .ttf/.otf files: if the official translations use accented Latin-1 letters
     (\u00e9, \u00fc, \u00f1...), the font has the whole block (including \u00ec and \u00f2, which French or Spanish do
     not use). Without official translations in Latin-script languages, or if they use no accented letter, there is no
@@ -864,7 +884,8 @@ def allowed_chars(folder, present, native=()):
     if not cultures or not any(c.isalpha() and not c.isascii() for c in other_ones):
         return None
     from .characters import ASCII
-    allowed = set(ASCII) | set(present) | other_ones
+    allowed = _WithOwnLetters(set(ASCII) | set(present) | other_ones)
+    allowed.dest_lang = dest_lang
     if any(c in _LATIN_1 and c.isalpha() for c in other_ones):
         allowed |= _LATIN_1
     return allowed
@@ -910,7 +931,7 @@ def install(folder, a, profile_name, memory, log=print, refused=None, wanted=Non
     read_items = [(pak, name, pak.read_file(name)) for pak, name, _, _ in sources]
     read_items = [(pak, name, original, read_locres(original)) for pak, name, original in read_items]
     present = {c for _, _, _, info in read_items for s, _ in info["strings"] for c in s}
-    allowed = allowed_chars(folder, present, {culture for _, _, _, culture in sources})
+    allowed = allowed_chars(folder, present, {culture for _, _, _, culture in sources}, a)
     by_pak, translated_count, total, adapted, rejected = {}, 0, 0, 0, {}
     for pak, name, original, info in read_items:
         new_lines = []

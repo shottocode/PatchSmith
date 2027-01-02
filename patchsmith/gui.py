@@ -32,9 +32,9 @@ import traceback
 import webbrowser
 from tkinter import filedialog, ttk
 
-from . import (__version__, ai_service, auto as automatic, checks, drop, github, gui_ai, gui_install, gui_queue,
-               gui_shared, gui_trial, icon, interruption, language, launch, outcome as outcomes, report, steam_store,
-               system, updater, xunity_service)
+from . import (__version__, ai_service, auto as automatic, checks, chosen_folder, drop, github, gui_ai, gui_install,
+               gui_queue, gui_shared, gui_trial, icon, interruption, language, launch, outcome as outcomes, report,
+               steam_store, system, updater, xunity_service)
 from . import ui_language as ui, legacy, music, ollama, other_copy, progress, project, sounds, symptoms, theme
 from .backend import verify_translator
 from .outcome import Outcome
@@ -1172,10 +1172,33 @@ class App:
         except OSError:
             return False
 
+    def _way_to_play(self, e):
+        """How to start the game just translated (see launch.way). It can be in a folder inside the chosen one: then
+        the window also says which game it is."""
+        chosen = self._last_folder
+        path = automatic.find_profile(chosen) if chosen else None
+        profile = automatic._read_profile(path) if path else {}
+        game = e.extra.get("game_folder") or profile.get("game_folder")  # (the second one for "Reapply")
+        if chosen and game and automatic._normalize(game) == automatic._normalize(chosen):
+            inside = chosen_folder.games(chosen)  # (some engines are translated from the folder above the game's)
+            files = [os.path.join(chosen, f["path"]) for f in profile.get("file", []) if f.get("path")]
+            # (the texts can also be those of another game, next to the only one that is recognized)
+            game = inside[0] if len(inside) == 1 and (profile.get("engine") == "unreal" or files and all(
+                automatic._inside(f, inside[0]) for f in files)) else None
+        if not chosen or not game:
+            return launch.way(chosen)
+        name = automatic.game_title(game)
+        if automatic._inside(game, chosen) and name in os.path.relpath(game, chosen).split(os.sep):
+            e.extra["inside"] = name
+        way = launch.way(game) or launch.way(chosen)
+        # (from the chosen folder only the program above the game's files: never another game next to it)
+        return way if way and (way.startswith("steam://") or automatic._inside(way, game)
+                               or automatic._inside(game, os.path.dirname(way))) else None
+
     def _show_window(self, e, operation):
         """The end-of-operation dialog for the outcome (text and buttons from outcome.window) and the chosen action."""
         operation = operation or "translate"
-        self._game_start = launch.way(self._last_folder) if outcomes.to_play(e, operation) else None
+        self._game_start = self._way_to_play(e) if outcomes.to_play(e, operation) else None
         data = outcomes.window(e, operation, local_ready=self._local_ready(), current=self._backend(),
                                can_start=bool(self._game_start))
         if e.code == "PARTIAL" and e.written and operation != "restore":  # translated, with a few texts left

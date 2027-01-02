@@ -26,8 +26,8 @@ import struct
 import subprocess
 import tempfile
 
-from . import __version__, dotnet, language, legacy, detection, xnb
-from .characters import ASCII, adapt_chars  # noqa: F401 (also used by the tests)
+from . import __version__, dotnet, font_unity, language, legacy, detection, xnb
+from .characters import ASCII, Filter, adapt_chars, undrawable  # noqa: F401 (also used by the tests)
 from .adapter_webjson import TMP_SUFFIX, write_atomic
 from .system import game_open
 
@@ -138,7 +138,41 @@ def font_chars(folder, log=None):
     - an uppercase-only font (the game converts to uppercase) also counts for lowercase;
     - if an .xnb cannot be read (e.g. compressed) it might be a font: to be safe, ASCII only;
     - None (no limit) only if the game has no .xnb file at all."""
-    common, unreadable, seen = None, 0, 0
+    fonts, unreadable, seen = _fonts(folder)
+    common = None
+    for chars in fonts:
+        letters = [c for c in chars if c.isalpha()]
+        if len(letters) < 20:
+            continue
+        if not any(c.islower() for c in letters):
+            chars |= {c.lower() for c in chars}
+        elif not any(c.isupper() for c in letters):
+            chars |= {c.upper() for c in chars}
+        common = chars if common is None else common & chars
+    if unreadable:
+        common = ASCII if common is None else common & ASCII
+        if log:
+            log("  ! %d .xnb files not readable (compressed?): to be safe, I only use ASCII characters" % unreadable)
+    elif common is None and seen and log:
+        log("  ! No XNB font recognized: for safety, I only use ASCII characters")
+    if common is None and seen:
+        common = ASCII
+    return common
+
+
+def all_font_chars(folder):
+    """The characters that at least one of the game's fonts has, or None if not known (a file that can't be read and
+    might be a font, no font for texts). font_chars, for the texts to write, is stricter."""
+    fonts, unreadable, _ = _fonts(folder)
+    loose = font_unity.loose_fonts(folder)
+    if unreadable or loose is None or not any(sum(c.isalpha() for c in f) >= 20 for f in fonts):
+        return None
+    return loose.union(*fonts)
+
+
+def _fonts(folder):
+    """([characters of each XNB font], how many .xnb files can't be read, how many there are)."""
+    output, unreadable, seen = [], 0, 0
     root = os.path.join(folder, "Content")
     for current_folder, _, files in os.walk(root):
         for name in files:
@@ -154,24 +188,8 @@ def font_chars(folder, log=None):
             except (xnb.XnbError, struct.error, IndexError, UnicodeDecodeError, ValueError, OSError):
                 unreadable += 1
                 continue
-            chars = _findable(font["chars"])
-            letters = [c for c in chars if c.isalpha()]
-            if len(letters) < 20:
-                continue
-            if not any(c.islower() for c in letters):
-                chars |= {c.lower() for c in chars}
-            elif not any(c.isupper() for c in letters):
-                chars |= {c.upper() for c in chars}
-            common = chars if common is None else common & chars
-    if unreadable:
-        common = ASCII if common is None else common & ASCII
-        if log:
-            log("  ! %d .xnb files not readable (compressed?): to be safe, I only use ASCII characters" % unreadable)
-    elif common is None and seen and log:
-        log("  ! No XNB font recognized: for safety, I only use ASCII characters")
-    if common is None and seen:
-        common = ASCII
-    return common
+            output.append(_findable(font["chars"]))
+    return output, unreadable, seen
 
 
 def analyze(folder):
@@ -380,9 +398,10 @@ def cultures_to_create(item_set, origin, dest_lang):
     return cultures
 
 
-def install(folder, origin, dest_lang, profile_name, memory, log=print):
+def install(folder, origin, dest_lang, profile_name, memory, log=print, refused=None):
     """Creates the translated satellites using 'memory' {original: translation}. Returns the number of translated
-    texts."""
+    texts. Those with characters that the fonts can't draw stay in the original and go into 'refused' (if given),
+    {original: characters}, for problemi.json."""
     folder = os.path.abspath(folder)
     _checks(folder)
     manifest = read_manifest(folder) if manifest_present(folder) else None
@@ -425,9 +444,12 @@ def install(folder, origin, dest_lang, profile_name, memory, log=print):
                         t = language.endonym(dest_lang)  # the menu's "English" entry now shows Italian
                     if not t or t == text:
                         continue
-                    ready_text = adapt_chars(t, None if allowed is None else allowed | set(text), dest_lang)
+                    limit = None if allowed is None else Filter(allowed, added=text)
+                    ready_text = adapt_chars(t, limit, dest_lang)
                     if ready_text is None:
                         rejected += 1
+                        if refused is not None and t == memory.get(text):
+                            refused[text] = undrawable(t, limit, dest_lang)
                         continue
                     adapted += ready_text != t
                     new_lines[name] = ready_text

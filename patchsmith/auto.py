@@ -12,20 +12,20 @@ import re
 import shutil
 import struct
 
-from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, gamemaker, language,
+from . import (adapter_gamemaker, adapter_unity, adapter_unreal, adapter_xna, font_unity, gamemaker, language,
                official_language, unity_texts)
 from . import (adapter_csv, adapter_gettext, adapter_godot, adapter_lines, adapter_renpy, adapter_rgss,
                adapter_rpgmaker, adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_web_live,
                adapter_webjson, adapter_webui, archive, configurator, godot3, godot_texts, shared_file, interruption,
                json_languages, names, shared_translation, trial, web_languages)
 from . import gamemaker_code, glossary, language_unreal, legacy, detection, scan, system, unreal_texts, web_names
-from . import gamemaker_native, main_character, rpgmaker_plugins, same_names, speakers, typed_words
+from . import chosen_folder, gamemaker_native, main_character, rpgmaker_plugins, same_names, speakers, typed_words
 from .backend import BackendError, NotInstalled, create_backend
 from .outcome import LIVE, Outcome, set_ as _mark
 from .project import (BACKUP_SUFFIX, Project, carry_fixes, data_folder, read_info, memory_path, restore_file,
                       untranslated)
 from .project import FAST_SUFFIX, IN_PART, PREVIOUS_SUFFIX, find_info, remove_unfinished
-from .characters import lacks_letters, typical_letters
+from .characters import ASCII, lacks_letters, typical_letters, written_forms
 from .text import DETAIL, is_readable_text, slug
 
 PROFILES_FOLDER = None  # None = profiles/ among the user's data (project.data_folder); the tests change it
@@ -181,7 +181,8 @@ def list_profiles():
 
 
 def find_profile(folder):
-    """Game profile of the same game: same folder, or a folder that contains it or is contained in it."""
+    """Game profile of the same game: same folder, or a folder that contains it or is contained in it (if it is still
+    there: another version of the game may have taken its place, see same_games)."""
     exact, neighbors = [], []
     for path, profile in list_profiles():
         registered = profile.get("game_folder", "")
@@ -189,11 +190,31 @@ def find_profile(folder):
             continue
         if _normalize(registered) == _normalize(folder):
             exact.append(path)
-        elif _inside(registered, folder) or _inside(folder, registered):
+        elif _inside(folder, registered) or _inside(registered, folder) and os.path.isdir(registered):
             neighbors.append(path)
     if exact:
         return exact[0]
     return neighbors[0] if len(neighbors) == 1 else None
+
+
+def _translated_here(folder):
+    """True if a translated game is registered with exactly this folder."""
+    path = find_profile(folder)
+    return bool(path) and _normalize(_read_profile(path)["game_folder"]) == _normalize(folder)
+
+
+def _own_folder(folder, log=None):
+    """The folder of the game, if the chosen one is a part of it (see chosen_folder.above); otherwise the chosen one."""
+    game = None if _translated_here(folder) else chosen_folder.above(folder)
+    if game and log:
+        log("  Game folder: %s" % game)
+    return game or folder
+
+
+def _several_games(folder):
+    """How many games there are in the chosen folder if they are more than one (see chosen_folder.games), or 0."""
+    found = 0 if _translated_here(folder) else len(chosen_folder.games(folder))
+    return found if found > 1 else 0
 
 
 def game_title(folder):
@@ -307,7 +328,8 @@ def same_games(folder, dest_lang=None, test=False):
         registered = profile.get("game_folder")
         if not registered or not profile.get("name") or not profile.get("target_language"):
             continue
-        if _inside(registered, folder) or _inside(folder, registered):
+        moved = not os.path.isdir(registered)
+        if _inside(folder, registered) or _inside(registered, folder) and not moved:
             continue
         if dest_lang and not language.same_variety(profile["target_language"], dest_lang):
             continue
@@ -315,7 +337,6 @@ def same_games(folder, dest_lang=None, test=False):
         texts = _count_entries(memory)
         if not texts:
             continue
-        moved = not os.path.isdir(registered)
         theirs = profile.get("identity") if isinstance(profile.get("identity"), dict) else None
         if theirs is None:  # game profile from before this version: from its folder, if still there, or from the name
             theirs = identity(registered, steam=False) if not moved else {"name": profile["name"], "from_profile": True}
@@ -593,14 +614,21 @@ def unreal_full(profile_path, log=print, network=True, backend="google", outcome
     n = adapter_unreal.install(folder, a, profile["name"], project.for_game(), log, refused=refused, wanted=wanted)
     # translations with characters the game's fonts lack: into problemi.json as for the other engines (those written
     # by PatchSmith are redone at the next translation without those characters)
-    project._refused = {t: {"reason": "characters that the game's fonts can't draw: %s" % " ".join(m),
-                              "file": adapter_unreal.pak_name(a), "do_not_use": m} for t, m in refused.items()}
-    project._applied = {t for t in texts if isinstance(project.memory.get(t), str) and t not in refused}
-    project._record_applied()
-    _write_outcome(outcome, project, texts, bool(n), "unreal", reason=unreal_texts.reason(sources) if n else "")
+    _note_refused(project, texts, refused, adapter_unreal.pak_name(a))
+    _write_outcome(outcome, project, texts, bool(n), "unreal", reason=unreal_texts.reason(sources) if n else "",
+                   refused=refused)
     if n:
         _unreal_notes(outcome, profile, sources, log)
-    return bool(n) and not failed
+    return bool(n) and not failed and not refused
+
+
+def _note_refused(project, texts, refused, file):
+    """Into problemi.json, after writing, the translations with characters that the game's fonts can't draw ({text:
+    characters}), as Project.apply does for the other engines."""
+    project._refused = {t: {"reason": "characters that the game's fonts can't draw: %s" % " ".join(m), "file": file,
+                            "do_not_use": m} for t, m in refused.items()}
+    project._applied = {t for t in texts if isinstance(project.memory.get(t), str) and t not in refused}
+    project._record_applied()
 
 
 def _unreal_notes(outcome, profile, sources, log):
@@ -626,6 +654,27 @@ def _unreal_notes(outcome, profile, sources, log):
         e.code = "PARTIAL" if e.code == "OK" else e.code
 
 
+def _without_alphabet(folder, dest_lang, chars, outcome, engine, log):
+    """(None, outcome) to stop at once if none of the game's fonts has the alphabet of the language: no translation
+    could be written. None if one of them has it or it is not known. chars: reads the characters of the fonts; only for
+    a language with an alphabet of its own (in the others the missing letters are replaced: see characters.py)."""
+    if adapter_renpy.draws(ASCII, dest_lang):
+        return None
+    found = chars(folder)
+    if found is not None:  # a font can have only capitals, or only small letters: the game changes the texts itself
+        found = found.union(*map(str.swapcase, found))
+    if adapter_renpy.draws(found, dest_lang):
+        return None
+    return _refuse_alphabet(folder, dest_lang, outcome, engine, log)
+
+
+def _refuse_alphabet(folder, dest_lang, outcome, engine, log):
+    reason = REASON_RENPY_FONTS % language.label(dest_lang)
+    log("  " + reason)
+    return None, _mark(outcome, "NOT_SUPPORTED", reason, engine=engine, actions=(
+        ["restore"] if installed_translation(folder) else []) + ["create_report"])
+
+
 def xna_engine(outcome):
     return outcome.get("main_engine") in ("XNA", "FNA", "MonoGame")
 
@@ -642,6 +691,10 @@ def _prepare_xna(folder, existing, origin, dest_lang, outcome, log, backend="goo
                                 engine="xna", actions=["create_report"])
         log("  No localized .NET resources (.resources with satellites): trying the generic text search.")
         return None
+    stop = None if dest_lang.split("-")[0].lower() in adapter_xna.present_languages(info["resource_sets"]) else \
+        _without_alphabet(folder, dest_lang, adapter_xna.all_font_chars, outcome, "xna", log)
+    if stop:
+        return stop
     if existing:
         profile = _read_profile(existing)
         profile.update({"engine": "xna", "source_language": origin, "target_language": dest_lang,
@@ -683,9 +736,11 @@ def xna_full(profile_path, log=print, network=True, backend="google", outcome=No
     project = Project(profile_path, log, test=(backend == "fake"))
     failed = project.translate_texts(texts, _translator(backend, log), src_lang, a) if network else 0
     interruption.check()
-    n = adapter_xna.install(folder, src_lang, a, profile["name"], project.for_game(), log)
-    _write_outcome(outcome, project, texts, bool(n), "xna")
-    return bool(n) and not failed
+    refused = {}
+    n = adapter_xna.install(folder, src_lang, a, profile["name"], project.for_game(), log, refused)
+    _note_refused(project, texts, refused, adapter_xna.MANIFEST)
+    _write_outcome(outcome, project, texts, bool(n), "xna", refused=refused)
+    return bool(n) and not failed and not refused
 
 
 def godot_engine(outcome):
@@ -1111,7 +1166,7 @@ def renpy_full(profile_path, log=print, network=True, backend="google", outcome=
     project._record_applied()
     if not pairs:
         log("  There are no translations to add to the game yet.")
-        _write_outcome(outcome, project, texts, False, "renpy")
+        _write_outcome(outcome, project, texts, False, "renpy", refused=refused)
         return False
     others = game.languages()
     adapter_renpy.install(game, dict(same, **pairs) if others else pairs, a, log, other, every=not found.language_menu,
@@ -1332,6 +1387,9 @@ def _prepare_gamemaker(folder, existing, origin, dest_lang, outcome, log, backen
             % language.known_label(language.best(languages, dest_lang)))
         return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, languages), engine="gamemaker",
                             actions=["choose_language", "translate_anyway"])
+    stop = _without_alphabet(folder, dest_lang, adapter_gamemaker.all_font_chars, outcome, "gamemaker", log)
+    if stop:
+        return stop
     log("  Original-language text files: %d (other languages in the game: %s)"
         % (len(sources), ", ".join(sorted(languages - {base})) or "none"))
     if base and base != "en" and "en" in languages:
@@ -1556,6 +1614,9 @@ def _prepare_gamemaker_code(folder, existing, origin, dest_lang, outcome, log, b
             % language.known_label(language.best(languages, dest_lang)))
         return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, languages), engine="gamemaker",
                            actions=["choose_language", "translate_anyway"])
+    stop = _without_alphabet(folder, dest_lang, adapter_gamemaker.all_font_chars, outcome, "gamemaker", log)
+    if stop:
+        return stop
     uncertain = texts.uncertain()
     log("  Texts that the game shows: %d (left as they are, because the game may also use them to work: %d)"
         % (len(texts.units), len(uncertain)))
@@ -2234,11 +2295,32 @@ def _writes_in_game(folder, dest_lang, log):
     return True
 
 
+def _drawn_by_xunity(folder, name, path, dest_lang, log):
+    """For a game whose own tables can be translated without mods (path: a file with them; name: of the game profile):
+    None if its fonts have the alphabet of the language or it is not known; otherwise True if XUnity can be added to
+    the game, to draw those letters with a font of Windows, False if no text could be shown."""
+    if adapter_renpy.draws(ASCII, dest_lang):
+        return None
+    try:  # (the same reading, kept in the same file, of Project._tmp_chars)
+        chars = font_unity.allowed_chars(font_unity.bundle_data(folder, path), log, cache=data_folder(
+            "memory", "%s.unity" % name, "font.json"))[0]
+    except Exception:  # noqa: BLE001 - as there: an odd file must not stop the translation
+        return None
+    if adapter_renpy.draws(chars, dest_lang):
+        return None
+    if not (_xunity_fits(folder) and adapter_unity.fallback_font(folder, dest_lang)):
+        return False
+    log("  The game's fonts don't have the letters of this language (%s): BepInEx and XUnity.AutoTranslator are needed "
+        "too, to draw them with a font of Windows" % language.label(dest_lang))
+    return True
+
+
 def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_anyway=False):
     """Game profile for a Unity IL2CPP game with its own text tables in the game's data (see adapter_unity_assets):
     the source language (with "auto", English) is translated there, without mods. Returns:
     - the game profile's path;
     - ("official", languages): the game already has the target language;
+    - ("fonts", []): the game can't show the letters of the target language (see _drawn_by_xunity);
     - a list of game profile entries: the tables are, or could be, only a part of the game's texts (see
       adapter_unity.whole_game_tables), so they are translated together with BepInEx and XUnity;
     - None: no tables, or with very few texts (XUnity does it all)."""
@@ -2260,14 +2342,18 @@ def _prepare_unity_assets(folder, existing, origin, dest_lang, log, translate_an
     whole = whole and not (beside and _xunity_fits(folder))
     entries = [{"path": os.path.relpath(p, folder).replace(os.sep, "/"), "format": "unity-assets",
                 "language": source} for p, _ in found]
-    if not whole or _writes_in_game(folder, dest_lang, log):
+    profile = _read_profile(existing) if existing else {"name": name_for_folder(folder), "backend": "local"}
+    mods = not whole or _writes_in_game(folder, dest_lang, log) or _drawn_by_xunity(
+        folder, profile["name"], entries[0]["path"], dest_lang, log)
+    if mods is False:
+        return "fonts", []
+    if mods:
         log("  The game has some text tables of its own: also translating the %s ones, %d texts, inside %s (automatic "
             "backup)" % (language.label(source), len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
         return entries
     log("  The game has text tables of its own in %d languages (%s): translating the %s one, %d texts, inside %s "
         "(automatic backup), without mods" % (len(languages), ", ".join(sorted(languages)), language.label(source),
                                               len(texts), ", ".join(e["path"].split("/")[-1] for e in entries)))
-    profile = _read_profile(existing) if existing else {"name": name_for_folder(folder), "backend": "local"}
     if adapter_unity.manifest_present(folder) and not trial.running():  # translated while playing by an earlier
         # version: no longer needed
         adapter_unity.uninstall(folder, profile["name"], log)
@@ -2329,12 +2415,21 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
             if not tables:
                 own = _prepare_unity_assets(root, existing or find_profile(root), origin, dest_lang, log,
                                             translate_anyway)
-            elif starts or _writes_in_game(root, dest_lang, log):
+            else:
+                mods = starts or _writes_in_game(root, dest_lang, log) or _drawn_by_xunity(
+                    root, _read_profile(tables)["name"], _read_profile(tables)["file"][0]["path"], dest_lang, log)
+            if tables and mods is False:  # the game profile goes back as it was
+                if before:
+                    scan.save_json(profile_path, before)
+                else:
+                    os.remove(tables)
+                own = "fonts", []
+            elif tables and mods:
                 existing, entries = tables, _read_profile(tables)["file"]
                 if starts:
                     log("  Those tables have only %d texts, not those of the whole game: BepInEx and "
                         "XUnity.AutoTranslator translate the others inside the game" % len(known))
-            else:
+            elif tables:
                 profile = _read_profile(tables)
                 if adapter_unity.manifest_present(root) and not trial.running():  # translated before into a language
                     # that needed it
@@ -2346,6 +2441,8 @@ def _prepare_unity(folder, existing, origin, dest_lang, outcome, log, backend="g
             log("  ! %s" % e)
             return None, _mark(outcome, "GAME_OPEN" if e.code == "GAME_OPEN" else "ERROR", str(e), engine="unity",
                                 actions=["close_game"] if e.code == "GAME_OPEN" else ["create_report"])
+        if own == ("fonts", []):
+            return _refuse_alphabet(root, dest_lang, outcome, "unity-localization", log)
         if isinstance(own, tuple):
             return None, _mark(outcome, "OFFICIAL", _reason_official(dest_lang, own[1]), engine="unity-localization",
                                 actions=["choose_language", "translate_anyway"])
@@ -2451,10 +2548,10 @@ def _merge(old, new, log):
 
 
 def prepare(folder, origin="auto", dest_lang=None, backend="google", log=print, force=False, regenerate=False,
-            translate_anyway=False, consent=False):
+            translate_anyway=False, consent=False, any_folder=False):
     """Detects the engine, finds the texts and creates/updates the game profile. Returns (profile_path, outcome)."""
     path, outcome = _prepare(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway,
-                               consent)
+                               consent, any_folder)
     if path:
         _names_in_profile(path, log)
         _profile_identity(path)
@@ -2508,7 +2605,7 @@ def _profile_identity(path):
         scan.save_json(path, profile)
 
 
-def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway, consent):
+def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway, consent, any_folder):
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
         raise ValueError("The folder doesn't exist: %s" % folder)
@@ -2527,6 +2624,11 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
     is_supported, web = game_supported(outcome)
     rpg_maker = "RPG Maker MV/MZ" if "RPG Maker MV/MZ" in outcome["framework_web"] else None  # (the engine is "Web")
     log("  Engine: %s" % (rpg_maker or outcome.get("main_engine") or "not recognized"))
+    if not (outcome.get("main_engine") or force or any_folder or existing and _read_profile(existing).get("file")):
+        reason = chosen_folder.without_game(folder)
+        if reason:
+            log(reason)
+            return None, _mark(outcome, "WRONG_FOLDER", reason)
     if not translate_anyway:
         # does the game already have the official translation? Then that one is used, not a machine translation
         official = official_language.detect(folder, dest_lang, outcome.get("main_engine"), log,
@@ -2707,6 +2809,11 @@ def _prepare(folder, origin, dest_lang, backend, log, force, regenerate, transla
                             engine=(outcome.get("main_engine") or "").lower() or None,
                             actions=["experimental", "create_report"], extra={"detected_engine": engine})
 
+    fonts = {"gamemaker": adapter_gamemaker, "xna": adapter_xna}.get(new.get("game_engine"))
+    stop = _without_alphabet(folder, dest_lang, fonts.all_font_chars, outcome, new["game_engine"], log) if fonts \
+        else None
+    if stop:
+        return stop
     earlier = [f for f in _read_profile(existing).get("file", []) if f.get("path")] if existing else []
     if existing and not regenerate:
         with open(existing, encoding="utf-8") as f:
@@ -2898,19 +3005,23 @@ def _translator(name, log):
 
 
 def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google", log=print,
-                       force=False, regenerate=False, translate_anyway=False, consent=False, reuse=None, shared=None):
+                       force=False, regenerate=False, translate_anyway=False, consent=False, reuse=None, shared=None,
+                       any_folder=False):
     """Complete procedure. Returns (profile_path, completed, outcome); the outcome for the interface (code, counts,
     reason, actions: see outcome.py) is in outcome["outcome"]. reuse: the game profile of the same game in another
     folder (see same_games) whose translations to reuse: if that folder is no longer there the game profile moves to
     this one, otherwise its translations are copied into the new game profile before translating. shared: a file with a
-    translation of this game made by someone else (see shared_translation), used before translating the rest."""
+    translation of this game made by someone else (see shared_translation), used before translating the rest.
+    any_folder: texts are looked for also in a folder without any program (from the command line)."""
     unity_texts.forget()  # (its files may have changed since the last operation)
     try:
         path, completed, outcome = _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regenerate,
-                                                          translate_anyway, consent, reuse, shared)
+                                                          translate_anyway, consent, reuse, shared, any_folder)
         e = outcome.get("outcome")
         if path and e is not None and e.written:
-            a = _read_profile(path)["target_language"]
+            profile = _read_profile(path)
+            a, folder = profile["target_language"], profile["game_folder"]
+            e.extra["game_folder"] = folder
             if letter_by_letter(folder, a):
                 log("  ! " + LETTER_BY_LETTER % language.label(a))
                 e.extra["writing"] = LETTER_BY_LETTER % language.label(a)
@@ -2920,13 +3031,19 @@ def analyze_and_translate(folder, origin="auto", dest_lang=None, backend="google
 
 
 def _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway, consent,
-                           reuse, shared):
+                           reuse, shared, any_folder):
+    folder = _own_folder(folder, log)
+    games = _several_games(folder)
+    if games:
+        reason = chosen_folder.SEVERAL % games
+        log(reason)
+        return None, False, _mark({}, "WRONG_FOLDER", reason)
     if not installed_translation(folder) and without_originals(folder):
         log(REASON_WITHOUT_ORIGINALS)
         return None, False, _mark({}, "NO_ORIGINALS", REASON_WITHOUT_ORIGINALS)
     moved = bool(reuse) and _move_profile(reuse, folder, log)
     path, outcome = prepare(folder, origin, dest_lang, backend, log, force, regenerate, translate_anyway,
-                              consent)
+                              consent, any_folder)
     interruption.check()  # stopped during the analysis: no questions or writes afterwards
     if not path:
         if "outcome" not in outcome:  # every exit has its own outcome: this is only a fallback
@@ -3045,7 +3162,7 @@ def _analyze_and_translate(folder, origin, dest_lang, backend, log, force, regen
 
 
 def try_phrases(folder, origin="auto", dest_lang=None, backend="google", log=print, force=False,
-                translate_anyway=False):
+                translate_anyway=False, any_folder=False):
     """Translates only a few phrases of the game, to see how the translator does (see trial.py): nothing is written into
     the game, and its profile and its saved translations stay as they were. Returns trial.Finished.result, or the
     Outcome that says why there is nothing to try."""
@@ -3059,7 +3176,7 @@ def try_phrases(folder, origin="auto", dest_lang=None, backend="google", log=pri
     try:
         with trial.run(profiles_folder(), data_folder("memory")):
             outcome = analyze_and_translate(folder, origin, dest_lang, backend, _log, force=force,
-                                            translate_anyway=translate_anyway)[2]
+                                            translate_anyway=translate_anyway, any_folder=any_folder)[2]
         return outcome.get("outcome") or Outcome("NOTHING_TO_DO", "I haven't found any phrases to translate.")
     except trial.Finished as finished:
         if not finished.result["pairs"]:
@@ -3093,8 +3210,8 @@ def _reason_no_text(outcome, folder):
         return ("The text in this GameMaker game is located within the game's data file (data.win), not in separate "
                 "text files: PatchSmith doesn't know how to translate them yet.")
     if engine in ("XNA", "FNA", "MonoGame"):
-        return ("The text in this game is written directly into its code, not in separate language files: PatchSmith "
-                "doesn't yet know how to translate it.")
+        return ("I haven't found this game's texts in the files that PatchSmith can read: they may be in its code, "
+                "which PatchSmith doesn't yet know how to translate.")
     if engine:
         return ("I haven't found any files with text that PatchSmith can read (game engine: %s)." % engine)
     return "I couldn't recognize the game's engine and found no files with texts to translate."
@@ -3111,22 +3228,30 @@ def _reason_discarded(n):
     return ""
 
 
-def _write_outcome(outcome, project, texts, written, engine, live=None, reason="", actions=()):
+def _write_outcome(outcome, project, texts, written, engine, live=None, reason="", actions=(), refused=()):
     """Outcome of the engines that write the translations from the translation memory into the game (Unity, Unreal,
     XNA): OK, PARTIAL or TRANSLATOR_BLOCKED, with the translated texts and those left untranslated. actions: extra
-    ones (e.g. for Unity's new sentences without a translator)."""
+    ones (e.g. for Unity's new sentences without a translator). refused: the texts with a translation that the game
+    would not show well."""
     if outcome is None:
         return
     unique = list(dict.fromkeys(t for t in texts if isinstance(t, str)))
-    remaining = [t for t in unique if not (isinstance(project.memory.get(t), str) and project.memory.get(t))]
+    missing = [t for t in unique if not (isinstance(project.memory.get(t), str) and project.memory.get(t))]
+    refused = [t for t in unique if t in refused and project.memory.get(t)]
+    remaining = missing + refused
     fields = dict(engine=engine, written=written, translated_items=len(unique) - len(remaining),
                  remaining=len(remaining), remaining_examples=remaining[:20], live=live, extra=_extra_attempts(project))
-    if project.translation_outcome == "TRANSLATOR_BLOCKED" and remaining:
+    if refused:  # (for "Fix translations": the "Not written to the game" list, see outcome.py)
+        fields["extra"]["discarded"] = len(refused)
+    if project.translation_outcome == "TRANSLATOR_BLOCKED" and missing:
         _mark(outcome, "TRANSLATOR_BLOCKED", project.translation_reason, actions=["use_local"] + list(actions),
                **fields)
     elif remaining or not written:
-        _mark(outcome, "PARTIAL", reason or ("" if written else "I haven't written anything in the game."),
-               actions=["use_local"] + list(actions), **fields)
+        reasons = [reason or ("" if written else "I haven't written anything in the game."),
+                   _reason_discarded(len(refused))]
+        # texts never translated (not just refused): another translator may help
+        _mark(outcome, "PARTIAL", "\n".join(filter(None, reasons)),
+               actions=(["use_local"] if missing or not refused else []) + list(actions), **fields)
     else:
         _mark(outcome, "OK", reason, actions=list(actions), **fields)
 
@@ -3296,6 +3421,7 @@ def restore(folder, log=print, outcome=None):
     """Puts back the originals of all the modified files, even without a game profile; the game's language last.
     With the game open it touches nothing (files in use cannot be put back and the game would rewrite its
     settings). Returns True if everything is fine; the outcome (see outcome.py) goes into outcome["outcome"]."""
+    folder = _own_folder(folder, log)
     path = find_profile(folder)
     root = registered = folder
     if path:
@@ -3414,6 +3540,7 @@ def restore(folder, log=print, outcome=None):
 def reapply(folder, log=print, test=False, outcome=None):
     """Rewrites the saved translations into the game, without network. True if everything is translated; the outcome
     (see outcome.py) goes into outcome["outcome"] (and GameMaker's added language into outcome["added_language"])."""
+    folder = _own_folder(folder)
     path = find_profile(folder)
     if not path:
         log("No existing translation for this folder.")
@@ -3773,11 +3900,10 @@ def unity_full(profile_path, log=print, network=True, anticheat=False, backend="
         project.apply()
     written_texts = 0
     if pending:
-        from .characters import adapt_without
         after = adapter_unity.xunity_cache_entries(folder, a)
         # (a fix with a letter the fonts lack is written adapted: it counts as written that way too)
         written_texts = sum(1 for t, d in pending.items()
-                      if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a, partly=True)))
+                      if after.get(t) in written_forms(d["value"], excluded, a))
         log("  Fixes made in 'Fix translations': %d written to the XUnity cache%s" % (
             written_texts, ", %d left as they were (the line was changed after the fix)"
             % (len(pending) - written_texts) if written_texts < len(pending) else ""))
@@ -3807,11 +3933,10 @@ def _changed_lines(folder, a, before, translations, excluded):
     """{original: translation in the cache} of the XUnity cache lines that still have the translation PatchSmith had
     saved before ('before'), for the texts that have a new one now: a line changed by hand is not one of them.
     excluded: the letters the game's fonts lack, adapted in the cache."""
-    from .characters import adapt_without
     changed = {t: v for t, v in before.items() if isinstance(v, str) and v and translations.get(t) not in (None, v)}
     entries = adapter_unity.xunity_cache_entries(folder, a) if changed else {}
     return {t: entries[t] for t, v in changed.items()
-            if t in entries and entries[t] in (v, adapt_without(v, excluded, a, partly=True))}
+            if t in entries and entries[t] in written_forms(v, excluded, a)}
 
 
 def write_unity_fixes(profile, log=print):
@@ -3820,7 +3945,6 @@ def write_unity_fixes(profile, log=print):
     unity_full: a line changed after the fix (by hand in the file) stays as it is, the letters the game's fonts
     lack are adapted. Used by the after-play check. Returns (written, how many were waiting)."""
     from . import corrections
-    from .characters import adapt_without
     pending = corrections.to_write(profile)
     if not pending:
         return 0, 0
@@ -3836,7 +3960,7 @@ def write_unity_fixes(profile, log=print):
     adapter_unity.write_xunity_cache(folder, a, translations, log, substitute=substitute, excluded=excluded)
     after = adapter_unity.xunity_cache_entries(folder, a)
     written_texts = sum(1 for t, d in pending.items()
-                  if after.get(t) in (d["value"], adapt_without(d["value"], excluded, a, partly=True)))
+                  if after.get(t) in written_forms(d["value"], excluded, a))
     corrections.written_texts(profile, list(pending))
     return written_texts, len(pending)
 
@@ -3872,19 +3996,13 @@ def our_values(profile, memory, machine):
     recognize the XUnity cache lines written by PatchSmith (the others, changed by hand or written by others, are not
     touched): the translation memory, the machine translations, the live translator's answers (journal), also with
     the characters the game's fonts lack already adapted (profile["missing_chars"]). Read-only."""
-    from .characters import adapt_without
     from .xunity_service import read_journal
     excluded = set(profile.get("missing_chars") or "")
     a = profile.get("target_language") or "it"
     our_translations, provisional = {}, {}
 
     def add(t, v):
-        values = our_translations.setdefault(t, set())
-        values.add(v)
-        if excluded:
-            adapted_text = adapt_without(v, excluded, a, partly=True)
-            if adapted_text:
-                values.add(adapted_text)
+        our_translations.setdefault(t, set()).update(written_forms(v, excluded, a))
     for store in (memory, machine):
         for t, v in (store or {}).items():
             if isinstance(v, str):
@@ -4096,9 +4214,11 @@ def preflight_checks(folder, backend=None, operation="translate", src_lang=None,
       another folder (copied, moved, reinstalled); data: what same_games says.
     The local translator still to be installed is not one of them: the game is read first (see _translator).
     Reads only, except for a test file written and removed right away in the game folder. With the test translator
-    ('fake') no translator checks."""
-    folder = os.path.abspath(folder)
+    ('fake') no translator checks. None at all in a folder with several games: the operation itself refuses it."""
+    folder = _own_folder(os.path.abspath(folder))
     output = []
+    if operation in ("translate", "try") and _several_games(folder):
+        return output
     try:
         path = find_profile(folder)
         registered = _read_profile(path).get("game_folder") if path else None

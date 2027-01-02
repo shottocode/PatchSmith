@@ -25,7 +25,7 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from patchsmith import (adapter_webjson, auto as automatic, backend, corrections, glossary, gui,  # noqa: E402
-                        interruption, project, same_names, series)
+                        interruption, project, same_names, series, shared_translation)
 from patchsmith.project import Project  # noqa: E402
 
 OUTCOMES = []
@@ -314,6 +314,23 @@ def numbered(base):
     corrections.save(path_, {door: "Con la luna piena torna alla torre, prima porta"}, log=log.append)
     check("a fix without the number: the others stay as they are (%s)" % log, len(log) == 1 and
           {**Project(path_, silent).memory, door: LONG[door]} == LONG)
+    # some of them came from the translation of someone else, who may have fixed them
+    real, received = shared_translation.still_there, {"Preset 1", "Preset 4"}
+    shared_translation.still_there = lambda profile, memory, test=False: {x: {} for x in received}
+    try:
+        corrections.save(path, {"Preset 2": "Profilo 2"}, log=silent)
+        memory = Project(path, silent).memory
+        check("they follow a fix when they all had the same words (%s)" % [memory[x] for x in presets[:4]],
+              [memory[x] for x in presets[:4]] == ["Profilo 1", "Profilo 2", "Assetto 3", "Profilo 4"])
+        p = Project(path, silent)
+        p.memory["Preset 4"] = "Schema 4"
+        p._save_memory()
+        corrections.save(path, {"Preset 2": "Assetto 2"}, log=silent)
+        memory = Project(path, silent).memory
+        check("and stay as they are when one of them has others (%s)" % [memory[x] for x in presets[:4]],
+              [memory[x] for x in presets[:4]] == ["Profilo 1", "Assetto 2", "Assetto 3", "Schema 4"])
+    finally:
+        shared_translation.still_there = real
     Project(path, silent).put_back({"Preset 1": {"value": "Preset 1", "machine": True, "model": None}})
     memory, _ = analyze(path, {})
     check("what the user put back stays, alone", [memory[x] for x in presets[:3]] ==

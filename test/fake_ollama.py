@@ -92,6 +92,7 @@ if __name__ == "__main__":
             print(f.read(), flush=True)
     if os.environ.get("PATCHSMITH_FAKE_ENVIRONMENT"):
         with open(os.environ["PATCHSMITH_FAKE_ENVIRONMENT"], "w", encoding="utf-8") as f:
-            json.dump({k: v for k, v in os.environ.items() if k.upper().startswith(("OLLAMA", "TEMP", "TMP"))}, f)
+            json.dump({k: v for k, v in os.environ.items()
+                       if k.upper().startswith(("OLLAMA", "LLAMA", "TEMP", "TMP"))}, f)
     host, port = os.environ["OLLAMA_HOST"].rsplit(":", 1)
     ThreadingHTTPServer((host, int(port)), Handler).serve_forever()

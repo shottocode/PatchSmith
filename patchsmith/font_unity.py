@@ -90,6 +90,27 @@ def ttf_chars(data, start=0):
         return None
 
 
+def loose_fonts(folder):
+    """The characters of the fonts that are files of the game's folder (the game can load them by itself, whatever its
+    engine), None if there is one that can't be read."""
+    output = set()
+    for current, _, files in os.walk(folder):
+        for name in files:
+            extension = os.path.splitext(name)[1].lower()
+            if extension in (".fnt", ".bdf", ".woff", ".woff2"):
+                return None
+            if extension in (".ttf", ".otf", ".ttc"):
+                try:
+                    with open(os.path.join(current, name), "rb") as f:
+                        chars = ttf_chars(f.read())
+                except OSError:
+                    chars = None
+                if chars is None:
+                    return None
+                output |= chars
+    return output
+
+
 def ttf_advances(data):
     """{character: width, as a fraction of the font size} of a TrueType/OpenType font (tables cmap, head, hhea and
     hmtx), or None: to measure a text as the game will draw it."""

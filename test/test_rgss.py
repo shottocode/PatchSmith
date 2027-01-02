@@ -483,7 +483,7 @@ def test_refused(base):
     refused("No data", "(Data)")
     for name in ("Chapter 1", "Chapter 2"):
         fake.game(os.path.join(base, "Two", name), "VX Ace", game)
-    refused("Two", "2 RPG Maker games", code="WRONG_FOLDER")
+    refused("Two", "2 games", code="WRONG_FOLDER")
     write(os.path.join(base, "Old"), {"RPG_RT.exe": b"MZ", "RPG_RT.ldb": b"\x0bLcfDataBase", "RPG_RT.ini": "[RPG_RT]\n",
                                       "Map0001.lmu": b"\x0aLcfMapUnit"})
     refused("Old", "2000 or 2003", "XP, VX, VX Ace, MV and MZ")

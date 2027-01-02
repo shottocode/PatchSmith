@@ -807,7 +807,7 @@ def test_refused(base):
     def two(folder):
         mz_game(os.path.join(folder, "Chapter 1"))
         mz_game(os.path.join(folder, "Chapter 2"))
-    refused("Two games", two, "2 RPG Maker games", code="WRONG_FOLDER")
+    refused("Two games", two, "2 games", code="WRONG_FOLDER")
 
     def with_languages(folder, **languages):
         mz_game(folder)

@@ -399,6 +399,12 @@ def main(base):
 
     # --- 7. simulated Ollama: startup, environment, closing, server that does not start
     os.environ["OLLAMA_ORIGINS"] = r"C:\do\not\use"  # the user's configuration: it must not reach the server
+    os.environ["LLAMA_ARG_CACHE_RAM"] = "8192"
+    os.makedirs(ollama.folder(), exist_ok=True)
+    log_file = os.path.join(ollama.folder(), "server.log")
+    for path in (log_file, log_file + ".1"):  # as the versions up to 0.19.0 left them
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("an old line\n" * 600000 + "the last line\n")
     environment = os.path.join(base, "environment.json")
     os.environ["PATCHSMITH_FAKE_ENVIRONMENT"] = environment
     command = [sys.executable, "-I", os.path.join(HERE, "fake_ollama.py")]
@@ -410,7 +416,13 @@ def main(base):
                                         ("7b", "Quit", {"key": "menuQuit"}))]
     env = json.load(open(environment, encoding="utf-8"))
     pid = server.process.pid
+    size = os.path.getsize(log_file)
     server.close()
+    with open(log_file, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    check("the log on disk does not grow without end: of a large one the last part stays (%d bytes)" % size,
+              size < 2 ** 21 and {"an old line", "the last line"} <= set(lines) and lines[0] == "an old line"
+              and sorted(n for n in os.listdir(ollama.folder()) if n.startswith("server.log")) == ["server.log"])
     import subprocess
     alive = str(pid).encode() in subprocess.run(["tasklist", "/FI", "PID eq %d" % pid], capture_output=True).stdout
     check("simulated Ollama: startup, translation, closing of the process",
@@ -420,7 +432,18 @@ def main(base):
               env.get("OLLAMA_MODELS") == ollama.models_folder() and env.get("OLLAMA_NO_CLOUD") == "1"
               and env.get("OLLAMA_HOST", "").startswith("127.0.0.1:114") and "OLLAMA_ORIGINS" not in env
               and r"C:\do\not\use" not in env.values())
-    del os.environ["OLLAMA_ORIGINS"]
+    check("the server does not keep the requests already answered in memory", env.get("LLAMA_ARG_CACHE_RAM") == "0")
+    del os.environ["OLLAMA_ORIGINS"], os.environ["LLAMA_ARG_CACHE_RAM"]
+    blocked = os.path.join(base, "ollama.exe")
+    with open(blocked, "w") as f:
+        f.write("not a program")
+    try:
+        ollama.Server(silent, command=[blocked]).launch()
+        message = ""
+    except ollama.LocalError as e:
+        message = str(e)
+    check("Windows or the antivirus does not let it start: the error says so (%s)" % message,
+              "antivirus" in message and "ollama.exe: " in message and "connection" not in message)
     os.environ["PATCHSMITH_FAKE_DIE"] = "1"
     try:
         ollama.Server(silent, command=command, startup_wait=20).launch()

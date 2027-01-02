@@ -14,7 +14,8 @@ Fake games, fonts and logs (test/fake_unity.py, test/data/signals): no real game
   hand), notes the characters in the game profile, and from then on the cache and the live translator avoid them; in
   read-only mode it writes nothing;
 - Unity Localization with the Player.log (IL2CPP game): characters noted and table rewritten with "Reapply";
-- Unreal: characters of the game's other Latin languages (full Latin-1 if they use them), no limit without clues;
+- Unreal: characters of the game's other Latin languages (full Latin-1 if they use them) and the letters of the
+  language of the translation, no limit without clues; the translations left out are in the outcome;
 - labels too long: shorter requests to the local translator (context 'width', also in the real prompt), the
   shortest valid one kept, the others in problemi.json with the original text and in the "Too long" list of
   "Fix translations"; only once; not the fixes made by hand; with the other translators only noted; the space of the
@@ -447,10 +448,74 @@ def test_unreal(base):
     check("Unreal: Italian letters written; a character no language of the game uses and that cannot be "
               "adapted (★) leaves the original and goes back to the caller (problemi.json)",
               "Inizia la partita è ò" in texts and "Next -> page" in texts and "★" in refused.get("Next -> page", ""))
+    # the letters of the language of the translation are not missing because French does not use them
+    memories = {"pl": "Różne łódki", "tr": "Işık", "vi": "Đường ấy", "ru": "Начать игру",
+                "ja": "ゲーム開始、どうぞ！", "fr": "Un œuf"}
+    for a, t in memories.items():
+        g3, paks3 = game("letters-" + a, [("fr" if a != "fr" else "de", "Démarrer")])
+        refused = {}
+        adapter_unreal.install(g3, a, "test-ue", {"Start Game": t, "Quit": t + " ★"}, silent, refused=refused)
+        was_read = adapter_unreal.Pak(os.path.join(paks3, adapter_unreal.pak_name(a)))
+        texts = [s for s, _ in adapter_unreal.read_locres(was_read.read_file(
+            "Proj/Content/Localization/Game/en/Game.locres"))["strings"]]
+        check("Unreal, %s: its letters are written as they are, a symbol still is not (%s)" % (a, texts),
+              texts[0] == t and "Quit" in texts and refused == {"Quit": "★"})
     g2, _ = game("unreal-en", [("de", "Spiel starten")])
     check("Unreal: English only, or other languages without accented letters: no clue, no limit",
               adapter_unreal.allowed_chars(g2, set("Start Game"), {"en"}) is None
               and adapter_unreal._adapt("Novità ★", set(), None, "it") == "Novità ★")
+
+
+def test_unreal_outcome(base):
+    """The translations left out for their letters: counted at the end, and written by themselves once they can be."""
+    from test_unreal import game_in
+    english = ["Open the map", "The bridge collapsed.", "Bring me the key."]
+    polish = ["Otwórz mapę", "Most się zawalił.", "Przynieś mi klucz ★"]
+    game = os.path.join(base, "game")
+    french = ["Ouvrir la carte", "Le pont s'est écroulé.", "La clé."]
+    paks = game_in(game, "en", {"en": english, "fr": french}, program="++UE4+Release-4.27".encode("utf-16-le"))
+    asked = []
+
+    class Translator(backend.Backend):
+        name = "mymemory"
+        free = True
+
+        def translate_lines(self, lines, origin, dest_lang, **_):
+            asked.extend(lines)
+            return [dict(zip(english, polish)).get(x, x) for x in lines]
+
+    def translate():
+        asked.clear()
+        d = {"results": [], "main_engine": "Unreal"}
+        path, _ = automatic._prepare_unreal(game, automatic.find_profile(game), "auto", "pl", d, silent, "mymemory")
+        done = automatic.unreal_full(path, silent, backend="mymemory", outcome=d)
+        pak = adapter_unreal.Pak(os.path.join(paks, adapter_unreal.pak_name("pl")))
+        name = next(n for n in pak.entries if n.endswith("/en/Game.locres"))
+        return path, done, d["outcome"], [s for s, _ in adapter_unreal.read_locres(pak.read_file(name))["strings"]]
+    real, automatic._translator = automatic._translator, lambda *_a, **_k: Translator()
+    try:
+        path, done, e, texts = translate()
+        window = outcome.window(e)
+        check("Unreal: a translation left out is counted and said, with the list of the other engines (%s)" % e,
+              not done and (e.code, e.written, e.translated_items, e.remaining) == ("PARTIAL", True, 2, 1)
+              and "One translation was not written" in window["text"]
+              and ("Fix translations", "fix") in window["buttons"] and "another translator" not in window["text"]
+              and outcome.fixes_filter(e) == "game"
+              and texts == polish[:2] + english[2:])
+        # as 0.19.0 left it: two translations refused for their letters
+        problems = project.problems_path(automatic._read_profile(path), False)
+        noted = read_json(problems)
+        noted.update({english[1]: dict(noted[english[2]], value=polish[1], do_not_use="ł",
+                                       reason="characters that the game's fonts can't draw: ł")})
+        scan.save_json(problems, noted)
+        path, _, _, texts = translate()
+        check("Unreal: the letters refused by an earlier version are written without asking again (%s)" % asked,
+              asked == [english[2]] and texts == polish[:2] + english[2:] and english[1] not in read_json(problems))
+        Translator.free = False
+        translate()
+        check("Unreal: a translator that costs money is not asked again", asked == [])
+    finally:
+        automatic._translator = real
 
 
 # --- labels too long ---------------------------------------------------------------------------------------------
@@ -685,6 +750,7 @@ def main(base):
     _fake_components(os.path.join(base, "components"))
     for name, test in (("font", test_font), ("loc", test_unity_localization), ("log", test_log),
                         ("log-loc", test_localization_log), ("unreal", test_unreal),
+                        ("unreal-outcome", test_unreal_outcome),
                         ("length", test_length), ("length-local", test_local_length)):
         folder = os.path.join(base, name)
         os.makedirs(folder)

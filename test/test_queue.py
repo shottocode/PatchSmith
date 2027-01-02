@@ -72,7 +72,7 @@ def test_work(base):
         system.game_open, automatic.analyze_and_translate = real_open, real_work
     codes = [e.code for _, e in results]
     check("one game after the other: the problems of one don't stop the others (%s)" % codes,
-          codes[1:] == ["NOT_SUPPORTED", "GAME_OPEN", "ERROR", "OK"] and results[0][1].written
+          codes[1:] == ["WRONG_FOLDER", "GAME_OPEN", "ERROR", "OK"] and results[0][1].written
           and is_translated(games[0]) and is_translated(games[4]))
     check("those that were not translated stay as they were", all(
         fingerprints(g["folder"]) == before[g["name"]] for g in games[1:4]))

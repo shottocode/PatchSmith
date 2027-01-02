@@ -24,13 +24,14 @@ import stat
 import struct
 import unicodedata
 
-from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_rpgmaker,
+from . import (__version__, adapter_csv, adapter_gamemaker, adapter_ink, adapter_lines, adapter_renpy, adapter_rpgmaker,
                adapter_tyrano, adapter_unity_assets, adapter_unity_loc, adapter_webjson, archive)
 from . import (adapter_webui, adapter_xna, shared_file, font_unity, gamemaker_code, gamemaker_native, gettext_files,
                glossary, interruption, language, legacy, main_character, names as game_names, people, progress,
                plurals, rpgmaker_terms, same_names, series, single_words, speakers, trial, typed_words, vulgar,
                web_texts)
-from .characters import ASCII, Filter, adapt_chars, adapt_without, lacks_letters, typical_letters, undrawable
+from .characters import (ASCII, Filter, adapt_chars, adapt_without, lacks_letters, newly_replaced, typical_letters,
+                         undrawable, without_substitutes)
 from .ai_service import Declined
 from .backend import TURN_HY, BackendError, NotInstalled, _weight, _unchanged, translation_problems, clean
 from .system import game_open
@@ -181,11 +182,12 @@ def capitalize_like(original, translated, dest, kept=()):
 
 
 def _text_fingerprint(text):
-    """The text reduced to lowercase letters and digits without accents (to recognize an adapted translation). The
-    letters of every alphabet stay: without them all the texts in Russian or in Japanese would be the same one."""
+    """The text reduced to lowercase letters and digits without accents (to recognize an adapted translation, also
+    with oe or ss in place of other letters). The letters of every alphabet stay: without them all the texts in Russian
+    or in Japanese would be the same one."""
     if not text.isascii():
         text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return re.sub(r"[\W_]+", "", text).casefold()
+    return without_substitutes(re.sub(r"[\W_]+", "", text).casefold())
 
 
 _WORD = re.compile(r"[^\W\d_]{3,}")
@@ -1335,7 +1337,8 @@ class Project:
           breaks, a game name translated, an official translation of another language copied). Previous versions, and
           Google, did not have these checks;
         - that could not be written to the game (problemi.json, where 'game': form different from the original,
-          characters the game's fonts lack): they are redone with the right instruction (see _with_fixes).
+          characters the game's fonts lack): they are redone with the right instruction (see _with_fixes), unless it
+          would be of no use (see _letters_settled).
         In addition a text that is only a game name ('Cup Dog Games') and is translated in the translation memory, even
         without a trace of the machine translation (memories of previous versions). After MAX_ATTEMPTS passes a
         translation is left as it is.
@@ -1349,7 +1352,8 @@ class Project:
         pattern = protected_pattern(self._protected())
         names_pattern = protected_pattern(self._names)
         instructions = getattr(getattr(self, "_current_backend", None), "uses_context", False)
-        charges = not getattr(getattr(self, "_current_backend", None), "free", True)
+        charges = self._charges()
+        useless = self._lacks_alphabet(dest)  # (once: it reads all the problems)
         redo = {}
         for t in texts:
             v = self.memory.get(t)
@@ -1369,7 +1373,8 @@ class Project:
             if machine.get(t) != v:
                 continue
             problem = self._problems.get(t) or {}
-            if problem.get("where") == "game" and problem.get("value") == v:
+            if problem.get("where") == "game" and problem.get("value") == v and not self._letters_settled(
+                    v, problem, charges or useless):
                 redo[t] = problem.get("reason") or "not suitable for the game"
                 continue
             references = ((contexts or {}).get(t) or {}).get("references") or {}
@@ -1388,6 +1393,30 @@ class Project:
                      % len(self._for_character))
             redo.update(dict.fromkeys(self._for_character, "made for another main character"))
         return redo
+
+    def _charges(self):
+        """True if the translator in use costs the user money."""
+        return not getattr(getattr(self, "_current_backend", None), "free", True)
+
+    def _letters_settled(self, v, problem, useless):
+        """True if a translation that the game could not show for its letters is not to be asked again: now it can be
+        written (an earlier version had nothing to put in their place), or asking is useless (it would cost money, or
+        no other translation would do: see _lacks_alphabet)."""
+        if not (problem.get("reason") or "").startswith("characters that the game's fonts can't draw: %s" % ""):
+            return False
+        refused = [c for c in v if c in (problem.get("do_not_use") or "")]
+        return useless or bool(refused) and all(map(newly_replaced, refused))
+
+    def _lacks_alphabet(self, dest):
+        """True if the game's fonts do not have the alphabet of the language, judging by the translations that the game
+        could not show (Russian in a game with Latin letters): asking for them without those letters makes no sense."""
+        if adapter_renpy.draws(ASCII, dest):
+            return False
+        refused = [(self.memory.get(t), p["do_not_use"]) for t, p in self._problems.items()
+                   if p.get("where") == "game" and p.get("do_not_use")]
+        letters = {c for v, _ in refused if isinstance(v, str) for c in v if c.isalpha()}
+        lacking = {c for _, noted in refused for c in noted}  # (not a few rare letters, in a font that has the others)
+        return 2 * len(letters & lacking) > len(letters) and not adapter_renpy.draws(Filter(None, lacking), dest)
 
     def _with_fixes(self, texts, contexts):
         """The contexts for the local translator with the instructions for the texts whose translation could not be
@@ -1533,9 +1562,11 @@ class Project:
         done = self.apply()
         # machine translations the game cannot show (different form, characters the fonts lack): another round
         # right away with the right instruction, only once
-        redo = [t for t in self._refused if self.is_machine(t)
-                  and (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS]
-        if redo and self.recovery and self.translation_outcome is None and not isinstance(backend, NotInstalled):
+        redo = [t for t, info in self._refused.items() if self.is_machine(t)
+                  and (self._problems.get(t) or {}).get("attempts", 0) < MAX_ATTEMPTS
+                  and not self._letters_settled(self.memory[t], info, self._charges())]
+        if redo and self.recovery and self.translation_outcome is None and not isinstance(backend, NotInstalled) and \
+                not self._lacks_alphabet(dest):
             self.log("  %d translations can't be written to the game: redoing them right away with the right "
                      "instruction"
                      % len(redo))
@@ -2353,6 +2384,9 @@ class Project:
         groups = [g for texts in self._by_person(missing, orig) for g in _groups(
             texts, min(TEXTS_PER_GROUP, getattr(backend, "max_texts", TEXTS_PER_GROUP)),
             getattr(backend, "max_chars", None))]
+        # in the order of the game, not one person after the other: after "Stop" its first part is ready for everyone
+        place = {t: i for i, t in enumerate(missing)}
+        groups.sort(key=lambda g: place[g[0]])
         missing = [t for g in groups for t in g]
         if hasattr(backend, "estimate"):
             from .limiter import NAMES, describe_duration
@@ -2802,7 +2836,7 @@ class Project:
         for t, info in self._refused.items():
             before = self._problems.get(t) or {}
             is_machine = self.is_machine(t)
-            machine += is_machine
+            machine += is_machine and not self._letters_settled(self.memory[t], info, self._charges())
             self._mark_problem(t, reason=info["reason"], where="game", file=info.get("file"),
                                  value=self.memory.get(t), is_machine=is_machine,
                                  do_not_use="".join(dict.fromkeys((before.get("do_not_use") or "")
@@ -2810,7 +2844,7 @@ class Project:
                                  or None, width=info.get("width"),
                                  attempts=max(before.get("attempts", 0), 1))  # redone: new seeds
             has_changed = True
-        if machine:
+        if machine and not self._lacks_alphabet(self.profile["target_language"]):
             self.log("  %d automatic translations can't be written to the game: I'll redo them with the right "
                      "instruction at the next translation" % machine)
         if has_changed:

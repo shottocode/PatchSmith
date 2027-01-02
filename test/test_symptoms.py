@@ -21,8 +21,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_web_game  # noqa: E402
 import test_checks as helpers  # noqa: E402
-from patchsmith import (adapter_unity, auto as automatic, checks, ollama, outcome, project,  # noqa: E402
-                        scan, symptoms)
+from patchsmith import (adapter_unity, auto as automatic, checks, corrections, ollama, outcome,  # noqa: E402
+                        project, scan, symptoms)
 from patchsmith.characters import adapt_without  # noqa: E402
 
 OUTCOMES = []
@@ -181,6 +181,11 @@ def test_letters():
           and adapt_without("è ♥", set("♥è"), "it") is None)
     check("letters that are not an accented one: ß, ł, ø, œ", adapt_without("Straße łódź øl cœur", set("ßłóźøœ"), "de")
           == "Strasse lodz ol coeur" and adapt_without("Начать", set("Нач"), "ru") is None)
+    older = automatic.our_values({"name": "letters", "target_language": "de", "missing_chars": "ö"}, {"A": "schön"}, {})
+    check("a line written without letters by an earlier version is still recognized as PatchSmith's (%s)" % older[0],
+          older[0] == {"A": {"schön", "schoen", "schon"}} and corrections._written_as("schon", "schön", "de")
+          and corrections._written_as("¿Que?", "¿Qué?", "es") and corrections._written_as("Que?", "¿Qué?", "es")
+          and not corrections._written_as("schon gut", "schön", "de"))
     p = project.Project.__new__(project.Project)
     p.profile, p.memory = {"target_language": "it", "missing_chars": "è"}, {"a": "è così", "b": None}
     check("the translations for every engine, as they go into the game", p.for_game() == {"a": "e' così", "b": None})

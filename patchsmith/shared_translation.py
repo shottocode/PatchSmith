@@ -508,9 +508,8 @@ def receive(profile_path, path, log=print, backend=None):
 
 def _written_as(v, excluded, project):
     """A translation as it can be in XUnity's cache: also without the letters that the game's fonts lack."""
-    from .characters import adapt_without
-    return (v, adapt_without(v, set(excluded), project.profile["target_language"], partly=True)) if excluded and v \
-        else (v,)
+    from .characters import written_forms
+    return written_forms(v, excluded, project.profile["target_language"]) if v else (v,)
 
 
 def take(project, texts, redo=None):
